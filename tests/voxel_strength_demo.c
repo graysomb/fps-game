@@ -4,6 +4,7 @@
 #include <assert.h>
 
 enum { span=12, layers=2, width=3, deckY=10, pieces=span*layers*width };
+static bool elbow;
 static const float dt=1.f/60;
 static const Color deckColor={110,200,211,255};
 static const Vector3 aimPoint={4.25f,5.25f,1.f};
@@ -14,7 +15,10 @@ static void build_platform(int tier,bool live,bool mixed,bool supported) {
     for(int x=-2;supported && x<=0;x++)for(int y=0;y<deckY+layers;y++)for(int z=-1;z<width-1;z++)
         assert(debug_add_cell(x,y,z,true,false,(Color){134,151,163,255},DEBUG_SUPPORT_TAG)>=0);
     for(int x=1;x<=span;x++)for(int y=deckY;y<deckY+layers;y++)for(int z=-1;z<width-1;z++) {
-        int id=debug_add_cell(x,y,z,!live,live,deckColor,DEBUG_TEST_TAG);
+        bool turn=elbow && x>span/2;
+        int gx=turn?span/2-1+z:x;
+        int gz=turn?x-span/2+1:z;
+        int id=debug_add_cell(gx,y,gz,!live,live,deckColor,DEBUG_TEST_TAG);
         assert(id>=0);
         voxels[id].strength=mixed && x==2?VOXEL_FRAGILE:tier;
         if(live)glue_neighbor_faces_for_voxel(id);
@@ -22,9 +26,13 @@ static void build_platform(int tier,bool live,bool mixed,bool supported) {
     debug_rebuild_world_state();
 }
 
+static bool tip_cell(const Voxel *v) {
+    return v->debugClusterTag==DEBUG_TEST_TAG &&
+           (elbow?v->orig_min_gz==span/2+1:v->orig_min_gx==span);
+}
 static float tip_y(void) {
     float sum=0; int count=0;
-    for(int i=0;i<voxel_count;i++)if(voxels[i].debugClusterTag==DEBUG_TEST_TAG && voxels[i].orig_min_gx==span){
+    for(int i=0;i<voxel_count;i++)if(tip_cell(&voxels[i])){
         sum+=voxels[i].pos.y;count++;
     }
     return count?sum/count:0;
@@ -35,12 +43,14 @@ static void pull_tip(float acceleration) {
     int stamp=++particle_sync_stamp;
     for(int i=0;i<voxel_count;i++) {
         Voxel *v=&voxels[i];
-        if(v->debugClusterTag!=DEBUG_TEST_TAG || v->orig_min_gx!=span)continue;
-        for(int c=1;c<8;c+=2){
+        if(!tip_cell(v))continue;
+        for(int c=0;c<8;c++){
+            if(!(c & (elbow?4:1)))continue;
             Particle *p=v->particles[c];
             if(!p || p->sync_stamp==stamp)continue;
             p->sync_stamp=stamp;
-            p->vel.x+=.8f*acceleration*dt;
+            if(elbow)p->vel.z+=.8f*acceleration*dt;
+            else p->vel.x+=.8f*acceleration*dt;
             p->vel.y-=.6f*acceleration*dt;
         }
     }
@@ -62,6 +72,7 @@ int main(int argc,char **argv) {
     gameState=GAME_STATE_PLAYING;activePlayers=1;worldPeriodic=false;worldFloorHalfSize=50;
     players[0].pos=v_add(aimPoint,(Vector3){0,0,7});players[0].matter=players[0].matterMax=100;
     eq_reset(0);equipment[0].gun[0]=EQ_ROCKET;equipment[0].selected=0;
+    elbow=!strcmp(scene,"elbow");
     bool freeSpan=!strcmp(scene,"free");
     build_platform(tier,!rocket,mixed,!freeSpan);
     RenderTexture2D rt={0};if(dir){voxel_ca_init();rt=LoadRenderTexture(384,336);}
@@ -112,7 +123,7 @@ int main(int argc,char **argv) {
     if(rocket)assert(impact>=0 && deleted>0);
     else if(freeSpan)assert(earlyDrop>.25f && count_deck(true)==pieces);
     else if(mixed)assert(firstX==2);
-    else if(tier==VOXEL_REINFORCED)assert(firstLoad<0 && earlyDrop>.15f && isfinite(tip_y()));
+    else if(tier==VOXEL_REINFORCED)assert(firstLoad<0 && initial-tip_y()>0 && initial-tip_y()<(elbow?2.25f:2.8f));
     else assert(firstLoad>0);
     if(dir){UnloadRenderTexture(rt);voxel_ca_shutdown();}
     clear_world_voxels();gpu_physics_shutdown();shutdown_pbd_thread_pool();CloseWindow();

@@ -11387,7 +11387,6 @@ static void gather_voxel_shape_constraints(Voxel *voxel) {
     bool has_dynamic = false;
     Vector3 p[8];
     Vector3 orig[8];
-    float fit_w[8];
     float apply_w[8];
 
     for (int i = 0; i < 8; ++i) {
@@ -11398,10 +11397,8 @@ static void gather_voxel_shape_constraints(Voxel *voxel) {
         if (part->inv_mass <= 0.0f) {
             // Fixed/glued corners should influence the shape fit but not receive
             // accumulated corrections (they are not in sim_particles).
-            fit_w[i] = 1.0f;
             apply_w[i] = 0.0f;
         } else {
-            fit_w[i] = part->inv_mass;
             apply_w[i] = part->inv_mass;
             has_dynamic = true;
         }
@@ -11413,6 +11410,7 @@ static void gather_voxel_shape_constraints(Voxel *voxel) {
 
     const float rest_volume = voxel->rest_volume;
     const float rest_edge = voxel->rest_edge;
+    const bool reinforced=voxel->strength==VOXEL_REINFORCED && !voxel->golemOwned;
     const float shape_beta=voxel->golemOwned?.05f:voxel_shape_beta(voxel->strength);
     Vector3 shape=voxel->rest_dimensions;
     if(shape.x<=0||shape.y<=0||shape.z<=0)shape=(Vector3){rest_edge,rest_edge,rest_edge};
@@ -11498,7 +11496,8 @@ static void gather_voxel_shape_constraints(Voxel *voxel) {
         new_p[7] = v_add(v_add(v_add(centroid, u0), u1), u2);
 
         for (int i = 0; i < 8; ++i) {
-            if (fit_w[i] == 0.0f) {
+            // Keep pinned corners at the support throughout the local fit.
+            if (reinforced && apply_w[i] == 0.0f) {
                 continue;
             }
             p[i] = new_p[i];
@@ -11510,6 +11509,8 @@ static void gather_voxel_shape_constraints(Voxel *voxel) {
             continue;
         }
         Vector3 delta = v_sub(p[i], orig[i]);
+        // Over-relax the local shape correction before shared corners average it.
+        if(reinforced)delta=v_mul(delta,1.6f);
         Particle *part = voxel->particles[i];
         if (part && part->inv_mass > 0.0f) {
             part->jacobi_slots[i].dx = v_mul(delta, apply_w[i]);

@@ -329,6 +329,8 @@ void solveVgs(uint gid) {
     if (!dynamicParticle) return;
 
     float restEdge = v.pos_rest_edge.w;
+    bool reinforced = (v.lifecycle.w & 0x50000000u) == 0x40000000u;
+    float relaxation = reinforced ? 1.6 : 1.0;
     float shapeBeta=v.rest_shape.w >= 0.0 ? v.rest_shape.w : uVgsBeta; // Zero targets the full rest length.
     float restVolume = v.velocity_rest_volume.w;
     for (int iteration = 0; iteration < 3; ++iteration) {
@@ -358,10 +360,10 @@ void solveVgs(uint gid) {
         nextP[2]=centerPos-u0+u1-u2; nextP[3]=centerPos+u0+u1-u2;
         nextP[4]=centerPos-u0-u1+u2; nextP[5]=centerPos+u0-u1+u2;
         nextP[6]=centerPos-u0+u1+u2; nextP[7]=centerPos+u0+u1+u2;
-        for (int i = 0; i < 8; ++i) p[i] = nextP[i];
+        for (int i = 0; i < 8; ++i) if(!reinforced || applyWeight[i]>0.0)p[i] = nextP[i];
     }
     for (int i = 0; i < 8; ++i) {
-        if (applyWeight[i] > 0.0) accumulate(voxelParticle(v, i), p[i] - original[i], applyWeight[i]);
+        if (applyWeight[i] > 0.0) accumulate(voxelParticle(v, i), (p[i] - original[i])*relaxation, applyWeight[i]);
     }
 }
 
