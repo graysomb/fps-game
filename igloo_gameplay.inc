@@ -33,7 +33,7 @@ static bool ex_igloo(GrenadeState g){
     for(int y=1;y<=3;y++)for(int z=0;z<=3;z++)for(int x=4;x<=6;x++)if(!ex_cell_free(ex_igloo_cell(origin,x,y,z,rotation),false))return false;
     if(voxel_count+count>=MAX_VOXELS || MAX_PARTICLES-particle_pool_count+free_particle_count<count*8)return false;
     uint64_t made[IGLOO_MAX_CELLS];int used=0;
-    for(int n=0;n<count;n++){Vector3 at=cells[n];int v=add_static_voxel_at_grid(floorf(at.x/VOXEL_SIZE),floorf(at.y/VOXEL_SIZE),floorf(at.z/VOXEL_SIZE),(Color){190,205,215,255},0);if(v<0)break;made[used++]=voxels[v].identity;voxels[v].reinforced=true;voxels[v].persistentConstruction=true;tag_owned_static_voxel(v,g.owner);mark_surface(v);mark_surface_neighbors(at);}
+    for(int n=0;n<count;n++){Vector3 at=cells[n];int v=add_static_voxel_at_grid(floorf(at.x/VOXEL_SIZE),floorf(at.y/VOXEL_SIZE),floorf(at.z/VOXEL_SIZE),(Color){190,205,215,255},0);if(v<0)break;made[used++]=voxels[v].identity;voxels[v].strength=VOXEL_REINFORCED;voxels[v].persistentConstruction=true;tag_owned_static_voxel(v,g.owner);mark_surface(v);mark_surface_neighbors(at);}
     if(used!=count){for(int n=0;n<used;n++){int v=enemy_voxel(made[n]);if(v>=0)remove_voxel_index(v);}return false;}
     int slot=0;for(int n=0;n<8;n++)if(!exReveals[n].id||exReveals[n].age>exReveals[slot].age)slot=n;
     exReveals[slot]=(IglooReveal){.id=exNextId++,.origin=origin,.rotation=rotation};play_sfx_at(SFX_SHIELD,origin,g.owner,2,.8f);return true;

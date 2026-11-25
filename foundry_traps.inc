@@ -51,7 +51,7 @@ static void foundry_trap_release(int n) {
         UnitVoxelSeed *s=&buffer.voxels[k];
         int id=addVoxel((s->gx+.5f)*VOXEL_SIZE,(s->gy+.5f)*VOXEL_SIZE,(s->gz+.5f)*VOXEL_SIZE,false,true,s->color,0);
         if(id<0)continue;
-        Voxel *v=&voxels[id];v->foundryTrapId=n+1;v->owner=v->activator=t->owner;
+        Voxel *v=&voxels[id];v->strength=s->strength;v->foundryTrapId=n+1;v->owner=v->activator=t->owner;
         v->restorationQueued=s->restorationQueued;v->restorationDeadlineFrame=s->restorationDeadlineFrame;
         glue_neighbor_faces_for_voxel(id);
     }

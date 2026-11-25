@@ -40,7 +40,7 @@ static bool sword_cut_hit(int owner,SwordWave *w,VoxelHit hit){
         v=addVoxel(at.x,at.y,at.z,false,true,copy.color,copy.type);
         if(v<0)return false;
         w->terrainChanged=true;
-        voxels[v].reinforced=copy.reinforced;
+        voxels[v].strength=copy.strength;
         voxels[v].restorationQueued=copy.owner<0;
         voxels[v].restorationDeadlineFrame=recycleFrameCounter+RECYCLE_STATIC_RESTORE_DELAY;
     }else{

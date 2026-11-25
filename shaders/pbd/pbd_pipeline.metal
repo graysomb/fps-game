@@ -74,6 +74,8 @@ constant int MODE_WRAP_GATHER = 17;
 constant int MODE_WRAP_APPLY = 18;
 constant int MODE_SKELETON = 19;
 constant int MODE_SKELETON_SHAPE = 20;
+constant int MODE_REINFORCED_SHAPE = 21;
+constant int MODE_REINFORCED_AND_SKELETON = 22;
 constant int CONTROL_FLAG_OVERFLOW = 1;
 constant int CONTROL_FLAG_TOPOLOGY_DIRTY = 2;
 constant int CONTROL_FLAG_BREAK_OCCURRED = 4;
@@ -322,7 +324,7 @@ inline void solveVgs(uint gid, device ParticleState *particle,
     }
     if (!dynamicParticle) return;
     float restEdge = v.pos_rest_edge.w, restVolume = v.velocity_rest_volume.w;
-    float shapeBeta=v.rest_shape.w>0?v.rest_shape.w:u.vgs_beta;
+    float shapeBeta=v.rest_shape.w >= 0.0 ? v.rest_shape.w : u.vgs_beta; // Zero targets the full rest length.
     for (int iteration = 0; iteration < 3; ++iteration) {
         float3 centerPos(0.0f);
         for (int i = 0; i < 8; ++i) centerPos += p[i];
@@ -372,6 +374,12 @@ inline void staticCollisions(uint gid,device ParticleState *particle,device uint
     bool surfaceMode=atomic_load_explicit(&collisionControl[4], memory_order_relaxed)!=0u;int3 center=int3(floor(pos/u.voxel_size));for(int pass=0;pass<(surfaceMode?2:1);++pass){int seen[128];int seenCount=0;for(int z=-1;z<=1;++z)for(int y=-1;y<=1;++y)for(int x=-1;x<=1;++x){int item=findStaticCell(center+int3(x,y,z),staticCell,u);if(!surfaceMode&&item<=-2){int colliderId=-item-2;if(colliderId>=0&&colliderId<u.static_collider_count)pos=pushOutOfBox(pos,0.25f*u.voxel_size,staticCollider[colliderId],u);continue;}while(item>=0&&item<u.static_collider_count){StaticCollider patch=periodicCollider(staticCollider[item],pos,u);int patchId=as_type<int>(patch.bounds_min.w);bool duplicate=false;for(int s=0;s<seenCount;++s)duplicate=duplicate||seen[s]==patchId;if(!duplicate&&seenCount<128){seen[seenCount++]=patchId;pos=pushOutOfPatch(pos,0.25f*u.voxel_size,patch,pass!=0);}item=as_type<int>(patch.center.w);}}}center=int3(floor(pos/u.voxel_size));int recovery=findStaticCell(center,staticCell,u);if(recovery<=-2){int colliderId=-recovery-2;if(colliderId>=0&&colliderId<u.static_collider_count)pos=pushOutOfBox(pos,0.25f*u.voxel_size,staticCollider[colliderId],u);}p.predicted_base_inv_mass.xyz=pos;particle[id]=p;
 }
 
+float breakScale(uint flags) {
+    uint tier = (flags >> 29) & 3u;
+    return tier == 1u ? 0.65 : tier == 2u ? 2.0 : 1.0;
+}
+
+
 inline int topologyNeighbor(device int4 *topology,int voxelId,int face);
 
 inline void gatherBreakMask(uint gid, device ParticleState *particle,
@@ -404,7 +412,7 @@ inline void gatherBreakMask(uint gid, device ParticleState *particle,
     float3 strain = fabs(lengths-v.rest_shape.xyz)/v.rest_shape.xyz;
     uint glued = v.lifecycle.z, mask = 0u;
     bool exceeded = false;
-    float durability=(v.lifecycle.w & 0x40000000u)!=0u?2.0f:1.0f;
+    float durability=breakScale(v.lifecycle.w);
     if (strain.x > u.strain_threshold*durability) { exceeded=true; mask|=glued&3u; }
     if (strain.y > u.strain_threshold*durability) { exceeded=true; mask|=glued&12u; }
     if (strain.z > u.strain_threshold*durability) { exceeded=true; mask|=glued&48u; }
@@ -414,7 +422,6 @@ inline void gatherBreakMask(uint gid, device ParticleState *particle,
     if (fabs(dot(n0,n1)) > u.shear_threshold*durability) { exceeded=true; mask|=glued&48u; }
     if (fabs(dot(n0,n2)) > u.shear_threshold*durability) { exceeded=true; mask|=glued&12u; }
     if (fabs(dot(n1,n2)) > u.shear_threshold*durability) { exceeded=true; mask|=glued&3u; }
-    float hingeCosLimit = cos(0.3490658504f*durability);
     for (int face = 0; face < 6; ++face) {
         if ((glued & (1u << face)) == 0u) continue;
         int sharedCornerCount = 0;
@@ -428,6 +435,7 @@ inline void gatherBreakMask(uint gid, device ParticleState *particle,
         int neighborId = topologyNeighbor(topology, int(gid), face);
         if (neighborId < 0 || neighborId >= u.voxel_count) continue;
         VoxelState neighbor = voxel[neighborId];
+        float hingeCosLimit = cos(0.3490658504 * min(durability,breakScale(neighbor.lifecycle.w)));
         if (neighbor.flags.x == 0 || neighbor.flags.y != 0 || neighbor.flags.z != 0) continue;
         float3 q[8];
         for (int i = 0; i < 8; ++i) {
@@ -530,7 +538,13 @@ kernel void pbd_pipeline_coupled_tether(
         case MODE_HASH_BUILD:buildHash(gid,particle,cell,collisionId,collisionControl,hashHead,hashNext,refcount,control,u);break;
         case MODE_PAIR_COLLISIONS:pairCollisions(gid,particle,correction,cell,collisionId,collisionControl,hashHead,hashNext,collisionMeta,refcount,control,u);break;
         case MODE_APPLY:applyCorrections(gid,particle,correction,simId,refcount,control,u);break;
-        case MODE_SKELETON_SHAPE:if(gid<uint(u.voxel_count) && voxel[gid].rest_shape.w<0.1f)solveVgs(gid,particle,correction,voxel,control,u);break;
+        case MODE_REINFORCED_SHAPE:
+        case MODE_REINFORCED_AND_SKELETON:{
+            uint mask = u.mode == MODE_REINFORCED_SHAPE ? 0x40000000u : 0x50000000u;
+            if(gid<uint(u.voxel_count) && (voxel[gid].lifecycle.w & mask))solveVgs(gid,particle,correction,voxel,control,u);
+            break;
+        }
+        case MODE_SKELETON_SHAPE:if(gid<uint(u.voxel_count) && (voxel[gid].lifecycle.w & 0x10000000u) != 0u)solveVgs(gid,particle,correction,voxel,control,u);break;
         case MODE_VGS:solveVgs(gid,particle,correction,voxel,control,u);break;
         case MODE_STATIC_COLLISIONS:staticCollisions(gid,particle,collisionId,collisionControl,staticCell,staticCollider,refcount,control,collisionMeta,u);break;
         case MODE_BREAK_MASK:gatherBreakMask(gid,particle,voxel,tetherOwner,topology,refcount,control,u);break;

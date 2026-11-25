@@ -246,18 +246,23 @@ static void enemy_blast_terrain_with_cover(EnemyCharge c,const RocketBlastCover 
     static UnitVoxelBuffer shell;unit_voxel_buffer_clear(&shell);
     for(int v=0;v<voxel_count && shell.count<VOXEL_ACTIVATION_UNIT_BUDGET;v++) {
         Voxel *x=&voxels[v];float distance=v_length(world_delta(x->pos,c.pos));
-        if(!x->simulate && !x->type && distance>=2 && distance<4 && !rocket_cover_blocks(cover,x->pos,x->identity,-1))
+        if(!x->simulate && !x->type && distance>=voxel_blast_radius(x->strength) && distance<4 && !rocket_cover_blocks(cover,x->pos,x->identity,-1))
             unit_voxel_buffer_push(&shell,x->gx,x->gy,x->gz,x->color,x->type,false,v,x->debugClusterTag,c.owner);
     }
     remove_buffered_static_voxels(&shell);emit_unit_voxels_from_units(&shell,false,true,-1);
     init_static_hash();rebuild_voxel_hash();
-    for(int v=voxel_count-1;v>=0;v--)if(v_length(world_delta(voxels[v].pos,c.pos))<2 && !rocket_cover_blocks(cover,voxels[v].pos,voxels[v].identity,-1) && enemy_equipment_owner(v)<0 && !go_shield_hit(v,0))remove_voxel_index(v);
+    for(int v=voxel_count-1;v>=0;v--)if(v_length(world_delta(voxels[v].pos,c.pos))<voxel_blast_radius(voxels[v].strength) && !rocket_cover_blocks(cover,voxels[v].pos,voxels[v].identity,-1) && enemy_equipment_owner(v)<0 && !go_shield_hit(v,0))remove_voxel_index(v);
     int stamp=++particle_sync_stamp;
     for(int v=0;v<voxel_count;v++) {
         Voxel *x=&voxels[v];float distance=v_length(world_delta(x->pos,c.pos));
         if(!x->simulate || distance>=4 || rocket_cover_blocks(cover,x->pos,x->identity,-1) || enemy_equipment_owner(v)>=0 || go_shield_hit(v,0))continue;
         if(x->sleeping)wake_sleeping_cluster_in_place(v);
-        for(int f=0;f<6;f++)break_face_link(x,f);
+        for(int f=0;f<6;f++) {
+            int neighbor=x->glued_neighbors[f];
+            if(!x->glued_faces[f] || neighbor<0 || neighbor>=voxel_count)continue;
+            float resistance=fminf(voxel_break_scale(x->strength),voxel_break_scale(voxels[neighbor].strength));
+            if(distance*resistance<4.f)break_face_link(x,f);
+        }
         Vector3 direction=world_delta(x->pos,c.pos);direction.y+=1;
         Vector3 impulse=v_mul(v_norm(direction),12*(1-distance/4));
         x->owner=x->activator=c.owner;x->explosionUntil=clarityClock+10;x->sleeping=false;x->vel=v_add(x->vel,impulse);

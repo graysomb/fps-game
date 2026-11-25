@@ -7,6 +7,7 @@ typedef struct {
     bool present;
     Color color;
     int type, owner;
+    uint8_t strength;
 } RegenerationCell;
 typedef struct { int x, y, z, oldest; } RegenerationChunk;
 static struct {
@@ -47,7 +48,7 @@ static int regeneration_collect(int cx,int cy,int cz,int cutoff,RegenerationCell
             if(table_get_static_only(x,y,z)>=0)continue; /* Never overwrite construction. */
             RegenerationCell *cell=&cells[regeneration_cell_index(x-ox,y-oy,z-oz)];
             if(cell->present)continue;
-            cell->present=true;cell->color=v->color;cell->type=v->type;cell->owner=v->owner;count++;
+            cell->present=true;cell->color=v->color;cell->type=v->type;cell->owner=v->owner;cell->strength=v->strength;count++;
         }
     }
     return count;
@@ -111,6 +112,7 @@ static void regeneration_step(float dt) {
             int idx=addVoxel((x+.5f)*VOXEL_SIZE,(y+.5f)*VOXEL_SIZE,(z+.5f)*VOXEL_SIZE,true,false,c->color,c->type);
             if(idx<0){complete=false;break;}
             voxels[idx].owner=c->owner;
+            voxels[idx].strength=c->strength;
             voxels[idx].activationCooldownFrames=STATIC_REBUILD_ACTIVATION_COOLDOWN_FRAMES;
         }
         /* Capacity is preflighted; retain rollback for unexpected allocation failure. */

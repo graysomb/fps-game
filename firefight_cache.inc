@@ -182,7 +182,7 @@ static void fp_build_spawn_glass(void){
         for(int y=site.ground;y<top;y++){
             if(table_get_static_only(x,y,z)>=0)continue;
             int id=add_static_voxel_at_grid(x,y,z,spawnGlassColor,0);
-            if(id>=0){voxels[id].reinforced=true;voxels[id].persistentConstruction=true;}
+            if(id>=0){voxels[id].strength=VOXEL_REINFORCED;voxels[id].persistentConstruction=true;}
         }
     }
 done:

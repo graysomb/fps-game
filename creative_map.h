@@ -6,7 +6,7 @@
 #define CM_MAX_WIDTH 256
 enum {CM_PLAYER,CM_ENTRANCE,CM_CAMP,CM_BOSS};
 enum {CM_BODY=1,CM_REMOVE=2,CM_TRIGGER=4};
-typedef struct {int x,y,z;Color color;unsigned char material,reinforced,trap,flags;} CmCell;
+typedef struct {int x,y,z;Color color;unsigned char material,strength,trap,flags;} CmCell;
 typedef struct {Vector3 pos;float yaw;int kind,group;} CmSpawn;
 typedef struct {char name[CM_NAME];float width;bool periodic;int count,capacity;CmCell *cells;
  int pickupCount;Pickup supplies[MAX_PICKUPS];int spawnCount;CmSpawn spawns[CM_SPAWNS];

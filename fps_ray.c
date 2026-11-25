@@ -573,6 +573,26 @@ static float worldFloorHalfSize=20.0f;
 #define PARTICLE_RADIUS (VOXEL_SIZE * 0.5f)
 #define VGS_ALPHA 0.9f
 #define VGS_BETA 0.9f
+
+// The first two values preserve existing map and network encodings.
+enum { VOXEL_STANDARD, VOXEL_REINFORCED, VOXEL_FRAGILE };
+static const char *voxel_strength_name(int tier) {
+    return tier == VOXEL_FRAGILE ? "Fragile" : tier == VOXEL_REINFORCED ? "Reinforced" : "Standard";
+}
+static float voxel_break_scale(int tier) {
+    return tier == VOXEL_FRAGILE ? .65f : tier == VOXEL_REINFORCED ? 2.f : 1.f;
+}
+static float voxel_blast_radius(int tier) {
+    return tier == VOXEL_FRAGILE ? 2.5f : tier == VOXEL_REINFORCED ? 1.25f : 2.f;
+}
+// Beta is the fraction of measured stretch retained by one shape-fit iteration.
+// Scale the correction toward rest length, not the retained stretch.
+static float voxel_shape_beta(int tier) {
+    if (tier == VOXEL_REINFORCED) return 0.f;
+    float stiffness = tier == VOXEL_FRAGILE ? .75f : 1.f;
+    return 1.f - (1.f - VGS_BETA) * stiffness;
+}
+
 #define VGS_ITERS 3
 #define VGS_EPS 1e-6f
 #define VGS_EARLY_OUT_EPS 0.0002f
@@ -584,6 +604,8 @@ static float worldFloorHalfSize=20.0f;
 #define PBD_MAX_STEP_DT (1.0f/TARGET_FRAME_RATE)
 #define PBD_SUBSTEPS 2
 #define PBD_CONSTRAINT_ITERS 3
+#define PBD_REINFORCED_ITERS 6
+#define PBD_SKELETON_ITERS 12
 #define PBD_SOR_FACTOR 1.0f
 #define BREAK_DAMP_FRAMES 0
 #define COARSENING_WAKE_FRAMES 30
@@ -1197,7 +1219,7 @@ typedef struct {
        0=+X,1=-X,2=+Y,3=-Y,4=+Z,5=-Z */
     bool surface[6];
     int  gx, gy, gz;
-    bool reinforced;
+    uint8_t strength;
     bool persistentConstruction;
     bool golemOwned;
     float golemReclaimStart;
@@ -1326,7 +1348,9 @@ static void ensure_dynamic_voxels(void) {
     }
 }
 
+static bool awakeReinforced;
 static void rebuild_active_voxels(void) {
+    awakeReinforced = false;
     active_voxel_count = 0;
     dynamic_voxel_count = 0;
     dynamic_voxels_dirty = false;
@@ -1335,6 +1359,7 @@ static void rebuild_active_voxels(void) {
             dynamic_voxels[dynamic_voxel_count++] = i;
             if (voxel_is_awake_dynamic(&voxels[i])) {
                 active_voxels[active_voxel_count++] = i;
+                if(voxels[i].strength==VOXEL_REINFORCED && voxels[i].vgs_active && !voxels[i].isBullet && !voxels[i].type)awakeReinforced=true;
             }
         }
     }
@@ -1461,7 +1486,7 @@ typedef struct {
     Color color;
     int type;
     bool fixed;
-    bool reinforced;
+    uint8_t strength;
     bool persistentConstruction;
     int voxelIndex;
     int debugTag;
@@ -1845,7 +1870,7 @@ static bool unit_voxel_buffer_push(UnitVoxelBuffer *buffer,
         .type = type,
         .fixed = fixed,
         .voxelIndex = voxelIndex,
-        .reinforced = voxelIndex>=0 && voxelIndex<voxel_count && voxels[voxelIndex].reinforced,
+        .strength = voxelIndex>=0 && voxelIndex<voxel_count ? voxels[voxelIndex].strength : VOXEL_STANDARD,
         .persistentConstruction = voxelIndex>=0 && voxelIndex<voxel_count && voxels[voxelIndex].persistentConstruction,
         .towerTag=voxelIndex>=0 && voxelIndex<voxel_count?voxels[voxelIndex].towerTag:0,
         .debugTag = debugTag,
@@ -3607,6 +3632,13 @@ static Color voxel_display_color(const Voxel *voxel)
         return voxel_belief_debug_color(voxel);
     }
     Color base = voxel->color;
+    float shade = 1.f;
+    if (voxel->strength == VOXEL_REINFORCED) shade = .72f;
+    if (voxel->strength == VOXEL_FRAGILE) {
+        float peak = fmaxf(base.r, fmaxf(base.g, base.b));
+        shade = peak ? fminf(1.17f, 255.f / peak) : 1.f;
+    }
+    base = (Color){base.r * shade, base.g * shade, base.b * shade, base.a};
     if (!voxel->simulate && voxel->activationCooldownFrames > 0) {
         base = (Color){
             (unsigned char)clampf(base.r * 0.75f, 0.0f, 255.0f),
@@ -4519,7 +4551,7 @@ static bool spawn_static_covering_voxel(const Voxel *voxel)
                     voxels[idx].owner = voxel->owner;
                     voxels[idx].lifeFrames = 0;
                 }
-                voxels[idx].towerTag=voxel->towerTag;voxels[idx].reinforced=voxel->reinforced;voxels[idx].persistentConstruction=voxel->persistentConstruction;
+                voxels[idx].towerTag=voxel->towerTag;voxels[idx].strength=voxel->strength;voxels[idx].persistentConstruction=voxel->persistentConstruction;
                 voxels[idx].debugClusterTag = voxel->debugClusterTag;
             }
         }
@@ -4699,7 +4731,7 @@ static bool init_voxel_struct(Voxel *v,
     v->gy = (int)floorf(py / VOXEL_SIZE);
     v->gz = (int)floorf(pz / VOXEL_SIZE);
     v->identity = nextVoxelIdentity++;
-    v->reinforced=false;v->persistentConstruction=false;v->golemOwned=false;v->golemReclaimStart=0;v->golemDebrisAge=0;
+    v->strength=VOXEL_STANDARD;v->persistentConstruction=false;v->golemOwned=false;v->golemReclaimStart=0;v->golemDebrisAge=0;
     if (nextVoxelIdentity == 0) nextVoxelIdentity = 1;
     v->min_gx = v->max_gx = v->gx;
     v->min_gy = v->max_gy = v->gy;
@@ -5015,7 +5047,7 @@ static int emit_unit_voxels_from_units(const UnitVoxelBuffer *buffer,
         float pz = ((float)gz + 0.5f) * VOXEL_SIZE;
         int new_idx = addVoxel(px, py, pz, fixed, simulate, color, spawn_type);
         if (new_idx >= 0) {
-            voxels[new_idx].reinforced=seed->reinforced;voxels[new_idx].persistentConstruction=seed->persistentConstruction;
+            voxels[new_idx].strength=seed->strength;voxels[new_idx].persistentConstruction=seed->persistentConstruction;
             voxels[new_idx].towerTag=seed->towerTag;
             voxels[new_idx].debugClusterTag = seed->debugTag;
             voxels[new_idx].activator = seed->activator;;
@@ -6151,7 +6183,7 @@ static int recycle_queue_prune_fully_restored_in_region(int minx, int maxx,
                         break;
                     }
                     const Voxel *restored = &voxels[static_idx];
-                    if (restored->type != snapshot->type ||
+                    if (restored->type != snapshot->type || restored->strength != snapshot->strength ||
                         restored->color.r != snapshot->color.r ||
                         restored->color.g != snapshot->color.g ||
                         restored->color.b != snapshot->color.b ||
@@ -11115,7 +11147,7 @@ static void evaluate_voxel_fracture(Voxel *voxel) {
     float shear_xz = (inv_len0 > 0.0f && inv_len2 > 0.0f) ? fabsf(v_dot(v0, v2)) * inv_len0 * inv_len2 : 0.0f;
     float shear_yz = (inv_len1 > 0.0f && inv_len2 > 0.0f) ? fabsf(v_dot(v1, v2)) * inv_len1 * inv_len2 : 0.0f;
 
-    float durability=voxel->reinforced?2.f:1.f;
+    float durability=voxel_break_scale(voxel->strength);
     bool should_break = (strain_x > STRAIN_BREAK_THRESHOLD*durability ||
                          strain_y > STRAIN_BREAK_THRESHOLD*durability ||
                          strain_z > STRAIN_BREAK_THRESHOLD*durability ||
@@ -11125,7 +11157,7 @@ static void evaluate_voxel_fracture(Voxel *voxel) {
 
     if (!should_break) {
         Vector3 axes[3] = { v_mul(v0, inv_len0), v_mul(v1, inv_len1), v_mul(v2, inv_len2) };
-        const float hinge_cos_limit = cosf(GLUE_BREAK_HINGE_ANGLE_DEG * durability * DEG2RAD);
+
         for (int face = 0; face < 6; ++face) {
             if (!voxel->glued_faces[face]) continue;
             int shared_corner_count = 0;
@@ -11138,6 +11170,7 @@ static void evaluate_voxel_fracture(Voxel *voxel) {
             if (neighbor_idx < 0 || neighbor_idx >= voxel_count) continue;
             Voxel *neighbor = &voxels[neighbor_idx];
             if (!neighbor->simulate || neighbor->isBullet || neighbor->type != 0) continue;
+            const float hinge_cos_limit = cosf(GLUE_BREAK_HINGE_ANGLE_DEG * fminf(durability, voxel_break_scale(neighbor->strength)) * DEG2RAD);
             Vector3 q[8];
             for (int corner = 0; corner < 8; ++corner) {
                 Particle *np = neighbor->particles[corner];
@@ -11380,7 +11413,7 @@ static void gather_voxel_shape_constraints(Voxel *voxel) {
 
     const float rest_volume = voxel->rest_volume;
     const float rest_edge = voxel->rest_edge;
-    const float shape_beta=voxel->golemOwned?.05f:VGS_BETA;
+    const float shape_beta=voxel->golemOwned?.05f:voxel_shape_beta(voxel->strength);
     Vector3 shape=voxel->rest_dimensions;
     if(shape.x<=0||shape.y<=0||shape.z<=0)shape=(Vector3){rest_edge,rest_edge,rest_edge};
     Vector3 centroid = { 0.0f, 0.0f, 0.0f };
@@ -11741,19 +11774,6 @@ static void gather_particle_collisions(float dt, Particle **list, int count) {
         } else {
             apply_particle_accumulators();
         }
-    }
-}
-
-static void gather_voxel_shape_constraints_range(int start, int end, int worker_id, void *user) {
-    (void)worker_id;
-    (void)user;
-    for (int i = start; i < end; ++i) {
-        int v_idx = active_voxels[i];
-        Voxel *voxel = &voxels[v_idx];
-        if (voxel->isBullet || voxel->type != 0) {
-            continue;
-        }
-        gather_voxel_shape_constraints(voxel);
     }
 }
 
@@ -14043,13 +14063,27 @@ static void periodic_wrap_particles(void) {
         p->prev_pos=v_add(p->prev_pos,shift[i]);p->predicted_pos=v_add(p->predicted_pos,shift[i]);
     }
 }
+static void gather_voxel_shape_constraints_range(int start, int end, int worker_id, void *user) {
+    (void)worker_id;
+    int pass = *(const int *)user;
+    for (int i = start; i < end; ++i) {
+        int v_idx = active_voxels[i];
+        Voxel *voxel = &voxels[v_idx];
+        if (pass >= PBD_CONSTRAINT_ITERS &&
+            !(skeletonConstraintCount && voxel->golemOwned) &&
+            !(pass < PBD_REINFORCED_ITERS && voxel->strength == VOXEL_REINFORCED))continue;
+        if (voxel->isBullet || voxel->type != 0) {
+            continue;
+        }
+        gather_voxel_shape_constraints(voxel);
+    }
+}
+
 static void simulate_voxel_pbd_cpu_steps(float sub_dt, int substeps) {
     rebuild_active_voxels();
     if (dynamic_particle_count() <= 0) {
         return;
     }
-    const int constraint_iterations = PBD_CONSTRAINT_ITERS;
-
     for (int step = 0; step < substeps; ++step) {
         if (debugLogVoxelBlowup) {
             debugBlowupLogBudget = 32;
@@ -14101,12 +14135,10 @@ static void simulate_voxel_pbd_cpu_steps(float sub_dt, int substeps) {
 
             double tv = pbdProfileEnabled ? pbd_time_now_ms() : 0.0;
             reset_particle_accumulators();
-            for (int it = 0; it < (skeletonConstraintCount ? 12 : constraint_iterations); ++it) {
-                if(it<constraint_iterations) pbd_parallel_for(0, active_voxel_count, gather_voxel_shape_constraints_range, NULL);
-                else for(int n=0;n<active_voxel_count;n++) {
-                    Voxel *v=&voxels[active_voxels[n]];
-                    if(v->golemOwned)gather_voxel_shape_constraints(v);
-                }
+            int passes = skeletonConstraintCount ? PBD_SKELETON_ITERS :
+                         awakeReinforced ? PBD_REINFORCED_ITERS : PBD_CONSTRAINT_ITERS;
+            for (int it = 0; it < passes; ++it) {
+                pbd_parallel_for(0, active_voxel_count, gather_voxel_shape_constraints_range, &it);
                 apply_particle_accumulators();
                 skeleton_solve_cpu(sub_dt);
             }
@@ -14169,7 +14201,7 @@ static void advance_gold_release_grace(int fixed_steps) {
 
 static void simulate_voxel_pbd_steps(float dt, int fixed_steps) {
     /* Animated constraints need a committed body between fixed ticks. */
-    if((trapLabCase||goActive||weak_tether_any())&&fixed_steps>1){for(int i=0;i<fixed_steps;i++)simulate_voxel_pbd_steps(dt,1);return;}
+    if(fixed_steps>1 && (trapLabCase||goActive||weak_tether_any())){for(int i=0;i<fixed_steps;i++)simulate_voxel_pbd_steps(dt,1);return;}
     if(fixed_steps>0 && trapLabCase)trap_lab_tick(dt);
     if (fixed_steps > 0) { go_combat_prepare(dt);foundry_traps_prepare();golem_physics_prepare(); }
     if(fixed_steps<=0)return;
@@ -15885,7 +15917,7 @@ static int activate_static_voxel_to_dynamic(int voxel_idx, int activator) {
     
     int new_idx = addVoxel(v.pos.x, v.pos.y, v.pos.z, false, true, v.color, v.type);
     if (new_idx >= 0) {
-        voxels[new_idx].reinforced=v.reinforced;voxels[new_idx].persistentConstruction=v.persistentConstruction;
+        voxels[new_idx].strength=v.strength;voxels[new_idx].persistentConstruction=v.persistentConstruction;
         voxels[new_idx].owner = activator;
         voxels[new_idx].activator = activator;
         voxels[new_idx].glueEligible = true;
@@ -15912,7 +15944,7 @@ static int rip_single_static_voxel(int voxel_idx, int activator) {
     
     int new_idx = addVoxel(v.pos.x, v.pos.y, v.pos.z, false, true, v.color, v.type);
     if (new_idx >= 0) {
-        voxels[new_idx].reinforced=v.reinforced;voxels[new_idx].persistentConstruction=v.persistentConstruction;
+        voxels[new_idx].strength=v.strength;voxels[new_idx].persistentConstruction=v.persistentConstruction;
         voxels[new_idx].owner = activator;
         voxels[new_idx].activator = activator;
     }
@@ -20124,7 +20156,7 @@ static void net_send_world_to(int slot) {
             net_write_u8(&writer, v->color.b);
             net_write_u8(&writer, v->color.a);
             net_write_u8(&writer, (uint8_t)v->type);
-            net_write_u8(&writer, v->reinforced?1:0);
+            net_write_u8(&writer, v->strength);
             ++count;
         }
         packet[count_offset] = (uint8_t)(count >> 8);
@@ -20516,11 +20548,11 @@ static void net_on_receive(NetTransport *transport, int peer_slot, uint8_t chann
             uint64_t identity = net_read_u64(&reader);
             int gx = net_read_i32(&reader), gy = net_read_i32(&reader), gz = net_read_i32(&reader);
             Color color = { net_read_u8(&reader), net_read_u8(&reader), net_read_u8(&reader), net_read_u8(&reader) };
-            int type = net_read_u8(&reader),reinforced=net_read_u8(&reader);
-            if(reader.failed||reinforced>1||type>1||gx< -512||gx>512||gy<0||gy>512||gz< -512||gz>512)return;
+            int type = net_read_u8(&reader),strength=net_read_u8(&reader);
+            if(reader.failed||strength>VOXEL_FRAGILE||type>1||gx< -512||gx>512||gy<0||gy>512||gz< -512||gz>512)return;
             int index = add_static_voxel_at_grid(gx, gy, gz, color, type);
             if (index >= 0) {
-                voxels[index].reinforced=reinforced!=0;
+                voxels[index].strength=strength;
                 voxels[index].identity = identity;
                 if (identity >= nextVoxelIdentity) nextVoxelIdentity = identity + 1;
             }

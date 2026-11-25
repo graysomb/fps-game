@@ -41,7 +41,7 @@ static void gravity(void){
 static void shelter(void){
  fixture();players[0].pos=(Vector3){.25f,BASE_EYE_HEIGHT,.25f};players[1].pos.x=20;
  GrenadeState g={.owner=0,.kind=GRENADE_IGLOO,.pos={.25f,.15f,.25f},.launchOrigin={.25f,1,-4},.incarnation=exIncarnation[0]};
- assert(ex_igloo(g));int count=voxel_count;assert(count>150&&count<IGLOO_MAX_CELLS);for(int v=0;v<voxel_count;v++)assert(voxels[v].reinforced&&voxels[v].persistentConstruction&&voxels[v].owner==0);
+ assert(ex_igloo(g));int count=voxel_count;assert(count>150&&count<IGLOO_MAX_CELLS);for(int v=0;v<voxel_count;v++)assert(voxels[v].strength==VOXEL_REINFORCED&&voxels[v].persistentConstruction&&voxels[v].owner==0);
  for(int v=0;v<voxel_count;v++)voxels[v].lifeFrames=RECYCLE_OWNED_STATIC_MAX_FRAMES+20;recycle_dead_voxels(1.f/60);assert(voxel_count==count&&recycleQueueCount==0);
  assert(!occupied(0,6,0)&&!occupied(0,0,-4));assert(!ex_igloo(g)&&voxel_count==count);
  // Activate the entire shelter and check that its reinforced shell stays standing.

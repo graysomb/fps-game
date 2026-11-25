@@ -150,6 +150,7 @@ typedef struct {
     int particle_slot_capacity;
     int sim_slot_capacity;
     int dynamic_voxel_count;
+    bool awake_reinforced;
     int collision_count;
     int static_collider_count;
     uint64_t upload_bytes;
@@ -494,9 +495,11 @@ static bool gpu_pack_world(void) {
     }
 
     gpuPhysics.dynamic_voxel_count = 0;
+    gpuPhysics.awake_reinforced = false;
     for (int i = 0; i < voxel_count; ++i) {
         Voxel *v = &voxels[i];
         if (!v->simulate) continue;
+        if(!v->sleeping && v->strength==VOXEL_REINFORCED && v->vgs_active && !v->isBullet && !v->type)gpuPhysics.awake_reinforced=true;
         int dynamic_id = gpuPhysics.dynamic_voxel_count++;
         gpuPhysics.compact_to_voxel[dynamic_id] = i;
         gpuPhysics.world_to_dynamic[i] = dynamic_id;
@@ -504,7 +507,7 @@ static bool gpu_pack_world(void) {
         memset(g, 0, sizeof(*g));
         Vector3 shape=v->rest_dimensions;
         if(shape.x<=0||shape.y<=0||shape.z<=0)shape=(Vector3){v->rest_edge,v->rest_edge,v->rest_edge};
-        g->rest_shape[0]=shape.x;g->rest_shape[1]=shape.y;g->rest_shape[2]=shape.z;g->rest_shape[3]=v->golemOwned?.05f:VGS_BETA;
+        g->rest_shape[0]=shape.x;g->rest_shape[1]=shape.y;g->rest_shape[2]=shape.z;g->rest_shape[3]=v->golemOwned?.05f:voxel_shape_beta(v->strength);
         for (int c = 0; c < 8; ++c) {
             g->particle[c] = UINT32_MAX;
             if (v->particles[c]) {
@@ -533,7 +536,10 @@ static bool gpu_pack_world(void) {
         g->lifecycle[3] = ((uint32_t)v->orig_min_gx & 1u) |
                          (((uint32_t)v->orig_min_gy & 1u) << 1) |
                          (((uint32_t)v->orig_min_gz & 1u) << 2);
-        if(v->reinforced)g->lifecycle[3]|=0x40000000u;
+        // Bit 30 is the original reinforced flag; bit 29 marks fragile cells.
+        if(v->strength==VOXEL_REINFORCED)g->lifecycle[3]|=0x40000000u;
+        if(v->golemOwned)g->lifecycle[3]|=0x10000000u; // Extra skeleton shape passes.
+        if(v->strength==VOXEL_FRAGILE)g->lifecycle[3]|=0x20000000u;
         if (v->goliathProjectile || clarity_is_remains(v->identity)) g->lifecycle[3] |= 0x80000000u;
     }
 
@@ -1329,8 +1335,16 @@ static bool gpu_dispatch_substep(float sub_dt,int step) {
               gpu_dispatch_indirect_offset(GPU_MODE_PAIR_COLLISIONS, 16) &&
               gpu_dispatch_indirect(GPU_MODE_APPLY) &&
               gpu_dispatch(GPU_MODE_BREAK_MASK, gpuPhysics.dynamic_voxel_count);
-    for (int it = 0; ok && it < (skeletonConstraintCount ? 12 : PBD_CONSTRAINT_ITERS); ++it) {
-        ok = gpu_dispatch(it<PBD_CONSTRAINT_ITERS?GPU_MODE_VGS:GPU_MODE_SKELETON_SHAPE, gpuPhysics.dynamic_voxel_count) &&
+    int passes = skeletonConstraintCount ? PBD_SKELETON_ITERS :
+                 gpuPhysics.awake_reinforced ? PBD_REINFORCED_ITERS : PBD_CONSTRAINT_ITERS;
+    for (int it = 0; ok && it < passes; ++it) {
+        int mode = GPU_MODE_VGS;
+        if (it >= PBD_CONSTRAINT_ITERS) {
+            mode = GPU_MODE_SKELETON_SHAPE;
+            if (it < PBD_REINFORCED_ITERS && gpuPhysics.awake_reinforced)
+                mode = skeletonConstraintCount ? GPU_MODE_REINFORCED_AND_SKELETON : GPU_MODE_REINFORCED_SHAPE;
+        }
+        ok = gpu_dispatch(mode, gpuPhysics.dynamic_voxel_count) &&
              gpu_dispatch_indirect(GPU_MODE_APPLY);
         if(ok && skeletonConstraintCount){
 #if defined(__APPLE__) && defined(FPS_GPU_METAL)

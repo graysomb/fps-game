@@ -544,7 +544,7 @@ static bool eq_build(int i){
         // Existing terrain fills this part of the brush; preserve its ownership and material.
         if(table_get_static_only(x,y,z)>=0)continue;
         int v=add_static_voxel_at_grid(x,y,z,player_palette_color(i),0);if(v<0)break;
-        made++;voxels[v].reinforced=eq_upgrade(i,EQ_BUILD);tag_owned_static_voxel(v,i);mark_surface(v);mark_surface_neighbors(at[n]);
+        made++;voxels[v].strength=eq_upgrade(i,EQ_BUILD)?VOXEL_REINFORCED:VOXEL_STANDARD;tag_owned_static_voxel(v,i);mark_surface(v);mark_surface_neighbors(at[n]);
     }
     if(!made)return false;
     for(int j=0;j<activePlayers;j++)if(lifts[j]>0){players[j].pos.y+=lifts[j];players[j].vel.y=fmaxf(0,players[j].vel.y);players[j].onGround=false;}
