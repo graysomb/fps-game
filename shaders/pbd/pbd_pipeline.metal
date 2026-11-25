@@ -324,8 +324,6 @@ inline void solveVgs(uint gid, device ParticleState *particle,
     }
     if (!dynamicParticle) return;
     float restEdge = v.pos_rest_edge.w, restVolume = v.velocity_rest_volume.w;
-    bool reinforced = (v.lifecycle.w & 0x50000000u) == 0x40000000u;
-    float relaxation = reinforced ? 1.6 : 1.0;
     float shapeBeta=v.rest_shape.w >= 0.0 ? v.rest_shape.w : u.vgs_beta; // Zero targets the full rest length.
     for (int iteration = 0; iteration < 3; ++iteration) {
         float3 centerPos(0.0f);
@@ -347,11 +345,10 @@ inline void solveVgs(uint gid, device ParticleState *particle,
         if(fabs(volume)>u.vgs_epsilon){float scale=restVolume/volume;float root=pow(fabs(scale),1.0f/3.0f)*(scale<0.0f?-1.0f:1.0f);u0*=0.5f*root;u1*=0.5f*root;u2*=0.5f*root;}
         p[0]=centerPos-u0-u1-u2;p[1]=centerPos+u0-u1-u2;p[2]=centerPos-u0+u1-u2;p[3]=centerPos+u0+u1-u2;
         p[4]=centerPos-u0-u1+u2;p[5]=centerPos+u0-u1+u2;p[6]=centerPos-u0+u1+u2;p[7]=centerPos+u0+u1+u2;
-        if(reinforced)for(int i=0;i<8;++i)if(applyWeight[i]==0.0f)p[i]=original[i];
     }
     for (int i = 0; i < 8; ++i) {
         if (applyWeight[i] > 0.0f) {
-            accumulate(correction, control, voxelParticle(v, i), (p[i] - original[i])*relaxation, applyWeight[i]);
+            accumulate(correction, control, voxelParticle(v, i), p[i] - original[i], applyWeight[i]);
         }
     }
 }
