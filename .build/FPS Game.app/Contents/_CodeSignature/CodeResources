@@ -188,6 +188,10 @@
 		<data>
 		ftxo26vniNtMkH4ilIfgwn16Ta4=
 		</data>
+		<key>Resources/shaders/pbd/amr_subcell_kernel.h</key>
+		<data>
+		bQUXHVETLp1f8DG8S4iKICLM/+w=
+		</data>
 		<key>Resources/shaders/pbd/fluid_hull.comp</key>
 		<data>
 		a32fLEJoT9V1g//pL+QvAA6Ogdk=
@@ -198,7 +202,7 @@
 		</data>
 		<key>Resources/shaders/pbd/pbd_pipeline.metal</key>
 		<data>
-		Hg3W6H5Mz+913R3/gVyjxXz51zM=
+		8WHNQM7S2aH1oHeZvCnc3wY378U=
 		</data>
 		<key>Resources/shaders/regeneration.frag</key>
 		<data>
@@ -345,19 +349,19 @@
 		<dict>
 			<key>cdhash</key>
 			<data>
-			+VUqiGZXrEXx1laYVOEsddQwPeg=
+			atWMoxsTv0alZz+bhXE6Gf4RXS8=
 			</data>
 			<key>requirement</key>
-			<string>cdhash H"f9552a886657ac45f1d6569854e12c75d4303de8"</string>
+			<string>cdhash H"6ad58ca31b13bf46a5673f9b85713a19fe115d2f"</string>
 		</dict>
 		<key>MacOS/fps_ray_gpu</key>
 		<dict>
 			<key>cdhash</key>
 			<data>
-			lEI+X+nQ7oWWmIecwU0Kred5STw=
+			cSuU1UotqXRwGyLevIJBB5vIT08=
 			</data>
 			<key>requirement</key>
-			<string>cdhash H"94423e5fe9d0ee859698879cc14d0aade779493c"</string>
+			<string>cdhash H"712b94d54a2da974701b22debc8241079bc84f4f"</string>
 		</dict>
 		<key>MacOS/game_song.mp3</key>
 		<dict>
@@ -683,6 +687,13 @@
 			9k01cXtyqix28iegrZuyGCW5Bn3AMY6OWjiZCCOqMzY=
 			</data>
 		</dict>
+		<key>Resources/shaders/pbd/amr_subcell_kernel.h</key>
+		<dict>
+			<key>hash2</key>
+			<data>
+			KbOd5q1Hh+1QmEyXLnIWyWbap72KzR84WNwT7q+4ybY=
+			</data>
+		</dict>
 		<key>Resources/shaders/pbd/fluid_hull.comp</key>
 		<dict>
 			<key>hash2</key>
@@ -701,7 +712,7 @@
 		<dict>
 			<key>hash2</key>
 			<data>
-			hPv2ivvnAlOEEqiWMahQSTyjzCCbm+WDljIWM5rtbV8=
+			P+8GHVvf69SKhSNy3KD1Rdwi2MCQXuTbe/vsR+A3AgY=
 			</data>
 		</dict>
 		<key>Resources/shaders/regeneration.frag</key>

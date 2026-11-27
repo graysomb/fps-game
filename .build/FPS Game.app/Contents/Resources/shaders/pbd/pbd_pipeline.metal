@@ -2583,3 +2583,5 @@ kernel void pbd_pipeline_amr_coupled_tether(
         case MODE_AMR_SPHERE_SETUP:amrSphereSetup(gid,voxel,amrState,particle,aabbState,partial,control,aabbOwner,aabbControl,amrControl,dispatchArgs,u);break;
     }
 }
+
+#include "amr_subcell_kernel.h"
