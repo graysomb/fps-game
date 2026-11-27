@@ -807,6 +807,12 @@ static world and compact dynamic-voxel transforms. Player input and snapshots ru
 at 60 Hz. Clients predict only their own movement/look, then reconcile and replay
 unacknowledged inputs. Shooting, melee, building, tethering, creative edits,
 pickups, scores, and voxel physics remain authoritative on the host.
+Dynamic voxel poses use the same finest-leaf visibility rule as host rendering.
+A joining client receives a reliable complete dynamic-pose bootstrap after the
+static world, and reliable identity-based delete messages remove fractured or
+mined leaves from every client. The network protocol version is bumped whenever
+this stream changes, so older binaries fail the handshake instead of decoding a
+different voxel format.
 
 Choose the number of LAN-local players with `-`/`+` on the main menu, then press
 `H` to create a lobby on port 27015 or `J` to join a host on the same machine. Clients
@@ -920,7 +926,7 @@ provides the pre-filter baseline. Debug JSON samples report simulated versus
 collision particles and static occupied-cell, surface-cell, patch, and patch-reference
 counts.
 
-High-speed voxels released by the tether use a short-lived swept-particle CCD
+High-speed voxels released by the tether use a short-lived nine-ray CCD
 pass against the static and active voxel grids. It is enabled by default and shared by the
 GPU, CPU MT, and CPU ST paths. Use `--no-tether-throw-ccd` for an endpoint-only
 A/B run, or `--tether-throw-ccd` to enable it explicitly. Tracked tether impactors
@@ -936,11 +942,27 @@ simulation, capture diagnostic PNGs, write a JSON report, and exit without requi
 gameplay input. The window is hidden by default but a graphics context is still
 created for off-screen rendering.
 
-When a calm dynamic island reaches its sleep cutoff, each voxel center is compared
-with its original grid cell. Islands entirely within one quarter voxel and whose
-original cells remain available are restored to static voxels; displaced or blocked
-islands retain their exact particle pose and sleep in place. The normal equilibrium
-strain and shear limits still prevent significantly deformed islands from snapping.
+AMR activation is bounded by the hierarchy's representable region: at most 32 finest
+cells per axis and 32^3 real leaves. Activation is collected and checked before the
+static cells are removed, so the boundary stays attached when a connected structure
+would exceed one hierarchy.
+
+Separate face-connected groups can own separate AMR hierarchies at the same time.
+Groups below `FPS_AMR_MIN_GROUP` (default 128 occupied cells) use the regular
+voxel solver. A tether grab can wake a whole connected region within the admission
+limits above. Empty cells in a partial hierarchy stay empty.
+
+Set `FPS_AMR_MIN_SCALE` and `FPS_AMR_MAX_SCALE` to select the range of intact
+terminal edge lengths in metres. Gameplay levels are 0.5, 1, 2, 4, 8 and 16 m.
+For example, setting both to 2 pins an intact full 8³ group to eight terminals.
+The defaults span the finest voxel to the group root. Fracture and partial
+geometry that cannot coarsen can expose finer cells.
+
+AMR bodies sleep from mass-weighted kinetic energy and volume-weighted deformation,
+with hard per-particle and per-cell ceilings. After ten calm frames, a body whose
+original cells remain available and whose normalized pose error has RMS at most one
+and maximum at most two is restored atomically. Other supported bodies retain their
+exact particle pose and sleep in place.
 
 ```bash
 fps_ray --physics=gpu --debug-scenario=sleep-wake-floating
@@ -951,18 +973,36 @@ fps_ray --physics=gpu --debug-scenario=falling-pillar-sleep --debug-steps=1250 \
   --debug-gif --debug-gif-fps=20 --debug-output=debug-artifacts/pillar-video
 ```
 
+The [AMR integration results](docs/amr-integration.md) cover the original gameplay suite,
+large structures, and stress timings.
+
 Available scenarios are:
 
 * `dynamic-freefall`: creates an already-dynamic cluster to isolate basic integration.
 * `creative-reset-cache`: populates the shared static surface cache, enters the empty
   creative world, and verifies that no render or collision patches survive the reset.
 * `activation-floating`: activates an unsupported static cluster through the tether path.
+* `amr-gameplay-groups` wakes 32³, 8³, and 2³ voxel groups in one scene and checks
+  both separate AMR owners and the eight regular voxels every frame.
+* `amr-gameplay-scale` checks the active terminal sizes and volume of a falling 8³
+  cube. Run with equal minimum and maximum scales to pin the resolution.
+* `amr-gameplay-lifecycle` activates a 6³ cube through the static tether path,
+  verifies frame-boundary AMR discovery and finest-leaf ownership, removes one leaf
+  through the gameplay voxel removal path, verifies transactional body replacement,
+  then checks that a world reset releases all bodies, nodes, histories, and particles.
+* `forerunner-collapse`: rasterizes the generated Crucible pedestal, gravity core, and
+  smaller lintel as one static structure, activates it through the gameplay tether
+  path, and drops the resulting AMR body until the lintel crumples on impact. Run
+  with `--physics=gpu --debug-scenario=forerunner-collapse --debug-steps=360
+  --debug-gif --debug-gif-fps=20`; set `FPS_DEBUG_GIF_ALL_FRAMES=1` to keep every frame.
+* `amr-atomic-snap`: checks the full 32³ activation admission limit, rejects a
+  33-cell extent, and restores a calm supported AMR body to static atomically.
 * `sleep-wake-floating`: sleeps a supported dynamic cluster, removes its support, then
   activates it through the tether path.
-* `sleep-snap-original`: activates a grounded 4×4×6 static pillar, settles it within
-  the near-origin tolerance, and verifies that all 96 voxels snap back to their original
-  static cells.
-* `sleep-snap-no-rebuild`: continues the tether-activated pillar test beyond the delayed
+* `sleep-snap-original` starts a calm 4×4×6 dynamic pillar on a static base and
+  verifies that all 96 voxels return to their original cells.
+* `tall-pillar-snap` checks that the upper seven layers of a supported 2×2 pillar settle.
+* `sleep-snap-no-rebuild` continues the restored pillar test beyond the delayed
   restoration deadline and verifies that its already-correct static cells are not removed
   and rebuilt from obsolete activation snapshots.
 * `sleep-recycle`: ages a sleeping dynamic island into the delayed restoration queue and
@@ -975,21 +1015,202 @@ Available scenarios are:
   cantilever and checks that the overhang activates and deflects while its root stays supported.
 * `pillar-impact-drift`: drops a 500-voxel undercut pillar and bounds its late sliding speed
   and displacement.
-* `single-corner-hinge`: verifies that a one-corner glue remnant breaks at the configured
-  hinge-angle limit.
+* `single-corner-hinge`: checks one-corner glue beyond the configured hinge-angle
+  limit; with the temporary VGS deactivation switch enabled, the glue stays intact.
 * `tether-active-then-static`: tethers an active voxel and then a static cluster voxel,
   verifying that activation/array compaction does not lose or redirect the tether target.
-* `tether-active-glued-static`: tethers an active voxel glued to a static anchor and verifies
-  whether stress/strain fracture checks trigger under tension to break the static glue bond.
+* `tether-active-glued-static` pulls a voxel under subthreshold strain and checks
+  that its static glue anchor holds.
 * `tether-thin-wall-ccd`: throws a tether voxel fast enough to cross a one-voxel-thick
   wall between endpoint samples and verifies that swept particle rays stop it, rebound
   it, transfer forward momentum to the wall, and do not join their constraint graphs.
 * `cube-stress`: stress test with scalable dynamic cube (size set by `FPS_CUBE_SIZE`).
+* `active-cube-drop`: creates a static 10×10×10 cube above the floor, converts
+  the entire cube to PBD cells, and drops it for 120 steps by default. Compile
+  with `-DDEBUG_PBD_VOXEL_SIZE=0.25f` to change only this scenario's target PBD
+  size; the default is 0.5. The cells per axis round up to the next power of two
+  so they form a complete VGS octree. The effective cell size is
+  `5 / next_power_of_two(ceil(5 / requested size))`; for example, a 2 m request
+  uses a 4×4×4 grid with 1.25 m cells. On CPU and GPU, all active VGS scales
+  and parent-child weld constraints scatter corrections from the same position
+  snapshot, followed by one apply pass per solver iteration. Each active
+  parent welds its 19 noncorner fine-grid points to trilinear parent positions
+  and fits its eight corners to all 27 fine points with the left pseudoinverse
+  `R = (A^T A)^-1 A^T`. These are positional constraints; they do not transfer
+  velocities or change the octree topology. Dormant child cells skip welding.
+  VGS fracture is enabled by default. Each leaf and hierarchy node breaks
+  independently when its strain or shear exceeds 0.2; a broken child also
+  loses its parent weld and prevents coarsening across that child. VGS shear
+  strength `alpha`, stretch strength `1-beta`, and volume restoration strength
+  are each multiplied by `(finest PBD cell size / constraint edge size)^2`.
+  A level-indexed modulus fit, calibrated at 15% strain, additionally scales
+  `alpha` separately from `1-beta` and volume restoration to match the measured
+  finest-level shear and compression moduli. The runtime finest cell is the
+  material reference, and its original values (`0.9`, `0.1`, and `1.0`) remain
+  unchanged.
+  Active cells are colored by the largest absolute second time derivative of
+  their three signed VGS strains and three signed shears. Each component uses
+  three consecutive fixed physics steps; the color scale is green at 0,
+  yellow at 50 s^-2, and red at 100 s^-2 or higher.
+  Build with `-DPBD_DISABLE_VGS_DEACTIVATION=1` to disable fracture for
+  diagnostic comparisons.
+  Resolutions that round beyond the voxel or particle caps fail before activation.
+  The JSON report includes both sizes, voxel count, and octree diagnostics.
+* `adaptive-cube-drop`: runs the same drop with the complete octree stored but
+  only the root VGS active initially. After each PBD substep, an active terminal
+  node whose six-component strain/shear time curvature exceeds its level's
+  threshold enables all eight children. Set `FPS_AMR_CORNER_DROP=1` to rotate
+  the initial cube 45 degrees about X and Z for a corner-first landing.
+  The root threshold defaults to 1 s^-2
+  and quadruples at every finer level. A parent coarsens when its curvature is
+  below its own threshold, the mean child curvature is below the child level's
+  threshold, no grandchildren remain active, and none of its children has
+  broken. Refinement
+  initializes child positions and velocities with trilinear interpolation;
+  coarsening fits parent positions and velocities with the precomputed left
+  pseudoinverse. The GPU receives a compact, flat list of active VGS constraints
+  and parent-to-terminal-child trilinear welds for each substep. Gameplay rendering,
+  ray interaction, damage, mining, and network replication keep using every intact
+  finest voxel; AMR activity only selects physics constraints. The coarse terminal
+  view remains available to adaptive debug scenarios. The report records transition and
+  enabled constraint counts; `curvature-by-level.csv` records per-scale curvature
+  distributions. `FPS_AMR_TEST_BREAK_CHILD=1` seeds an overstretched child to
+  check that it breaks without disabling its parent and blocks coarsening.
+  `FPS_AMR_TEST_BREAK_PARENT=1` refines and disables the root to check that a
+  broken parent emits neither VGS nor weld constraints while its children stay
+  independently enabled.
+  With size-squared VGS strength scaling, the earlier
+  [uniform-threshold sweep](docs/vgs-amr-h2-threshold/README.md) found a
+  phase-change-like jump between root thresholds 34 and 33 s^-2. The
+  [level-scaled sweep](docs/vgs-amr-h2-level-threshold/README.md) records the
+  earlier 2x response, including the dense range from 10 to 30 s^-2. The
+  [4x active-resolution sweep](docs/vgs-amr-h2-quad-threshold/README.md)
+  records the curvature rule. Current AMR also refines when VGS strain or shear
+  exceeds a level-scaled fraction of its fracture threshold. The fraction rises
+  linearly by octree depth from 25% at the root to 75% at the finest cells.
+  Curvature participates after every PBD
+  substep, while current strain/shear participates only in the final AMR decision
+  of each fixed physics frame; no deformation state is cached between decisions.
+  Set `FPS_AMR_DEFORMATION_FRACTION` to override both endpoints with one uniform
+  fraction for comparison runs (0 refines on any nonzero measured deformation).
+  On that once-per-frame deformation decision, it
+  coarsens only when parent curvature and mean child curvature are low and
+  deformation is below the refinement threshold for the parent and every child.
+  There is no hysteresis, so
+  cells can change level on consecutive substeps. Dormant descendants follow trilinear
+  parent motion and do not provide an independent fine-scale curvature signal
+  until they become active.
+  AMR permits a 6-connected partial node to become a terminal. It
+  selects real descendant particles as generalized coordinates, reconstructs
+  an algebraic eight-corner cage with a mass-weighted pseudoinverse (relative
+  eigenvalue cutoff `1e-4`). Each virtual corner must reproduce affine motion
+  with at most threefold amplification of anchor displacement. A thin pillar or
+  platform that fails this check subdivides. The accepted cage must also stay
+  within 5% RMS and 15% maximum projection error. VGS and weld corrections are scaled by the
+  occupied volume fraction, while terminal mass equals the exact occupied leaf
+  mass. Rendering and collision continue to use the embedded finest leaves;
+  collision corrections on dormant leaves scatter back to the anchors. Set
+  `FPS_AMR_DISABLE_PARTIAL_COARSENING=1` for the previous refined-seam behavior.
+  Fracturing an internal terminal activates one child level at the next AMR
+  decision. The parent remains constraint-disabled while its descendants take
+  over the same material mass, so mass ownership is independent of VGS and weld
+  enablement.
+  Resident GPU runs upload the partial embedding once per hierarchy rebuild;
+  partial-node decisions, transfers, constraints, mass, and embedded-leaf
+  collision response then run alongside solid nodes without a substep readback.
+  On Metal and OpenGL 4.3, curvature sampling, AMR decisions, refinement/coarsening transfers,
+  mass reconstruction, active particle compaction, and flat VGS/weld constraint
+  compilation remain GPU resident between PBD substeps. Both substeps are encoded
+  without an intervening CPU readback and CPU state is mirrored once at the end of the frame.
+  The CPU implementation remains the reference and runtime fallback. Dynamic voxels outside the AMR mesh traverse the octree
+  directly. Each query uses its eight corner spheres plus an algebraic center sphere.
+  Active and sleeping groups keep stable 64-bit body identities. When a group is
+  retired or split, frame-boundary registry maintenance transactionally compacts
+  the live forest, remaps node and voxel ownership, and frees retired leaf maps.
+  The 1024-body limit therefore applies to simultaneously live bodies rather than
+  cumulative body churn.
+  Tethering marks the complete owning AMR body as held for the frame. CPU and GPU
+  fracture checks skip its leaf and hierarchy VGS constraints, and the tether force
+  is applied only to currently massive particles; dormant particles continue to
+  follow their algebraic hierarchy transfer. Releasing the tether restores ordinary
+  fracture evaluation on the next frame.
+  Full nodes reject queries with six sphere-versus-deformed-hexahedron projection
+  tests, partial nodes descend through nonempty children, and refined full nodes
+  descend through active children. Full terminal cells test all 81 pairs between
+  eight corner spheres using the particles' existing radii and one algebraic center
+  sphere with radius `h/2`, then keep the four deepest contacts. This keeps the center
+  sphere inscribed without expanding coarse corners beyond the cell by `h/2`. Center
+  contacts scatter equally to all eight VGS corners. Static voxels, the floor, and
+  terrain side walls use the same nine terminal proxies. Ordinary contacts are discrete; tracked
+  high-speed voxels use the existing DDA with an added center ray. Every particle owned
+  by the AMR hierarchy, including dormant and internal particles, skips the ordinary
+  sphere path; terminal cells are its only collision surface. Fluid, bullets, broken
+  cells, and unrelated PBD particles retain the ordinary path. Set
+  `FPS_AMR_COLLISION_AABB=1` for the previous AABB tree,
+  `FPS_AMR_COLLISION_HASH=1` for the earlier multilevel AABB hash, or
+  `FPS_AMR_COLLISION_PARTICLES=1` for particle-only AMR collisions. The two
+  legacy AABB comparison switches apply to CPU and Metal; resident OpenGL uses
+  the production nine-sphere hierarchy.
+* `adaptive-large-corner-drop`: builds a connected 64×64×64 AMR cube with 0.5 m
+  finest voxels as a debug-only stress case beyond the 32³ gameplay admission
+  limit, rotates it 45° about X and Z, and drops it in a debug-only
+  64 m half-width arena. Build with `CPPFLAGS=-DFPS_MAX_VOXELS=280000` on
+  macOS or Linux to fit its 262,144 leaves. The default capacity is 131,072.
+  The ordinary gameplay arena remains 20 m. Run with
+  `--physics=gpu --debug-scenario=adaptive-large-corner-drop --debug-steps=480
+  --debug-gif --debug-gif-fps=20`; set `FPS_DEBUG_GIF_ALL_FRAMES=1` to retain
+  all 481 simulation frames and `FPS_AMR_RECORD_TIMINGS=1` for a per-frame CSV.
+* `adaptive-32-corner-drop`: runs the same corner-drop setup with a 32×32×32
+  cube, 0.5 m finest voxels, and the same adaptive solver settings.
+* `adaptive-cube-gameplay-drop`: uses the ordinary adaptive cube drop with the
+  gameplay renderer. AMR bodies draw their occupied, unbroken fine voxels at
+  every refinement level; dormant fine positions are reconstructed once per frame.
+  Resident Metal AMR reads back only active voxel state when the active list is
+  sparse and the topology did not change during the frame. Set
+  `FPS_AMR_FULL_STATE_READBACK=1` to force bulk state readback for comparison;
+  `FPS_AMR_ACTIVE_LIST_DIAGNOSTICS=1` prints the active stage count.
+* `amr-projectile-impact`: fires one finest-scale voxel at 40 m/s into an initially
+  coarse adaptive cube. The check requires a nine-ray DDA impact, projectile slowdown,
+  target momentum transfer, no far-face tunneling, and no traversal overflow.
+  `FPS_AMR_PROJECTILE_SPEED`, `FPS_AMR_PROJECTILE_START_X`, and
+  `FPS_AMR_PROJECTILE_OFFSET_Y/Z` provide deterministic traversal probes.
+  `FPS_AMR_PROJECTILE_L_SHAPE=1` uses the occupancy-masked L hierarchy so the probe
+  must descend partial nodes.
+* `rip-test`: activates the same 5 m cube, starts with its eight root children,
+  and translates every particle in the outer 1.25 m on each X side symmetrically,
+  including dormant particles that may become simulated after refinement. AMR
+  remains free to refine and coarsen. The grip prescribes only X position and
+  X velocity; Y/Z motion and particle mass remain dynamic. Gravity is disabled. Over the default
+  480 steps, prescribed whole-cube strain
+  grows linearly from 0 to 0.4, reaching the 0.2 VGS break threshold by face
+  displacement at step 240. Normal adaptive refinement and fracture remain
+  active. `rip-history.csv` records grip positions, measured VGS strain,
+  refinement, and broken constraints; the JSON report records the first break.
+* `vgs-refinement`: drops a 5 m cube with one root VGS constraint and eight
+  dormant 2.5 m child cells. At fixed step 120 (2 seconds), it enables the
+  eight child constraints while keeping the root constraint active. The children
+  share a 3×3×3 grid of 27 particles. Before refinement, only the root's eight
+  corners have mass and the fine grid follows their positions and velocities by
+  trilinear interpolation; only the root cube is drawn. Refinement restores the
+  saved particle masses and draws the eight child cells. The scenario checks the
+  shared grid, mobile particle count, child constraints, and total mass at the
+  transition. Run `fps_ray --physics=cpu-mt --debug-scenario=vgs-refinement
+  --debug-gif` (or choose `--physics=gpu` for Metal).
+* `vgs-coarsening`: starts with the eight 2.5 m child VGS constraints and
+  their shared 27-particle grid. At fixed step 120 (2 seconds), it fits one
+  5 m root cube to all fine positions and velocities using the precomputed
+  left pseudoinverse `R = (A^T A)^-1 A^T` of the 27×8 trilinear refinement
+  matrix. The children stop solving and rendering; the root starts solving and
+  renders as one cube. The demo verifies `R A` reproduces root corners and
+  checks the transition's mobile particle count and total mass. Run it with
+  `fps_ray --physics=cpu-mt --debug-scenario=vgs-coarsening --debug-gif`.
 * `pbf-container`: drops 512 fluid particles into a tall immutable voxel container, captures
   both render modes, and checks particle membership, density, settling, containment, and that
   fluid never activates the container.
 * `pbf-dynamic-container`: drops the same fluid volume onto an elevated active PBD floor and
-  checks that the deforming solid supports it on GPU, multi-threaded CPU, and single-threaded CPU.
+  checks fluid containment against the deformed floor. Both PBF container reports
+  identify which backend ran the fluid solver. Metal checks geometry, particle
+  membership, and containment. CPU and OpenGL also check fluid motion and settling.
 * `pbf-scaling`: benchmarks a configurable cubic PBF volume with convex-hull rendering on every
   step. Use `--debug-pbf-side=N`; the particle count is `8 * N^3`. Reports include average
   physics, hull-render, and total frame times plus derived unthrottled FPS after warm-up.
@@ -997,6 +1218,8 @@ Available scenarios are:
   bytes transferred per frame, dispatch count, hull backend, and maximum neighbor overflow.
 * `pbf-dense-neighbors`: compresses 512 particles into one smoothing neighborhood and verifies
   that GPU cache overflow is detected and routed through the complete hash-scan fallback.
+
+Run the cube drop with `fps_ray --physics=cpu-mt --debug-scenario=active-cube-drop`.
 
 For example, benchmark 4,096 particles across all three backends with:
 

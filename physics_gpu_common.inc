@@ -27,14 +27,91 @@ typedef struct {
     float rest_shape[4];
 } GpuVoxelState;
 
+typedef struct {
+    uint32_t kind;       // 0 VGS, 1 parent-to-terminal weld, 2 legacy two-way weld.
+    uint32_t voxel_id;   // Packed voxel/node stage index.
+    uint32_t child_mask; // Terminal children of this parent.
+    uint32_t reserved;
+} GpuConstraintState;
+
+typedef struct {
+    float latest[8];
+    float previous[8];
+} GpuAmrState;
+
+typedef struct {
+    uint32_t position_sum[4];
+    uint32_t velocity_sum_mass[4];
+} GpuAmrScratch;
+
+typedef struct {
+    float previous_min[4];
+    float previous_max[4];
+    float predicted_min[4];
+    float predicted_max[4];
+    int32_t cell_level[4];
+    uint32_t meta[4];
+} GpuAabbState;
+
+typedef struct {
+    uint32_t proxy_count;
+    uint32_t candidate_count;
+    uint32_t contact_count;
+    uint32_t overflow;
+    uint32_t total_stage_count;
+    uint32_t enabled;
+    uint32_t mode;
+    uint32_t node_visit_count;
+    uint32_t bounds_reject_count;
+    uint32_t empty_reject_count;
+    uint32_t max_stack_depth;
+    uint32_t padding;
+} GpuAabbControl;
+
+typedef struct {
+    uint32_t constraint_count, frame_refine_count, frame_coarsen_count, topology_generation;
+    uint32_t overflow, hierarchy_count, total_stage_count, levels;
+    uint32_t sample_count, use_deformation, particle_capacity, constraint_capacity;
+    float curvature_threshold, threshold_factor, deformation_coarse_fraction, deformation_fine_fraction;
+    float mass_density;
+    uint32_t total_refine_count, total_coarsen_count, changed;
+    uint32_t padding[4];
+} GpuAmrControl;
+
 _Static_assert(sizeof(GpuParticleState) == 64, "GpuParticleState/std430 mismatch");
 _Static_assert(sizeof(GpuCorrectionState) == 16, "GpuCorrectionState/std430 mismatch");
 _Static_assert(sizeof(GpuCellState) == 16, "GpuCellState/std430 mismatch");
 _Static_assert(sizeof(GpuCollisionMeta) == 16, "GpuCollisionMeta/std430 mismatch");
 _Static_assert(sizeof(GpuVoxelState) == 144, "GpuVoxelState/std430 mismatch");
+_Static_assert(sizeof(GpuConstraintState) == 16, "GpuConstraintState/std430 mismatch");
 _Static_assert(sizeof(GpuStaticCell) == 16, "GpuStaticCell/std430 mismatch");
 _Static_assert(sizeof(GpuStaticCollider) == 48, "GpuStaticCollider/std430 mismatch");
 _Static_assert(sizeof(GpuControlState) == 16, "GpuControlState/std430 mismatch");
+_Static_assert(sizeof(GpuAmrState) == 64, "GpuAmrState/Metal mismatch");
+_Static_assert(sizeof(GpuAmrScratch) == 32, "GpuAmrScratch/Metal mismatch");
+_Static_assert(sizeof(GpuAmrControl) == 96, "GpuAmrControl/Metal mismatch");
+_Static_assert(sizeof(GpuAabbState) == 96, "GpuAabbState/Metal mismatch");
+_Static_assert(sizeof(GpuAabbControl) == 48, "GpuAabbControl/Metal mismatch");
+
+enum {
+    GPU_AMR_META_OCCUPANCY_SHIFT = 8,
+    GPU_AMR_META_FORCE_REFINED = 1u << 10,
+    GPU_AMR_META_PARTIAL_EMBEDDED = 1u << 11,
+    GPU_AMR_META_REFINEMENT_FLOOR = 1u << 12,
+    GPU_AMR_META_BODY_MEMBER = 1u << 13,
+    GPU_AMR_META_REAL_MASK_SHIFT = 16,
+    GPU_AMR_DECISION_REFINE = 1u,
+    GPU_AMR_DECISION_COARSEN = 2u
+};
+
+enum { GPU_PARTIAL_NODE_WORDS = 144, GPU_PARTIAL_REL_WORDS = 20,
+       GPU_PARTIAL_WELD_CHUNK = 32 };
+
+static uint32_t gpu_float_word(float value) {
+    uint32_t bits;
+    memcpy(&bits, &value, sizeof(bits));
+    return bits;
+}
 
 typedef struct {
     uintptr_t id;
@@ -46,12 +123,15 @@ enum {
     GPU_LOC_PARTICLE_COUNT,
     GPU_LOC_SIM_COUNT,
     GPU_LOC_VOXEL_COUNT,
+    GPU_LOC_VGS_BEGIN,
+    GPU_LOC_VGS_COUNT,
     GPU_LOC_STATIC_COLLIDER_COUNT,
     GPU_LOC_HASH_SIZE,
     GPU_LOC_STATIC_HASH_SIZE,
     GPU_LOC_ACTIVE_PLAYERS,
     GPU_LOC_DT,
     GPU_LOC_VOXEL_SIZE,
+    GPU_LOC_PARTICLE_HASH_STEP,
     GPU_LOC_FLOOR_SIZE,
     GPU_LOC_GRAVITY,
     GPU_LOC_VELOCITY_DAMPING,
@@ -59,9 +139,12 @@ enum {
     GPU_LOC_COLLISION_RELAXATION,
     GPU_LOC_VGS_ALPHA,
     GPU_LOC_VGS_BETA,
+    GPU_LOC_VGS_VOLUME,
     GPU_LOC_VGS_EPSILON,
     GPU_LOC_STRAIN_THRESHOLD,
     GPU_LOC_SHEAR_THRESHOLD,
+    GPU_LOC_FRACTURE_PROBABILITY,
+    GPU_LOC_FRACTURE_EVALUATION_SERIAL,
     GPU_LOC_TETHER_SPRING,
     GPU_LOC_TETHER_DAMPING,
     GPU_LOC_BREAK_DAMP_FRAMES,
@@ -95,6 +178,13 @@ typedef struct {
     GpuBuffer clone_parent_buffer;
     GpuBuffer dispatch_buffer;
     GpuBuffer topology_buffer;
+    GpuBuffer amr_state_buffer;
+    GpuBuffer amr_scratch_buffer;
+    GpuBuffer amr_control_buffer;
+    GpuBuffer aabb_state_buffer;
+    GpuBuffer aabb_owner_buffer;
+    GpuBuffer aabb_control_buffer;
+    GpuBuffer partial_buffer;
     GpuBuffer tether_buffer;
     GpuBuffer collision_meta_buffer;
     GpuBuffer hull_occupancy_buffer;
@@ -130,6 +220,7 @@ typedef struct {
     uint32_t *sim_ids;
     uint32_t *collision_ids;
     GpuVoxelState *voxel_stage;
+    GpuConstraintState *constraint_stage;
     GpuStaticCell *static_stage;
     GpuStaticCollider *static_collider_stage;
     int *compact_to_voxel;
@@ -137,11 +228,28 @@ typedef struct {
     int32_t *clone_parent_stage;
     GpuControlState control_stage;
     GpuTopologyState *topology_stage;
+    GpuAmrState *amr_state_stage;
+    uint32_t *active_readback_ids;
+    uint8_t *active_readback_mask;
+    size_t active_readback_capacity;
+    GpuAmrControl amr_control_stage;
+    uint32_t *partial_stage;
+    size_t partial_words;
+    size_t partial_mask_base;
+    uint32_t partial_relation_count;
+    uint32_t partial_constraint_capacity;
+    uint32_t partial_global_job_count;
+    uint32_t partial_global_job_start;
+    uint32_t partial_level_job_count[MAX_AMR_BODIES][8];
+    GpuAabbControl aabb_control_stage;
     int *world_to_dynamic;
     int *pool_to_compact;
     size_t particle_capacity;
     size_t sim_capacity;
     size_t voxel_capacity;
+    size_t constraint_stage_capacity;
+    size_t amr_stage_capacity;
+    bool has_external_voxels;
     size_t static_collider_capacity;
     uint64_t static_uploaded_generation;
     uint64_t collision_uploaded_generation;
@@ -150,6 +258,9 @@ typedef struct {
     int particle_slot_capacity;
     int sim_slot_capacity;
     int dynamic_voxel_count;
+    int hierarchy_node_count;
+    int constraint_count;
+    uint64_t hierarchy_generation;
     int collision_count;
     int static_collider_count;
     uint64_t upload_bytes;
@@ -182,6 +293,32 @@ static void gpu_set_step_failure(PhysicsGpuFailureKind kind, const char *reason)
 static void gpu_clear_step_failure(void) {
     gpuPhysics.step_failure_kind = PHYSICS_GPU_FAILURE_NONE;
     gpuPhysics.step_failure_reason[0] = '\0';
+}
+
+static bool gpu_aabb_collisions_enabled(void) {
+    return vgsHierarchy.adaptive && vgsHierarchy.node_count > 0 &&
+           getenv("FPS_AMR_COLLISION_PARTICLES") == NULL;
+}
+
+enum {
+    GPU_AABB_MODE_DISABLED = 0,
+    GPU_AABB_MODE_HASH = 1,
+    GPU_AABB_MODE_TREE = 2,
+    GPU_AABB_MODE_SPHERE_TREE = 3
+};
+
+static uint32_t gpu_aabb_collision_mode(void) {
+    if (!gpu_aabb_collisions_enabled()) return GPU_AABB_MODE_DISABLED;
+#if defined(GRAPHICS_API_OPENGL_43) && !defined(FPS_GPU_METAL)
+    // The resident GLSL backend uses the conservative nine-sphere hierarchy
+    // for every AMR collision dispatch. The legacy AABB experiments remain
+    // available on CPU and Metal without changing the production GL path.
+    return GPU_AABB_MODE_SPHERE_TREE;
+#else
+    if (getenv("FPS_AMR_COLLISION_HASH")) return GPU_AABB_MODE_HASH;
+    if (getenv("FPS_AMR_COLLISION_AABB")) return GPU_AABB_MODE_TREE;
+    return GPU_AABB_MODE_SPHERE_TREE;
+#endif
 }
 
 static bool gpu_resize_array(void **ptr, size_t count, size_t item_size) {
@@ -264,6 +401,13 @@ static void gpu_physics_release_resources(void) {
     gpu_buffer_destroy(&gpuPhysics.clone_parent_buffer);
     gpu_buffer_destroy(&gpuPhysics.dispatch_buffer);
     gpu_buffer_destroy(&gpuPhysics.topology_buffer);
+    gpu_buffer_destroy(&gpuPhysics.amr_state_buffer);
+    gpu_buffer_destroy(&gpuPhysics.amr_scratch_buffer);
+    gpu_buffer_destroy(&gpuPhysics.amr_control_buffer);
+    gpu_buffer_destroy(&gpuPhysics.aabb_state_buffer);
+    gpu_buffer_destroy(&gpuPhysics.aabb_owner_buffer);
+    gpu_buffer_destroy(&gpuPhysics.aabb_control_buffer);
+    gpu_buffer_destroy(&gpuPhysics.partial_buffer);
     gpu_buffer_destroy(&gpuPhysics.tether_buffer);
     gpu_buffer_destroy(&gpuPhysics.collision_meta_buffer);
 #if defined(GRAPHICS_API_OPENGL_43)
@@ -324,12 +468,17 @@ static void gpu_physics_shutdown(void) {
     free(gpuPhysics.sim_ids);
     free(gpuPhysics.collision_ids);
     free(gpuPhysics.voxel_stage);
+    free(gpuPhysics.constraint_stage);
     free(gpuPhysics.static_stage);
     free(gpuPhysics.static_collider_stage);
     free(gpuPhysics.compact_to_voxel);
     free(gpuPhysics.refcount_stage);
     free(gpuPhysics.clone_parent_stage);
     free(gpuPhysics.topology_stage);
+    free(gpuPhysics.amr_state_stage);
+    free(gpuPhysics.active_readback_ids);
+    free(gpuPhysics.active_readback_mask);
+    free(gpuPhysics.partial_stage);
     free(gpuPhysics.world_to_dynamic);
     free(gpuPhysics.pool_to_compact);
     memset(&gpuPhysics, 0, sizeof(gpuPhysics));
@@ -371,6 +520,24 @@ static bool gpu_stage_reserve(size_t particles, size_t sims, size_t voxels_count
             !gpu_resize_array((void **)&gpuPhysics.compact_to_voxel, cap, sizeof(*gpuPhysics.compact_to_voxel)) ||
             !gpu_resize_array((void **)&gpuPhysics.topology_stage, cap * 2u, sizeof(*gpuPhysics.topology_stage))) return false;
         gpuPhysics.voxel_capacity = cap;
+    }
+    if (!vgsHierarchy.node_count) return true;
+    if (voxels_count > gpuPhysics.amr_stage_capacity) {
+        if (!gpu_resize_array((void **)&gpuPhysics.amr_state_stage, gpuPhysics.voxel_capacity,
+                              sizeof(*gpuPhysics.amr_state_stage))) return false;
+        gpuPhysics.amr_stage_capacity = gpuPhysics.voxel_capacity;
+    }
+    size_t partial_chunks = 0;
+    for (int i = 0; i < vgsHierarchy.node_count; ++i)
+        if (vgsHierarchy.nodes[i].partial_coarsenable)
+            partial_chunks += ((size_t)vgsHierarchy.nodes[i].embedding_count +
+                               GPU_PARTIAL_WELD_CHUNK - 1u) / GPU_PARTIAL_WELD_CHUNK;
+    size_t constraints = voxels_count * 2u + partial_chunks +
+        (size_t)vgsHierarchy.node_count;
+    if (constraints > gpuPhysics.constraint_stage_capacity) {
+        if (!gpu_resize_array((void **)&gpuPhysics.constraint_stage, constraints,
+                              sizeof(*gpuPhysics.constraint_stage))) return false;
+        gpuPhysics.constraint_stage_capacity = constraints;
     }
     return true;
 }
@@ -421,6 +588,216 @@ static void gpu_map_weak_tethers(void){
         }
     }
 }
+
+static bool gpu_pack_partial_embeddings(void) {
+    size_t nodes = (size_t)vgsHierarchy.node_count;
+    if (!nodes) {
+        gpuPhysics.partial_words = 0;
+        gpuPhysics.partial_relation_count = 0;
+        gpuPhysics.partial_constraint_capacity = 0;
+        gpuPhysics.partial_global_job_count = 0;
+        gpuPhysics.partial_global_job_start = 0;
+        return true;
+    }
+    size_t relations = 0, chunks = 0;
+    for (size_t i = 0; i < nodes; ++i) {
+        const VgsHierarchyNode *node = &vgsHierarchy.nodes[i];
+        if (!node->partial_coarsenable) continue;
+        relations += (size_t)node->embedding_count;
+        chunks += ((size_t)node->embedding_count + GPU_PARTIAL_WELD_CHUNK - 1u) /
+                  GPU_PARTIAL_WELD_CHUNK;
+    }
+    size_t particles = (size_t)gpuPhysics.compact_count;
+    size_t words = nodes * GPU_PARTIAL_NODE_WORDS + relations * GPU_PARTIAL_REL_WORDS +
+                   particles + 1u + relations * 3u + 1u + chunks + particles * 2u;
+    if (words > UINT32_MAX || relations > UINT32_MAX || chunks > UINT32_MAX ||
+        !gpu_resize_array((void **)&gpuPhysics.partial_stage, words ? words : 1u,
+                          sizeof(uint32_t))) return false;
+    gpuPhysics.partial_words = words;
+    gpuPhysics.partial_relation_count = (uint32_t)relations;
+    gpuPhysics.partial_constraint_capacity = (uint32_t)chunks;
+    gpuPhysics.partial_global_job_count = 0;
+    memset(gpuPhysics.partial_level_job_count, 0,
+           sizeof(gpuPhysics.partial_level_job_count));
+    memset(gpuPhysics.partial_stage, 0, (words ? words : 1u) * sizeof(uint32_t));
+    size_t relation_base = nodes * GPU_PARTIAL_NODE_WORDS;
+    size_t offset_base = relation_base + relations * GPU_PARTIAL_REL_WORDS;
+    size_t incidence_base = offset_base + particles + 1u;
+    uint32_t *offset = gpuPhysics.partial_stage + offset_base;
+    uint32_t relation_id = 0;
+    for (size_t i = 0; i < nodes; ++i) {
+        const VgsHierarchyNode *node = &vgsHierarchy.nodes[i];
+        uint32_t *dst = gpuPhysics.partial_stage + i * GPU_PARTIAL_NODE_WORDS;
+        dst[0] = relation_id;
+        if (!node->partial_coarsenable) continue;
+        dst[1] = (uint32_t)node->embedding_count;
+        dst[2] = node->embedding_rank;
+        dst[3] = gpu_float_word(node->occupied_fraction);
+        float diagonal[8] = {0}, sum = 0.0f;
+        for (int n = 0; n < node->embedding_count; ++n) {
+            const VgsEmbeddingRelation *rel =
+                &vgsHierarchy.embedding_relations[node->embedding_begin + n];
+            for (int a = 0; a < node->embedding_rank; ++a)
+                diagonal[a] += rel->mass * rel->refine[a] * rel->refine[a];
+        }
+        for (int a = 0; a < node->embedding_rank; ++a) sum += diagonal[a];
+        for (int a = 0; a < node->embedding_rank; ++a)
+            dst[4 + a] = gpu_float_word(sum > VGS_EPS ? diagonal[a] / sum : 0.0f);
+        for (int c = 0; c < 8; ++c) for (int a = 0; a < 8; ++a) {
+            dst[12 + c * 8 + a] = gpu_float_word(node->cage_from_anchor[c][a]);
+            dst[76 + a * 8 + c] = gpu_float_word(node->anchor_from_cage[a][c]);
+        }
+        // Counting sort keeps each region's rows together without duplicating
+        // particles that lie on an immediate-child boundary.
+        uint32_t region_count[256] = {0}, region_next[256];
+        for (int n = 0; n < node->embedding_count; ++n) {
+            uint8_t mask = vgsHierarchy.embedding_relations[
+                node->embedding_begin + n].immediate_child_mask;
+            if (!mask) return false;
+            ++region_count[mask];
+        }
+        uint32_t region_offset = 0;
+        for (int mask = 0; mask < 256; ++mask) {
+            region_next[mask] = region_offset;
+            region_offset += region_count[mask];
+        }
+        for (int n = 0; n < node->embedding_count; ++n) {
+            const VgsEmbeddingRelation *rel =
+                &vgsHierarchy.embedding_relations[node->embedding_begin + n];
+            ptrdiff_t pool = rel->particle - particles_pool;
+            if (pool < 0 || pool >= particle_pool_count) return false;
+            int compact = gpuPhysics.pool_to_compact[pool];
+            if (compact < 0 || (size_t)compact >= particles) return false;
+            uint32_t *record = gpuPhysics.partial_stage + relation_base +
+                (size_t)(relation_id + region_next[rel->immediate_child_mask]++) *
+                GPU_PARTIAL_REL_WORDS;
+            record[0] = (uint32_t)compact;
+            record[1] = (uint32_t)i;
+            record[2] = gpu_float_word(rel->mass);
+            record[3] = rel->immediate_child_mask;
+            for (int a = 0; a < 8; ++a) {
+                record[4 + a] = gpu_float_word(rel->refine[a]);
+                record[12 + a] = gpu_float_word(rel->coarsen[a]);
+            }
+            offset[compact + 1]++;
+        }
+        relation_id += (uint32_t)node->embedding_count;
+    }
+    for (size_t p = 1; p <= particles; ++p) offset[p] += offset[p - 1];
+    uint32_t *cursor = calloc(particles ? particles : 1u, sizeof(uint32_t));
+    if (!cursor) return false;
+    for (uint32_t r = 0; r < relation_id; ++r) {
+        uint32_t compact = gpuPhysics.partial_stage[relation_base +
+                            (size_t)r * GPU_PARTIAL_REL_WORDS];
+        gpuPhysics.partial_stage[incidence_base + offset[compact] + cursor[compact]++] = r;
+    }
+    free(cursor);
+    size_t jobs_base = incidence_base + relations;
+    uint32_t job_count = 0;
+    uint8_t *seen = calloc(particles ? particles : 1u, 1);
+    if (!seen) return false;
+    for (int body_id = 0; body_id < amrBodyCount; ++body_id) {
+        const AmrBody *body = &amrBodies[body_id];
+        if (!body->valid) continue;
+        for (int level = 0; level < body->levels && level < 8; ++level) {
+            uint32_t first = job_count;
+            memset(seen, 0, particles);
+            for (int node_id = body->level_start[level];
+                 node_id < body->level_start[level] + body->level_count[level];
+                 ++node_id) {
+                if (node_id < 0 || (size_t)node_id >= nodes) continue;
+                uint32_t *meta = gpuPhysics.partial_stage +
+                                 (size_t)node_id * GPU_PARTIAL_NODE_WORDS;
+                for (uint32_t n = 0; n < meta[1]; ++n) {
+                    uint32_t id = gpuPhysics.partial_stage[relation_base +
+                                  (size_t)(meta[0] + n) * GPU_PARTIAL_REL_WORDS];
+                    if (!seen[id]) {
+                        seen[id] = 1;
+                        gpuPhysics.partial_stage[jobs_base + job_count++] = id;
+                    }
+                }
+            }
+            uint32_t count = job_count - first;
+            gpuPhysics.partial_level_job_count[body_id][level] = count;
+            for (int node_id = body->level_start[level];
+                 node_id < body->level_start[level] + body->level_count[level];
+                 ++node_id) {
+                if (node_id < 0 || (size_t)node_id >= nodes) continue;
+                uint32_t *meta = gpuPhysics.partial_stage +
+                                 (size_t)node_id * GPU_PARTIAL_NODE_WORDS;
+                meta[140] = first;
+                meta[141] = count;
+            }
+        }
+    }
+    uint32_t global_start = job_count;
+    memset(seen, 0, particles);
+    for (uint32_t r = 0; r < relation_id; ++r) {
+        uint32_t id = gpuPhysics.partial_stage[relation_base +
+                      (size_t)r * GPU_PARTIAL_REL_WORDS];
+        if (!seen[id]) {
+            seen[id] = 1;
+            gpuPhysics.partial_stage[jobs_base + job_count++] = id;
+        }
+    }
+    free(seen);
+    gpuPhysics.partial_global_job_count = job_count - global_start;
+    gpuPhysics.partial_global_job_start = global_start;
+    size_t mask_base = jobs_base + job_count + 1u;
+    gpuPhysics.partial_mask_base = mask_base;
+    uint32_t chunk_id = 0;
+    for (size_t i = 0; i < nodes; ++i) {
+        uint32_t *meta = gpuPhysics.partial_stage + i * GPU_PARTIAL_NODE_WORDS;
+        meta[142] = chunk_id;
+        meta[143] = (meta[1] + GPU_PARTIAL_WELD_CHUNK - 1u) /
+                    GPU_PARTIAL_WELD_CHUNK;
+        for (uint32_t c = 0; c < meta[143]; ++c) {
+            uint32_t mask = 0;
+            for (uint32_t n = c * GPU_PARTIAL_WELD_CHUNK;
+                 n < meta[1] && n < (c + 1u) * GPU_PARTIAL_WELD_CHUNK; ++n)
+                mask |= gpuPhysics.partial_stage[relation_base +
+                    (size_t)(meta[0] + n) * GPU_PARTIAL_REL_WORDS + 3u];
+            gpuPhysics.partial_stage[mask_base + chunk_id++] = mask;
+        }
+    }
+    // One deterministic owner per unique fine particle.  The full-node 27-point
+    // grid has only one canonical particle per point and cannot cover duplicate
+    // corners from distinct fine voxels.
+    size_t owner_base = mask_base + chunk_id;
+    gpuPhysics.partial_stage[mask_base - 1u] = (uint32_t)owner_base;
+    uint32_t *owner = gpuPhysics.partial_stage + owner_base;
+    for (size_t p = 0; p < particles; ++p) owner[p * 2u] = UINT32_MAX;
+    // Ownerless particles keep their classic solver membership during compaction.
+    // Owned particles use this word for their leaf corner instead.
+    for (int i = 0; i < sim_particle_count; ++i)
+        owner[(size_t)gpuPhysics.sim_ids[i] * 2u + 1u] |= 1u;
+    for (int i = 0; i < gpuPhysics.collision_count; ++i)
+        owner[(size_t)gpuPhysics.collision_ids[i] * 2u + 1u] |= 2u;
+    for (int body_id = 0; body_id < amrBodyCount; ++body_id) {
+        const AmrBody *body = &amrBodies[body_id];
+        if (!body->valid || body->lifecycle != AMR_BODY_ACTIVE) continue;
+        for (int slot = 0; slot < body->leaf_capacity; ++slot) {
+            int world = body->leaf_voxel_ids[slot];
+            if (world < 0 || world >= voxel_count) continue;
+            int leaf_stage = gpuPhysics.world_to_dynamic[world];
+            if (leaf_stage < 0) return false;
+            for (int corner = 0; corner < 8; ++corner) {
+                ptrdiff_t pool = voxels[world].particles[corner] - particles_pool;
+                if (pool < 0 || pool >= particle_pool_count) return false;
+                int id = gpuPhysics.pool_to_compact[pool];
+                if (id < 0 || (size_t)id >= particles) return false;
+                if (owner[(size_t)id * 2u] == UINT32_MAX) {
+                    owner[(size_t)id * 2u] = (uint32_t)leaf_stage;
+                    owner[(size_t)id * 2u + 1u] = (uint32_t)corner;
+                }
+            }
+        }
+    }
+    gpuPhysics.partial_words = owner_base + particles * 2u;
+    return relation_id == gpuPhysics.partial_relation_count && chunk_id == chunks &&
+           gpuPhysics.partial_words <= words;
+}
+
 static bool gpu_pack_world(void) {
     int dynamic_count = 0;
     for (int i = 0; i < voxel_count; ++i) if (voxels[i].simulate) dynamic_count++;
@@ -431,7 +808,8 @@ static bool gpu_pack_world(void) {
     if (possible_clones > cpu_free_slots) possible_clones = cpu_free_slots;
     size_t slot_capacity = maximum_references + possible_clones;
     if (slot_capacity > (size_t)MAX_PARTICLES) slot_capacity = MAX_PARTICLES;
-    if (!gpu_stage_reserve(slot_capacity, slot_capacity, (size_t)dynamic_count)) return false;
+    if (!gpu_stage_reserve(slot_capacity, slot_capacity,
+                           (size_t)dynamic_count + (size_t)vgsHierarchy.node_count)) return false;
     if (!gpuPhysics.world_to_dynamic) {
         gpuPhysics.world_to_dynamic = malloc((size_t)MAX_VOXELS * sizeof(*gpuPhysics.world_to_dynamic));
         if (!gpuPhysics.world_to_dynamic) return false;
@@ -472,7 +850,10 @@ static bool gpu_pack_world(void) {
     for (int i = 0; i < gpuPhysics.compact_count; ++i) {
         Particle *p = gpuPhysics.compact_to_particle[i];
         gpuPhysics.refcount_stage[i] = p ? p->refcount : 0;
-        gpuPhysics.clone_parent_stage[i] = INT_MAX;
+        ptrdiff_t pool_id = p ? p - particles_pool : -1;
+        bool potential_shell = pool_id >= 0 && pool_id < particle_pool_count &&
+                               collision_particle_shell_refs[pool_id] > 0;
+        gpuPhysics.clone_parent_stage[i] = potential_shell ? -1 : INT_MAX;
     }
     for (int i = gpuPhysics.compact_count; i < gpuPhysics.particle_slot_capacity; ++i) {
         gpuPhysics.compact_to_particle[i] = NULL;
@@ -494,6 +875,7 @@ static bool gpu_pack_world(void) {
     }
 
     gpuPhysics.dynamic_voxel_count = 0;
+    gpuPhysics.has_external_voxels = false;
     for (int i = 0; i < voxel_count; ++i) {
         Voxel *v = &voxels[i];
         if (!v->simulate) continue;
@@ -518,8 +900,10 @@ static bool gpu_pack_world(void) {
         g->pos_rest_edge[0] = v->pos.x; g->pos_rest_edge[1] = v->pos.y; g->pos_rest_edge[2] = v->pos.z; g->pos_rest_edge[3] = v->rest_edge;
         g->velocity_rest_volume[0] = v->vel.x; g->velocity_rest_volume[1] = v->vel.y;
         g->velocity_rest_volume[2] = v->vel.z; g->velocity_rest_volume[3] = v->rest_volume;
-        // flags.x means awake dynamic with active VGS constraint.
-        g->flags[0] = (v->sleeping || !v->vgs_active) ? 0 : 1; g->flags[1] = v->isBullet ? 1 : 0;
+        // Adaptive Metal keeps fracture state and tree activity independent:
+        // flags.x is intact VGS state and flags.w is active DOF state.
+        g->flags[0] = (v->sleeping || !v->vgs_active) ? 0 : 1;
+        g->flags[1] = v->isBullet ? 1 : 0;
         g->flags[2] = v->type; g->flags[3] = v->simulate_dofs ? 1 : 0;
         VoxelWorldBounds bounds;
         voxel_world_bounds(v, &bounds);
@@ -532,9 +916,159 @@ static bool gpu_pack_world(void) {
         g->lifecycle[2] = gpu_glued_face_mask(v) | (v->glueEligible ? 0x80000000u : 0u);
         g->lifecycle[3] = ((uint32_t)v->orig_min_gx & 1u) |
                          (((uint32_t)v->orig_min_gy & 1u) << 1) |
-                         (((uint32_t)v->orig_min_gz & 1u) << 2);
+                         (((uint32_t)v->orig_min_gz & 1u) << 2) |
+                         ((uint32_t)VGS_OCCUPANCY_FULL << GPU_AMR_META_OCCUPANCY_SHIFT) |
+                         (0xffu << GPU_AMR_META_REAL_MASK_SHIFT);
         if(v->reinforced)g->lifecycle[3]|=0x40000000u;
         if (v->goliathProjectile || clarity_is_remains(v->identity)) g->lifecycle[3] |= 0x80000000u;
+        if (!vgsHierarchy.node_count) continue;
+        if (v->amr_body_id >= 0) g->lifecycle[3] |= GPU_AMR_META_BODY_MEMBER;
+        else gpuPhysics.has_external_voxels = true;
+        GpuAmrState *history = &gpuPhysics.amr_state_stage[dynamic_id];
+        memset(history, 0, sizeof(*history));
+        uint32_t no_parent = UINT32_MAX;
+        memcpy(&history->latest[7], &no_parent, sizeof(no_parent));
+        if (v->amr_body_id >= 0 && i < vgsHierarchy.leaf_history_capacity) {
+            memcpy(history->latest, vgsHierarchy.leaf_history[i].latest,
+                   sizeof(vgsHierarchy.leaf_history[i].latest));
+            memcpy(history->previous, vgsHierarchy.leaf_history[i].previous,
+                   sizeof(vgsHierarchy.leaf_history[i].previous));
+            history->latest[6] = vgsHierarchy.leaf_history[i].curvature;
+        }
+    }
+
+    gpuPhysics.hierarchy_node_count = vgsHierarchy.node_count;
+    for (int i = 0; i < vgsHierarchy.node_count; ++i) {
+        VgsHierarchyNode *node = &vgsHierarchy.nodes[i];
+        GpuVoxelState *g = &gpuPhysics.voxel_stage[gpuPhysics.dynamic_voxel_count + i];
+        memset(g, 0, sizeof(*g));
+        bool body_active = node->body_id < 0 ||
+            (node->body_id < amrBodyCount && amrBodies[node->body_id].valid &&
+             amrBodies[node->body_id].lifecycle == AMR_BODY_ACTIVE);
+        g->flags[0] = node->vgs_enabled && body_active ? 1 : 0;
+        g->flags[2] = body_active ? 0 : 1;
+        g->flags[3] = node->active && body_active ? 1 : 0;
+        uint32_t parent_stage = node->parent >= 0
+            ? (uint32_t)(gpuPhysics.dynamic_voxel_count + node->parent) : UINT32_MAX;
+        memcpy(&g->pos_rest_edge[0], &parent_stage, sizeof(parent_stage));
+        // Hierarchy stages store the parent in x and their body's density in y.
+        g->pos_rest_edge[1] = node->body_id >= 0 && node->body_id < amrBodyCount &&
+                              amrBodies[node->body_id].mass_density > 0.0f
+            ? amrBodies[node->body_id].mass_density : vgsHierarchy.mass_density;
+        g->pos_rest_edge[3] = node->rest_edge;
+        for (int axis = 0; axis < 3; ++axis) g->rest_shape[axis] = node->rest_edge;
+        g->rest_shape[3] = VGS_BETA;
+        g->velocity_rest_volume[3] = node->rest_volume;
+        for (int c = 0; c < 8; ++c) {
+            Particle *p = node->particles[c];
+            int mapped = p ? gpuPhysics.pool_to_compact[p - particles_pool] : -1;
+            g->particle[c] = mapped >= 0 ? (uint32_t)mapped : UINT32_MAX;
+            int child = node->children[c];
+            uint32_t child_stage = child == VGS_CHILD_EMPTY ? UINT32_MAX : child >= 0
+                ? (uint32_t)(gpuPhysics.dynamic_voxel_count + child)
+                : (uint32_t)gpuPhysics.world_to_dynamic[-child - 1];
+            memcpy(c < 4 ? &g->bounds_min[c] : &g->bounds_max[c - 4],
+                   &child_stage, sizeof(child_stage));
+        }
+        g->lifecycle[3] = GPU_AMR_META_BODY_MEMBER |
+                          (node->refinement_floor ? GPU_AMR_META_REFINEMENT_FLOOR : 0u) |
+                          ((uint32_t)node->occupancy << GPU_AMR_META_OCCUPANCY_SHIFT) |
+                          (node->force_refined ? GPU_AMR_META_FORCE_REFINED : 0u) |
+                          (node->partial_coarsenable ? GPU_AMR_META_PARTIAL_EMBEDDED : 0u) |
+                          ((uint32_t)node->real_corner_mask << GPU_AMR_META_REAL_MASK_SHIFT);
+        GpuAmrState *history =
+            &gpuPhysics.amr_state_stage[gpuPhysics.dynamic_voxel_count + i];
+        memset(history, 0, sizeof(*history));
+        if (vgsHierarchy.node_history) {
+            memcpy(history->latest, vgsHierarchy.node_history[i].latest,
+                   sizeof(vgsHierarchy.node_history[i].latest));
+            memcpy(history->previous, vgsHierarchy.node_history[i].previous,
+                   sizeof(vgsHierarchy.node_history[i].previous));
+            history->latest[6] = vgsHierarchy.node_history[i].curvature;
+        }
+        memcpy(&history->latest[7], &parent_stage, sizeof(parent_stage));
+        int root_node = amr_root_node_for_body(node->body_id);
+        uint32_t root_stage = root_node >= 0
+            ? (uint32_t)(gpuPhysics.dynamic_voxel_count + root_node) : UINT32_MAX;
+        memcpy(&history->previous[6], &root_stage, sizeof(root_stage));
+    }
+    // Root nodes form a compact linked list for GPU forest traversal.  This
+    // avoids a new buffer and lets every external or terminal shape cull once
+    // against each AMR body rather than assuming node zero is the only root.
+    for (int body_id = 0; body_id < amrBodyCount; ++body_id) {
+        AmrBody *body = &amrBodies[body_id];
+        if (!body->valid || body->root_node < 0) continue;
+        uint32_t next_root = UINT32_MAX;
+        for (int next = body_id + 1; next < amrBodyCount; ++next) {
+            if (amrBodies[next].valid && amrBodies[next].root_node >= 0) {
+                next_root = (uint32_t)(gpuPhysics.dynamic_voxel_count +
+                                       amrBodies[next].root_node);
+                break;
+            }
+        }
+        gpuPhysics.voxel_stage[gpuPhysics.dynamic_voxel_count + body->root_node]
+            .lifecycle[0] = next_root;
+    }
+    for (int i = 0; i < vgsHierarchy.node_count; ++i) {
+        uint32_t parent_stage = (uint32_t)(gpuPhysics.dynamic_voxel_count + i);
+        for (int c = 0; c < 8; ++c) {
+            int child = vgsHierarchy.nodes[i].children[c];
+            if (child >= 0 || child == VGS_CHILD_EMPTY) continue;
+            int dynamic_id = gpuPhysics.world_to_dynamic[-child - 1];
+            if (dynamic_id >= 0)
+                memcpy(&gpuPhysics.amr_state_stage[dynamic_id].latest[7],
+                       &parent_stage, sizeof(parent_stage));
+        }
+    }
+    for (int dynamic_id = 0; vgsHierarchy.node_count && dynamic_id < gpuPhysics.dynamic_voxel_count; ++dynamic_id) {
+        int world = gpuPhysics.compact_to_voxel[dynamic_id];
+        int root_node = amr_root_node_for_body(voxels[world].amr_body_id);
+        uint32_t root_stage = root_node >= 0
+            ? (uint32_t)(gpuPhysics.dynamic_voxel_count + root_node) : UINT32_MAX;
+        memcpy(&gpuPhysics.amr_state_stage[dynamic_id].previous[6],
+               &root_stage, sizeof(root_stage));
+    }
+
+    if (!gpu_pack_partial_embeddings()) return false;
+
+    // The dispatch list is compact even though the voxel array remains stable
+    // for collision, rendering, and parent/child index references.
+    gpuPhysics.constraint_count = 0;
+    for (int i = 0; vgsHierarchy.node_count && i < gpuPhysics.dynamic_voxel_count; ++i) {
+        Voxel *v = &voxels[gpuPhysics.compact_to_voxel[i]];
+        if (v->sleeping || !v->vgs_active || !v->simulate_dofs || v->isBullet || v->type != 0) continue;
+        gpuPhysics.constraint_stage[gpuPhysics.constraint_count++] =
+            (GpuConstraintState){0u, (uint32_t)i, 0u, 0u};
+    }
+    for (int i = 0; i < vgsHierarchy.node_count; ++i) {
+        if (!vgs_node_constraints_enabled(&vgsHierarchy.nodes[i])) continue;
+        gpuPhysics.constraint_stage[gpuPhysics.constraint_count++] =
+            (GpuConstraintState){0u, (uint32_t)(gpuPhysics.dynamic_voxel_count + i), 0u, 0u};
+        uint32_t mask = vgsHierarchy.adaptive ? vgs_terminal_child_mask(&vgsHierarchy.nodes[i]) :
+            vgs_enabled_child_mask(&vgsHierarchy.nodes[i]);
+        if (vgsHierarchy.nodes[i].partial_coarsenable) {
+            const VgsHierarchyNode *node = &vgsHierarchy.nodes[i];
+            if (mask) {
+                const uint32_t *meta = gpuPhysics.partial_stage +
+                                       (size_t)i * GPU_PARTIAL_NODE_WORDS;
+                const uint32_t *chunk_masks = gpuPhysics.partial_stage +
+                    gpuPhysics.partial_mask_base;
+                for (int begin = 0; begin < node->embedding_count;
+                     begin += GPU_PARTIAL_WELD_CHUNK) {
+                    if (!(chunk_masks[meta[142] + begin / GPU_PARTIAL_WELD_CHUNK] & mask))
+                        continue;
+                    gpuPhysics.constraint_stage[gpuPhysics.constraint_count++] =
+                        (GpuConstraintState){3u,
+                            (uint32_t)(gpuPhysics.dynamic_voxel_count + i),
+                            (uint32_t)begin, 0u};
+                }
+            }
+            continue;
+        }
+        if (!mask) continue;
+        gpuPhysics.constraint_stage[gpuPhysics.constraint_count++] =
+            (GpuConstraintState){!vgsHierarchy.adaptive && mask == 0xffu ? 2u : 1u,
+                                 (uint32_t)(gpuPhysics.dynamic_voxel_count + i), mask, 0u};
     }
 
     for (int dynamic_id = 0; dynamic_id < gpuPhysics.dynamic_voxel_count; ++dynamic_id) {
@@ -613,6 +1147,38 @@ static bool gpu_pack_world(void) {
         int g=gpuPhysics.compact_to_particle[id]->collision_group;
         gpuPhysics.particle_stage[id].velocity[3]=(float)(g>=0 && g<voxel_count?periodicAnchor[g]:id);
     }
+
+    gpuPhysics.amr_control_stage = (GpuAmrControl){
+        .constraint_count = (uint32_t)gpuPhysics.constraint_count,
+        .topology_generation = (uint32_t)vgsHierarchy.topology_generation,
+        .hierarchy_count = (uint32_t)gpuPhysics.hierarchy_node_count,
+        .total_stage_count = (uint32_t)(gpuPhysics.dynamic_voxel_count +
+                                        gpuPhysics.hierarchy_node_count),
+        .levels = (uint32_t)vgsHierarchy.levels,
+        .sample_count = (uint32_t)vgsHierarchy.sample_count,
+        .particle_capacity = (uint32_t)gpuPhysics.particle_slot_capacity,
+        .constraint_capacity = gpuPhysics.hierarchy_node_count ? (uint32_t)((gpuPhysics.dynamic_voxel_count +
+                                           gpuPhysics.hierarchy_node_count) * 2u +
+                                          gpuPhysics.partial_constraint_capacity) : 0u,
+        .curvature_threshold = VGS_ADAPTIVE_CURVATURE_THRESHOLD,
+        .threshold_factor = (float)VGS_ADAPTIVE_THRESHOLD_LEVEL_FACTOR,
+        .deformation_coarse_fraction = vgsAdaptiveDeformationCoarseFraction,
+        .deformation_fine_fraction = vgsAdaptiveDeformationFineFraction,
+        .mass_density = vgsHierarchy.mass_density,
+        .total_refine_count = vgsHierarchy.refine_count,
+        .total_coarsen_count = vgsHierarchy.coarsen_count
+    };
+    gpuPhysics.amr_control_stage.padding[0] = gpuPhysics.partial_relation_count;
+    gpuPhysics.amr_control_stage.padding[1] = (uint32_t)gpuPhysics.compact_count;
+    gpuPhysics.amr_control_stage.padding[2] = gpuPhysics.partial_global_job_start;
+    gpuPhysics.amr_control_stage.padding[3] = gpuPhysics.partial_global_job_count;
+    gpuPhysics.aabb_control_stage = (GpuAabbControl){
+        .total_stage_count = (uint32_t)(gpuPhysics.dynamic_voxel_count +
+                                        gpuPhysics.hierarchy_node_count),
+        .enabled = gpu_aabb_collisions_enabled() ? 1u : 0u,
+        .mode = gpu_aabb_collision_mode()
+    };
+    gpuPhysics.hierarchy_generation = vgsHierarchy.topology_generation;
     return true;
 }
 
@@ -756,7 +1322,11 @@ static void gpu_bind_world_buffers(void) {
         &gpuPhysics.hash_next_buffer, &gpuPhysics.static_cell_buffer, &gpuPhysics.tether_buffer,
         &gpuPhysics.collision_meta_buffer, &gpuPhysics.static_collider_buffer,
         &gpuPhysics.refcount_buffer, &gpuPhysics.control_buffer, &gpuPhysics.clone_parent_buffer,
-        &gpuPhysics.dispatch_buffer, &gpuPhysics.topology_buffer
+        &gpuPhysics.dispatch_buffer, &gpuPhysics.topology_buffer,
+        &gpuPhysics.amr_state_buffer, &gpuPhysics.amr_scratch_buffer,
+        &gpuPhysics.amr_control_buffer, &gpuPhysics.aabb_state_buffer,
+        &gpuPhysics.aabb_owner_buffer, &gpuPhysics.aabb_control_buffer,
+        &gpuPhysics.partial_buffer
     };
     for (int i = 0; i < FPS_GPU_BUFFER_COUNT; ++i)
         fps_metal_bind_buffer(i, (void *)buffers[i]->id);
@@ -777,6 +1347,13 @@ static void gpu_bind_world_buffers(void) {
     rlBindShaderBuffer((unsigned int)gpuPhysics.clone_parent_buffer.id, 13);
     rlBindShaderBuffer((unsigned int)gpuPhysics.dispatch_buffer.id, 14);
     rlBindShaderBuffer((unsigned int)gpuPhysics.topology_buffer.id, 15);
+    rlBindShaderBuffer((unsigned int)gpuPhysics.amr_state_buffer.id, 16);
+    rlBindShaderBuffer((unsigned int)gpuPhysics.amr_scratch_buffer.id, 17);
+    rlBindShaderBuffer((unsigned int)gpuPhysics.amr_control_buffer.id, 18);
+    rlBindShaderBuffer((unsigned int)gpuPhysics.aabb_state_buffer.id, 19);
+    rlBindShaderBuffer((unsigned int)gpuPhysics.aabb_owner_buffer.id, 20);
+    rlBindShaderBuffer((unsigned int)gpuPhysics.aabb_control_buffer.id, 21);
+    rlBindShaderBuffer((unsigned int)gpuPhysics.partial_buffer.id, 22);
 #endif
 }
 
@@ -787,7 +1364,7 @@ static bool gpu_upload_world(void) {
     size_t particle_bytes = (size_t)gpuPhysics.compact_count * sizeof(GpuParticleState);
     size_t cell_bytes = (size_t)gpuPhysics.compact_count * sizeof(GpuCellState);
     size_t sim_bytes = (size_t)sim_particle_count * sizeof(uint32_t);
-    size_t voxel_bytes = (size_t)gpuPhysics.dynamic_voxel_count * sizeof(GpuVoxelState);
+    size_t voxel_bytes = (size_t)(gpuPhysics.dynamic_voxel_count + gpuPhysics.hierarchy_node_count) * sizeof(GpuVoxelState);
     size_t static_bytes = (size_t)HASH_SIZE * sizeof(GpuStaticCell);
     size_t static_collider_bytes = (size_t)gpuPhysics.static_collider_count * sizeof(GpuStaticCollider);
     size_t collision_meta_bytes = (size_t)gpuPhysics.compact_count * sizeof(GpuCollisionMeta);
@@ -799,13 +1376,24 @@ static bool gpu_upload_world(void) {
     size_t collision_meta_capacity_bytes = (size_t)gpuPhysics.particle_slot_capacity * sizeof(GpuCollisionMeta);
     bool fullStaticCells=!gpuPhysics.static_cell_buffer.id || gpuPhysics.static_cell_buffer.capacity<static_bytes;
     bool fullStaticColliders=!gpuPhysics.static_collider_buffer.id || gpuPhysics.static_collider_buffer.capacity<static_collider_bytes;
+
+    size_t total_stage_count = (size_t)gpuPhysics.dynamic_voxel_count +
+                               (size_t)gpuPhysics.hierarchy_node_count;
+    size_t hash_next_bytes = sim_capacity_bytes;
+    if (hash_next_bytes < total_stage_count * sizeof(int32_t))
+        hash_next_bytes = total_stage_count * sizeof(int32_t);
+    size_t amr_stages = gpuPhysics.hierarchy_node_count ? total_stage_count : 0;
+    size_t amr_particles = gpuPhysics.hierarchy_node_count ? (size_t)gpuPhysics.particle_slot_capacity : 0;
+    size_t constraint_capacity = amr_stages * 2u + gpuPhysics.partial_constraint_capacity;
+    size_t active_list_bytes = vgsHierarchy.adaptive && amr_stages
+        ? (total_stage_count + 7u) * sizeof(uint32_t) : 0u;
     if (!gpu_buffer_ensure(&gpuPhysics.particle_buffer, particle_capacity_bytes) ||
         !gpu_buffer_ensure(&gpuPhysics.correction_buffer, correction_capacity_bytes) ||
         !gpu_buffer_ensure(&gpuPhysics.cell_buffer, cell_capacity_bytes) ||
         !gpu_buffer_ensure(&gpuPhysics.sim_id_buffer, sim_capacity_bytes * 2u) ||
         !gpu_buffer_ensure(&gpuPhysics.voxel_buffer, voxel_bytes) ||
         !gpu_buffer_ensure(&gpuPhysics.hash_head_buffer, (size_t)PARTICLE_HASH_SIZE * sizeof(int32_t)) ||
-        !gpu_buffer_ensure(&gpuPhysics.hash_next_buffer, sim_capacity_bytes) ||
+        !gpu_buffer_ensure(&gpuPhysics.hash_next_buffer, hash_next_bytes) ||
         !gpu_buffer_ensure(&gpuPhysics.static_cell_buffer, static_bytes) ||
         !gpu_buffer_ensure(&gpuPhysics.static_collider_buffer, static_collider_bytes) ||
         !gpu_buffer_ensure(&gpuPhysics.tether_buffer, (size_t)gpuPhysics.particle_slot_capacity * sizeof(GpuTetherState)) ||
@@ -813,9 +1401,25 @@ static bool gpu_upload_world(void) {
         !gpu_buffer_ensure(&gpuPhysics.refcount_buffer, (size_t)gpuPhysics.particle_slot_capacity * sizeof(int32_t)) ||
         !gpu_buffer_ensure(&gpuPhysics.control_buffer, sizeof(GpuControlState)+16) ||
         !gpu_buffer_ensure(&gpuPhysics.clone_parent_buffer, (size_t)gpuPhysics.particle_slot_capacity * sizeof(int32_t)) ||
-        !gpu_buffer_ensure(&gpuPhysics.dispatch_buffer, 64) ||
+        !gpu_buffer_ensure(&gpuPhysics.dispatch_buffer,
+                           64u + constraint_capacity * sizeof(GpuConstraintState) +
+                           active_list_bytes) ||
         !gpu_buffer_ensure(&gpuPhysics.topology_buffer,
-                           (size_t)gpuPhysics.dynamic_voxel_count * 2u * sizeof(GpuTopologyState))) return false;
+                           (size_t)gpuPhysics.dynamic_voxel_count * 2u * sizeof(GpuTopologyState))
+        || !gpu_buffer_ensure(&gpuPhysics.amr_state_buffer,
+                              amr_stages * sizeof(GpuAmrState))
+        || !gpu_buffer_ensure(&gpuPhysics.amr_scratch_buffer,
+                              amr_particles * sizeof(GpuAmrScratch))
+        || !gpu_buffer_ensure(&gpuPhysics.amr_control_buffer, sizeof(GpuAmrControl))
+        || !gpu_buffer_ensure(&gpuPhysics.aabb_state_buffer,
+                              amr_stages * sizeof(GpuAabbState))
+        || !gpu_buffer_ensure(&gpuPhysics.aabb_owner_buffer,
+                              amr_particles * sizeof(uint32_t))
+        || !gpu_buffer_ensure(&gpuPhysics.aabb_control_buffer, sizeof(GpuAabbControl))
+        || !gpu_buffer_ensure(&gpuPhysics.partial_buffer,
+                              (gpuPhysics.partial_words ? gpuPhysics.partial_words : 1u) *
+                              sizeof(uint32_t))
+        ) return false;
     if (particle_bytes) gpu_buffer_update(&gpuPhysics.particle_buffer, gpuPhysics.particle_stage, particle_bytes, 0);
     if (cell_bytes) gpu_buffer_update(&gpuPhysics.cell_buffer, gpuPhysics.cell_stage, cell_bytes, 0);
     if (sim_bytes) gpu_buffer_update(&gpuPhysics.sim_id_buffer, gpuPhysics.sim_ids, sim_bytes, 0);
@@ -826,7 +1430,39 @@ static bool gpu_upload_world(void) {
     dispatch_stage[8] = (uint32_t)gpuPhysics.collision_count;
     dispatch_stage[9] = (uint32_t)gpuPhysics.sim_slot_capacity;
     dispatch_stage[12] = getenv("FPS_COLLISION_STATIC_LEGACY") ? 0u : 1u;
+    dispatch_stage[13] = ((uint32_t)gpuPhysics.constraint_count + 127u) / 128u;
+    dispatch_stage[14] = 1u;
+    dispatch_stage[15] = 1u;
     gpu_buffer_update(&gpuPhysics.dispatch_buffer, dispatch_stage, sizeof(dispatch_stage), 0);
+    if (gpuPhysics.constraint_count)
+        gpu_buffer_update(&gpuPhysics.dispatch_buffer, gpuPhysics.constraint_stage,
+                          (size_t)gpuPhysics.constraint_count * sizeof(GpuConstraintState), 64);
+    if (vgsHierarchy.adaptive && amr_stages) {
+        uint32_t *active = calloc(total_stage_count + 4u, sizeof(*active));
+        if (!active) return false;
+        for (size_t stage = 0; stage < total_stage_count; ++stage) {
+            const GpuVoxelState *v = &gpuPhysics.voxel_stage[stage];
+            bool embedded_terminal = false;
+            if (v->flags[3] == 0 && stage < (size_t)gpuPhysics.dynamic_voxel_count &&
+                gpuPhysics.partial_relation_count > 0) {
+                int world = gpuPhysics.compact_to_voxel[stage];
+                embedded_terminal = world >= 0 && world < voxel_count &&
+                    cpu_partial_relation_for_particle(voxels[world].particles[0], NULL) != NULL;
+            }
+            if ((v->flags[3] == 0 && !embedded_terminal) ||
+                v->flags[1] != 0 || v->flags[2] != 0) continue;
+            if (((v->lifecycle[3] >> GPU_AMR_META_OCCUPANCY_SHIFT) & 3u) ==
+                VGS_OCCUPANCY_EMPTY) continue;
+            active[4u + active[0]++] = (uint32_t)stage;
+        }
+        active[1] = (active[0] + 127u) / 128u;
+        active[2] = active[3] = 1u;
+        size_t bytes = (size_t)(active[0] + 4u) * sizeof(*active);
+        gpu_buffer_update(&gpuPhysics.dispatch_buffer, active, bytes,
+                          64u + constraint_capacity * sizeof(GpuConstraintState));
+        gpuPhysics.upload_bytes += bytes;
+        free(active);
+    }
     if (voxel_bytes) gpu_buffer_update(&gpuPhysics.voxel_buffer, gpuPhysics.voxel_stage, voxel_bytes, 0);
     if (gpuPhysics.compact_count) gpu_buffer_update(&gpuPhysics.tether_buffer, gpuPhysics.tether_stage,
                                                     (size_t)gpuPhysics.compact_count * sizeof(GpuTetherState), 0);
@@ -844,6 +1480,17 @@ static bool gpu_upload_world(void) {
         gpu_buffer_update(&gpuPhysics.topology_buffer, gpuPhysics.topology_stage,
                           (size_t)gpuPhysics.dynamic_voxel_count * 2u * sizeof(GpuTopologyState), 0);
     }
+    if (amr_stages) {
+        gpu_buffer_update(&gpuPhysics.amr_state_buffer, gpuPhysics.amr_state_stage,
+                          total_stage_count * sizeof(GpuAmrState), 0);
+    }
+    gpu_buffer_update(&gpuPhysics.amr_control_buffer, &gpuPhysics.amr_control_stage,
+                      sizeof(gpuPhysics.amr_control_stage), 0);
+    if (gpuPhysics.partial_words)
+        gpu_buffer_update(&gpuPhysics.partial_buffer, gpuPhysics.partial_stage,
+                          gpuPhysics.partial_words * sizeof(uint32_t), 0);
+    gpu_buffer_update(&gpuPhysics.aabb_control_buffer, &gpuPhysics.aabb_control_stage,
+                      sizeof(gpuPhysics.aabb_control_stage), 0);
     if (static_changed) {
         if(gpuStaticIncremental){static_bytes=gpu_upload_static_pages(fullStaticCells,fullStaticColliders);static_collider_bytes=0;}
         else {
@@ -862,7 +1509,10 @@ static bool gpu_upload_world(void) {
         (size_t)gpuPhysics.compact_count * sizeof(GpuTetherState) + collision_meta_bytes +
         (size_t)gpuPhysics.compact_count * sizeof(int32_t) * 2u + sizeof(GpuControlState) +
         (size_t)gpuPhysics.dynamic_voxel_count * 2u * sizeof(GpuTopologyState) +
-        collision_id_bytes + sizeof(dispatch_stage));
+        collision_id_bytes + sizeof(dispatch_stage) +
+        amr_stages * sizeof(GpuAmrState) + sizeof(GpuAmrControl) +
+          sizeof(GpuAabbControl) + gpuPhysics.partial_words * sizeof(uint32_t)
+        );
     if (static_changed) gpuPhysics.upload_bytes += (uint64_t)(static_bytes + static_collider_bytes);
     gpuPhysics.full_uploads++;
     gpuPhysics.upload_ms += (GetTime() - upload_started) * 1000.0;
@@ -872,12 +1522,17 @@ static bool gpu_upload_world(void) {
 #if defined(__APPLE__) && defined(FPS_GPU_METAL)
 static bool gpu_dispatch(int mode, int count) { return fps_metal_dispatch(mode, count); }
 static void gpu_set_vgs_color(int color) { fps_metal_set_vgs_color(color); }
+static void gpu_set_vgs_layer(int begin, int count) { fps_metal_set_vgs_layer(begin, count); }
 static bool gpu_dispatch_indirect_offset(int mode, size_t offset) {
     return fps_metal_dispatch_indirect(mode, (void *)gpuPhysics.dispatch_buffer.id, offset);
 }
 static bool gpu_dispatch_indirect(int mode) { return gpu_dispatch_indirect_offset(mode, 0); }
 #elif defined(GRAPHICS_API_OPENGL_43)
 static void gpu_set_vgs_color(int color) { (void)color; }
+static void gpu_set_vgs_layer(int begin, int count) {
+    rlSetUniform(gpuPhysics.loc[GPU_LOC_VGS_BEGIN], &begin, SHADER_UNIFORM_INT, 1);
+    rlSetUniform(gpuPhysics.loc[GPU_LOC_VGS_COUNT], &count, SHADER_UNIFORM_INT, 1);
+}
 static bool gpu_dispatch(int mode, int count) {
     if (count <= 0) return true;
     while (glGetError() != GL_NO_ERROR) { }
@@ -901,9 +1556,33 @@ static bool gpu_dispatch_indirect(int mode) { return gpu_dispatch_indirect_offse
 #else
 static bool gpu_dispatch(int mode, int count) { (void)mode; (void)count; return false; }
 static void gpu_set_vgs_color(int color) { (void)color; }
+static void gpu_set_vgs_layer(int begin, int count) { (void)begin; (void)count; }
 static bool gpu_dispatch_indirect(int mode) { (void)mode; return false; }
 static bool gpu_dispatch_indirect_offset(int mode, size_t offset) { (void)mode; (void)offset; return false; }
 #endif
+
+static bool gpu_resident_amr_enabled(void) {
+#if defined(__APPLE__) && defined(FPS_GPU_METAL)
+    return vgsHierarchy.adaptive && vgsHierarchy.node_count > 0 &&
+           fps_metal_supports_resident_amr();
+#elif defined(GRAPHICS_API_OPENGL_43)
+    return vgsHierarchy.adaptive && vgsHierarchy.node_count > 0 && gpuPhysics.ready;
+#else
+    return false;
+#endif
+}
+
+static size_t gpu_amr_active_indirect_offset(void) {
+    return 64u + (size_t)gpuPhysics.amr_control_stage.constraint_capacity *
+                   sizeof(GpuConstraintState) + sizeof(uint32_t);
+}
+
+static size_t gpu_amr_transition_indirect_offset(void) {
+    return 64u + (size_t)gpuPhysics.amr_control_stage.constraint_capacity *
+                   sizeof(GpuConstraintState) +
+           ((size_t)gpuPhysics.dynamic_voxel_count +
+            (size_t)gpuPhysics.hierarchy_node_count + 4u) * sizeof(uint32_t);
+}
 
 static void gpu_set_uniforms(float dt) {
     int particle_count = gpuPhysics.compact_count;
@@ -912,15 +1591,22 @@ static void gpu_set_uniforms(float dt) {
     // This must exactly match the number of hash heads cleared below.  Using
     // slot capacity here while clearing by collision count leaves stale heads
     // in the upper buckets and can create self-referential chains.
-    int hash_size = particle_hash_size_for_count(gpuPhysics.collision_count);
+    // Resident AMR collision IDs contain only particles with mass.  A dormant
+    // tree does not need one hash bucket range per allocated leaf.  The CPU
+    // count is from the preceding frame; a refinement can increase chain
+    // lengths within this frame, but exact cell checks preserve correctness.
+    int hash_items = gpu_resident_amr_enabled()
+        ? sim_particle_count : gpuPhysics.collision_count;
+    int hash_size = particle_hash_size_for_count(hash_items);
     int static_hash_size = HASH_SIZE;
-    float voxel_size = VOXEL_SIZE, floor_size = worldPeriodic?-FLOOR_SIZE:FLOOR_SIZE, gravity = GRAVITY;
+    float voxel_size = VOXEL_SIZE, floor_size = worldPeriodic?-FLOOR_SIZE:FLOOR_SIZE, gravity = debugRipTest ? 0.0f : GRAVITY;
     float damping = powf(VELOCITY_DAMPING,dt/(PBD_MAX_STEP_DT/PBD_SUBSTEPS)), sor = PBD_SOR_FACTOR, collision = COLLISION_RELAXATION;
-    float alpha = VGS_ALPHA, beta = VGS_BETA, eps = VGS_EPS;
+    float alpha = VGS_ALPHA, beta = VGS_BETA, volume = VGS_VOLUME, eps = VGS_EPS;
     float strain = STRAIN_BREAK_THRESHOLD, shear = SHEAR_BREAK_THRESHOLD;
     float tether_spring = TETHER_SPRING, tether_damping = TETHER_DAMPING;
     int break_damp_frames = BREAK_DAMP_FRAMES;
-    float rest_grid_step = VOXEL_SIZE * 0.5f;
+    float particle_hash_step = pbdSolidVoxelSize;
+    float rest_grid_step = particle_hash_step * 0.5f;
     float player_data[MAX_COMBATANTS][4];
     float player_extents[MAX_COMBATANTS][4];
     float tether_data[MAX_COMBATANTS][4];
@@ -954,6 +1640,10 @@ static void gpu_set_uniforms(float dt) {
     uniforms.vgs_epsilon = eps; uniforms.strain_threshold = strain; uniforms.shear_threshold = shear;
     uniforms.tether_spring = tether_spring; uniforms.tether_damping = tether_damping;
     uniforms.rest_grid_step = rest_grid_step;
+    uniforms.particle_hash_step = particle_hash_step;
+    uniforms.vgs_volume = volume;
+    uniforms.fracture_probability = VGS_FRACTURE_PROBABILITY;
+    uniforms.fracture_evaluation_serial = vgsFractureEvaluationSerial;
     memcpy(uniforms.players, player_data, sizeof(player_data));
     memcpy(uniforms.player_extents, player_extents, sizeof(player_extents));
     memcpy(uniforms.tether_targets, tether_data, sizeof(tether_data));
@@ -962,12 +1652,14 @@ static void gpu_set_uniforms(float dt) {
     rlSetUniform(gpuPhysics.loc[GPU_LOC_PARTICLE_COUNT], &particle_count, SHADER_UNIFORM_INT, 1);
     rlSetUniform(gpuPhysics.loc[GPU_LOC_SIM_COUNT], &sim_particle_count, SHADER_UNIFORM_INT, 1);
     rlSetUniform(gpuPhysics.loc[GPU_LOC_VOXEL_COUNT], &dynamic_voxel_count, SHADER_UNIFORM_INT, 1);
+    gpu_set_vgs_layer(0, dynamic_voxel_count);
     rlSetUniform(gpuPhysics.loc[GPU_LOC_STATIC_COLLIDER_COUNT], &static_collider_count, SHADER_UNIFORM_INT, 1);
     rlSetUniform(gpuPhysics.loc[GPU_LOC_HASH_SIZE], &hash_size, SHADER_UNIFORM_INT, 1);
     rlSetUniform(gpuPhysics.loc[GPU_LOC_STATIC_HASH_SIZE], &static_hash_size, SHADER_UNIFORM_INT, 1);
     rlSetUniform(gpuPhysics.loc[GPU_LOC_ACTIVE_PLAYERS], &activePlayers, SHADER_UNIFORM_INT, 1);
     rlSetUniform(gpuPhysics.loc[GPU_LOC_DT], &dt, SHADER_UNIFORM_FLOAT, 1);
     rlSetUniform(gpuPhysics.loc[GPU_LOC_VOXEL_SIZE], &voxel_size, SHADER_UNIFORM_FLOAT, 1);
+    rlSetUniform(gpuPhysics.loc[GPU_LOC_PARTICLE_HASH_STEP], &particle_hash_step, SHADER_UNIFORM_FLOAT, 1);
     rlSetUniform(gpuPhysics.loc[GPU_LOC_FLOOR_SIZE], &floor_size, SHADER_UNIFORM_FLOAT, 1);
     rlSetUniform(gpuPhysics.loc[GPU_LOC_GRAVITY], &gravity, SHADER_UNIFORM_FLOAT, 1);
     rlSetUniform(gpuPhysics.loc[GPU_LOC_VELOCITY_DAMPING], &damping, SHADER_UNIFORM_FLOAT, 1);
@@ -975,9 +1667,16 @@ static void gpu_set_uniforms(float dt) {
     rlSetUniform(gpuPhysics.loc[GPU_LOC_COLLISION_RELAXATION], &collision, SHADER_UNIFORM_FLOAT, 1);
     rlSetUniform(gpuPhysics.loc[GPU_LOC_VGS_ALPHA], &alpha, SHADER_UNIFORM_FLOAT, 1);
     rlSetUniform(gpuPhysics.loc[GPU_LOC_VGS_BETA], &beta, SHADER_UNIFORM_FLOAT, 1);
+    rlSetUniform(gpuPhysics.loc[GPU_LOC_VGS_VOLUME], &volume, SHADER_UNIFORM_FLOAT, 1);
     rlSetUniform(gpuPhysics.loc[GPU_LOC_VGS_EPSILON], &eps, SHADER_UNIFORM_FLOAT, 1);
     rlSetUniform(gpuPhysics.loc[GPU_LOC_STRAIN_THRESHOLD], &strain, SHADER_UNIFORM_FLOAT, 1);
     rlSetUniform(gpuPhysics.loc[GPU_LOC_SHEAR_THRESHOLD], &shear, SHADER_UNIFORM_FLOAT, 1);
+    float fracture_probability = VGS_FRACTURE_PROBABILITY;
+    int fracture_evaluation_serial = (int)vgsFractureEvaluationSerial;
+    rlSetUniform(gpuPhysics.loc[GPU_LOC_FRACTURE_PROBABILITY], &fracture_probability,
+                 SHADER_UNIFORM_FLOAT, 1);
+    rlSetUniform(gpuPhysics.loc[GPU_LOC_FRACTURE_EVALUATION_SERIAL],
+                 &fracture_evaluation_serial, SHADER_UNIFORM_INT, 1);
     rlSetUniform(gpuPhysics.loc[GPU_LOC_TETHER_SPRING], &tether_spring, SHADER_UNIFORM_FLOAT, 1);
     rlSetUniform(gpuPhysics.loc[GPU_LOC_TETHER_DAMPING], &tether_damping, SHADER_UNIFORM_FLOAT, 1);
     rlSetUniform(gpuPhysics.loc[GPU_LOC_BREAK_DAMP_FRAMES], &break_damp_frames, SHADER_UNIFORM_INT, 1);
@@ -991,8 +1690,22 @@ static void gpu_set_uniforms(float dt) {
 static bool gpu_validate_and_commit(void) {
     double read_started = GetTime();
     bool collision_diagnostics = getenv("FPS_COLLISION_DIAGNOSTICS") != NULL;
+    bool resident_amr = gpu_resident_amr_enabled();
     gpu_buffer_read(&gpuPhysics.control_buffer, &gpuPhysics.control_stage,
                     sizeof(gpuPhysics.control_stage), 0);
+    if (resident_amr) {
+        gpu_buffer_read(&gpuPhysics.amr_control_buffer, &gpuPhysics.amr_control_stage,
+                        sizeof(gpuPhysics.amr_control_stage), 0);
+        gpu_buffer_read(&gpuPhysics.aabb_control_buffer, &gpuPhysics.aabb_control_stage,
+                        sizeof(gpuPhysics.aabb_control_stage), 0);
+        if (getenv("FPS_AMR_ACTIVE_LIST_DIAGNOSTICS")) {
+            uint32_t count = 0;
+            gpu_buffer_read(&gpuPhysics.dispatch_buffer, &count, sizeof(count),
+                            gpu_amr_active_indirect_offset() - sizeof(uint32_t));
+            fprintf(stderr, "amr-active-list cells=%u constraints=%u\n",
+                    count, gpuPhysics.amr_control_stage.constraint_count);
+        }
+    }
     int used_particles = gpuPhysics.control_stage.particle_count;
     if (collision_diagnostics) {
         uint32_t dispatch_stage[12] = { 0 };
@@ -1004,21 +1717,107 @@ static bool gpu_validate_and_commit(void) {
                 gpuPhysics.control_stage.sim_count, gpuPhysics.sim_slot_capacity,
                 gpuPhysics.control_stage.overflow, dispatch_stage[0], dispatch_stage[8],
                 dispatch_stage[9], dispatch_stage[10], dispatch_stage[11]);
+        if (resident_amr)
+            fprintf(stderr, "aabb-readback enabled=%u mode=%u queries=%u candidates=%u contacts=%u nodes=%u boundsReject=%u emptyReject=%u maxStack=%u overflow=%u\n",
+                    gpuPhysics.aabb_control_stage.enabled,
+                    gpuPhysics.aabb_control_stage.mode,
+                    gpuPhysics.aabb_control_stage.proxy_count,
+                    gpuPhysics.aabb_control_stage.candidate_count,
+                    gpuPhysics.aabb_control_stage.contact_count,
+                    gpuPhysics.aabb_control_stage.node_visit_count,
+                    gpuPhysics.aabb_control_stage.bounds_reject_count,
+                    gpuPhysics.aabb_control_stage.empty_reject_count,
+                    gpuPhysics.aabb_control_stage.max_stack_depth,
+                    gpuPhysics.aabb_control_stage.overflow);
     }
     if (used_particles < gpuPhysics.uploaded_particle_count ||
         used_particles > gpuPhysics.particle_slot_capacity ||
         gpuPhysics.control_stage.sim_count < 0 ||
         gpuPhysics.control_stage.sim_count > gpuPhysics.sim_slot_capacity ||
-        (gpuPhysics.control_stage.overflow & FPS_GPU_CONTROL_OVERFLOW) != 0) {
+        (gpuPhysics.control_stage.overflow & FPS_GPU_CONTROL_OVERFLOW) != 0 ||
+        (resident_amr && (gpuPhysics.amr_control_stage.overflow != 0 ||
+                          gpuPhysics.aabb_control_stage.overflow != 0))) {
         if (collision_diagnostics) fprintf(stderr, "collision-validation: invalid GPU control state\n");
         return false;
     }
     size_t particle_bytes = (size_t)used_particles * sizeof(GpuParticleState);
     size_t cell_bytes = (size_t)used_particles * sizeof(GpuCellState);
-    size_t voxel_bytes = (size_t)gpuPhysics.dynamic_voxel_count * sizeof(GpuVoxelState);
+    size_t stage_count = (size_t)gpuPhysics.dynamic_voxel_count +
+                         (size_t)gpuPhysics.hierarchy_node_count;
+    size_t voxel_bytes = stage_count * sizeof(GpuVoxelState);
+    bool sparse_state = false;
+    bool sparse_candidate = false;
+#if defined(__APPLE__) && defined(FPS_GPU_METAL)
+    sparse_candidate = resident_amr && !gpuPhysics.has_external_voxels && getenv("FPS_AMR_FULL_STATE_READBACK") == NULL;
+#endif
+    // A node can fracture and then leave the active list during a topology
+    // transition in this frame. Read the full state on such frames so the CPU
+    // mirror cannot lose that persistent fracture before a later rebuild.
+    if (sparse_candidate &&
+        gpuPhysics.amr_control_stage.topology_generation !=
+            vgsHierarchy.topology_generation)
+        sparse_candidate = false;
+    uint32_t active_stage_count = 0;
     if (particle_bytes) gpu_buffer_read(&gpuPhysics.particle_buffer, gpuPhysics.particle_stage, particle_bytes, 0);
     if (cell_bytes && BREAK_DAMP_FRAMES > 0) gpu_buffer_read(&gpuPhysics.cell_buffer, gpuPhysics.cell_stage, cell_bytes, 0);
-    if (voxel_bytes) gpu_buffer_read(&gpuPhysics.voxel_buffer, gpuPhysics.voxel_stage, voxel_bytes, 0);
+    if (sparse_candidate) {
+        size_t active_base = gpu_amr_active_indirect_offset() - sizeof(uint32_t);
+        gpu_buffer_read(&gpuPhysics.dispatch_buffer, &active_stage_count,
+                        sizeof(active_stage_count), active_base);
+        if (active_stage_count > stage_count) return false;
+        sparse_state = (size_t)active_stage_count * 4u < stage_count;
+    }
+    if (sparse_state) {
+        size_t active_base = gpu_amr_active_indirect_offset() - sizeof(uint32_t);
+        if (gpuPhysics.active_readback_capacity < stage_count) {
+            uint32_t *ids = realloc(gpuPhysics.active_readback_ids,
+                                    stage_count * sizeof(*ids));
+            if (!ids) return false;
+            gpuPhysics.active_readback_ids = ids;
+            uint8_t *mask = realloc(gpuPhysics.active_readback_mask,
+                                    stage_count * sizeof(*mask));
+            if (!mask) return false;
+            gpuPhysics.active_readback_mask = mask;
+            gpuPhysics.active_readback_capacity = stage_count;
+        }
+        memset(gpuPhysics.active_readback_mask, 0, stage_count);
+        if (active_stage_count)
+            gpu_buffer_read(&gpuPhysics.dispatch_buffer, gpuPhysics.active_readback_ids,
+                            (size_t)active_stage_count * sizeof(uint32_t),
+                            active_base + 4u * sizeof(uint32_t));
+        for (size_t stage = 0; stage < stage_count; ++stage)
+            gpuPhysics.voxel_stage[stage].flags[3] = 0;
+        for (uint32_t i = 0; i < active_stage_count; ++i) {
+            uint32_t stage = gpuPhysics.active_readback_ids[i];
+            if (stage >= stage_count || gpuPhysics.active_readback_mask[stage]) return false;
+            gpuPhysics.active_readback_mask[stage] = 1;
+            gpu_buffer_read(&gpuPhysics.voxel_buffer, &gpuPhysics.voxel_stage[stage],
+                            sizeof(GpuVoxelState), (size_t)stage * sizeof(GpuVoxelState));
+            gpu_buffer_read(&gpuPhysics.amr_state_buffer, &gpuPhysics.amr_state_stage[stage],
+                            sizeof(GpuAmrState), (size_t)stage * sizeof(GpuAmrState));
+        }
+    } else if (voxel_bytes) {
+        gpu_buffer_read(&gpuPhysics.voxel_buffer, gpuPhysics.voxel_stage, voxel_bytes, 0);
+    }
+    int gpu_sim_count = gpuPhysics.control_stage.sim_count;
+    int gpu_collision_count = gpuPhysics.collision_count;
+    if (resident_amr) {
+        uint32_t dispatch_stage[12] = {0};
+        gpu_buffer_read(&gpuPhysics.dispatch_buffer, dispatch_stage, sizeof(dispatch_stage), 0);
+        gpu_collision_count = (int)dispatch_stage[8];
+        if (gpu_collision_count < 0 || gpu_collision_count > gpuPhysics.sim_slot_capacity)
+            return false;
+        if (gpu_sim_count > 0)
+            gpu_buffer_read(&gpuPhysics.sim_id_buffer, gpuPhysics.sim_ids,
+                            (size_t)gpu_sim_count * sizeof(uint32_t), 0);
+        if (gpu_collision_count > 0)
+            gpu_buffer_read(&gpuPhysics.sim_id_buffer, gpuPhysics.collision_ids,
+                            (size_t)gpu_collision_count * sizeof(uint32_t),
+                            (size_t)gpuPhysics.sim_slot_capacity * sizeof(uint32_t));
+        if (voxel_bytes && !sparse_state)
+            gpu_buffer_read(&gpuPhysics.amr_state_buffer, gpuPhysics.amr_state_stage,
+                            stage_count * sizeof(GpuAmrState), 0);
+    }
     if (used_particles > gpuPhysics.uploaded_particle_count) {
         size_t offset = (size_t)gpuPhysics.uploaded_particle_count * sizeof(int32_t);
         size_t bytes = (size_t)(used_particles - gpuPhysics.uploaded_particle_count) * sizeof(int32_t);
@@ -1028,8 +1827,15 @@ static bool gpu_validate_and_commit(void) {
     }
     gpuPhysics.sync_count++;
     gpuPhysics.readback_bytes += (uint64_t)(sizeof(GpuControlState) + particle_bytes +
-        (BREAK_DAMP_FRAMES > 0 ? cell_bytes : 0) + voxel_bytes +
-        (size_t)(used_particles - gpuPhysics.uploaded_particle_count) * sizeof(int32_t));
+        (BREAK_DAMP_FRAMES > 0 ? cell_bytes : 0) +
+        (sparse_state ? (size_t)active_stage_count *
+             (sizeof(GpuVoxelState) + sizeof(GpuAmrState) + sizeof(uint32_t)) +
+             sizeof(uint32_t) : voxel_bytes +
+             (sparse_candidate ? sizeof(uint32_t) : 0u)) +
+        (size_t)(used_particles - gpuPhysics.uploaded_particle_count) * sizeof(int32_t) +
+        (resident_amr ? (uint64_t)((size_t)(gpu_sim_count + gpu_collision_count) * sizeof(uint32_t) +
+         (sparse_state ? 0u : stage_count * sizeof(GpuAmrState)) +
+         sizeof(GpuAmrControl) + sizeof(GpuAabbControl)) : 0u));
     gpuPhysics.readback_ms += (GetTime() - read_started) * 1000.0;
     double commit_started = GetTime();
     if (collision_diagnostics) {
@@ -1077,9 +1883,14 @@ static bool gpu_validate_and_commit(void) {
         int voxel_id = gpuPhysics.compact_to_voxel[i];
         if (voxel_id < 0 || voxel_id >= voxel_count) return false;
         Voxel *v = &voxels[voxel_id]; GpuVoxelState *g = &gpuPhysics.voxel_stage[i];
+        if (sparse_state && !gpuPhysics.active_readback_mask[i]) {
+            v->simulate_dofs = false;
+            continue;
+        }
         // flags.x is also zero for sleeping groups; only an awake constraint
         // can have been broken by this dispatch. Preserve sleeping glue/mass.
-        if (!v->sleeping && v->vgs_active && g->flags[0] == 0) {
+        if (!v->sleeping && v->vgs_active && g->flags[0] == 0 &&
+            (!vgsHierarchy.adaptive || v->simulate_dofs)) {
             bool is_tethered = (voxel_id >= 0 && voxel_id < voxel_count && tetherTag[voxel_id] > 0);
             int holder = is_tethered ? tetherTag[voxel_id] - 1 : -1;
             if ((holder >= 0 && holder < MAX_COMBATANTS && players[holder].goldTetherHolding) ||
@@ -1092,6 +1903,7 @@ static bool gpu_validate_and_commit(void) {
                 v->glueEligible = false;
             } else {
                 v->vgs_active = false;
+                net_queue_dynamic_delete(v->identity);
                 voxel_table_unregister(v);
                 table_cache_invalidate();
             }
@@ -1160,6 +1972,7 @@ static bool gpu_validate_and_commit(void) {
             v->skipCollisionVelocityFrames = (int)g->lifecycle[0];
         }
         v->wake_source = g->lifecycle[1] != 0;
+        if (resident_amr) v->simulate_dofs = g->flags[3] != 0;
         v->wake_timer = (int)g->bounds_min[3];
         v->break_mask = 0;
         for (int face = 0; face < 6; ++face) {
@@ -1168,20 +1981,86 @@ static bool gpu_validate_and_commit(void) {
             v->glued_faces[face] = glued;
         }
     }
-    if (topology_changed) collisionTopologyDirty = true;
+    bool hierarchy_broken = false;
+    for (int i = 0; i < vgsHierarchy.node_count; ++i) {
+        VgsHierarchyNode *node = &vgsHierarchy.nodes[i];
+        GpuVoxelState *g = &gpuPhysics.voxel_stage[gpuPhysics.dynamic_voxel_count + i];
+        if (node->vgs_enabled && g->flags[0] == 0) {
+            node->vgs_enabled = false;
+            hierarchy_broken = true;
+        }
+        if (resident_amr) {
+            node->active = g->flags[3] != 0;
+            if (sparse_state &&
+                !gpuPhysics.active_readback_mask[gpuPhysics.dynamic_voxel_count + i])
+                continue;
+            GpuAmrState *history =
+                &gpuPhysics.amr_state_stage[gpuPhysics.dynamic_voxel_count + i];
+            memcpy(vgsHierarchy.node_history[i].latest, history->latest,
+                   sizeof(vgsHierarchy.node_history[i].latest));
+            memcpy(vgsHierarchy.node_history[i].previous, history->previous,
+                   sizeof(vgsHierarchy.node_history[i].previous));
+            vgsHierarchy.node_history[i].curvature = history->latest[6];
+        }
+    }
+    if (resident_amr) {
+        for (int i = 0; i < gpuPhysics.dynamic_voxel_count; ++i) {
+            if (sparse_state && !gpuPhysics.active_readback_mask[i]) continue;
+            int world_id = gpuPhysics.compact_to_voxel[i];
+            if (voxels[world_id].amr_body_id < 0) continue;
+            GpuAmrState *history = &gpuPhysics.amr_state_stage[i];
+            memcpy(vgsHierarchy.leaf_history[world_id].latest, history->latest,
+                   sizeof(vgsHierarchy.leaf_history[world_id].latest));
+            memcpy(vgsHierarchy.leaf_history[world_id].previous, history->previous,
+                   sizeof(vgsHierarchy.leaf_history[world_id].previous));
+            vgsHierarchy.leaf_history[world_id].curvature = history->latest[6];
+        }
+        for (int i = 0; i < sim_particle_count; ++i)
+            if (sim_particles[i]) sim_particles[i]->sim_index = -1;
+        sim_particle_count = 0;
+        for (int i = 0; i < gpu_sim_count; ++i) {
+            uint32_t id = gpuPhysics.sim_ids[i];
+            if (id >= (uint32_t)used_particles || !gpuPhysics.compact_to_particle[id]) return false;
+            Particle *p = gpuPhysics.compact_to_particle[id];
+            p->sim_index = sim_particle_count;
+            sim_particles[sim_particle_count++] = p;
+        }
+        collision_particle_count = 0;
+        for (int i = 0; i < gpu_collision_count; ++i) {
+            uint32_t id = gpuPhysics.collision_ids[i];
+            if (id >= (uint32_t)used_particles || !gpuPhysics.compact_to_particle[id]) return false;
+            collision_particles[collision_particle_count++] = gpuPhysics.compact_to_particle[id];
+        }
+        gpuPhysics.collision_count = gpu_collision_count;
+        gpuPhysics.constraint_count = (int)gpuPhysics.amr_control_stage.constraint_count;
+        vgsHierarchy.sample_count = (int)gpuPhysics.amr_control_stage.sample_count;
+        vgsHierarchy.refine_count = gpuPhysics.amr_control_stage.total_refine_count;
+        vgsHierarchy.coarsen_count = gpuPhysics.amr_control_stage.total_coarsen_count;
+        vgsHierarchy.topology_generation = gpuPhysics.amr_control_stage.topology_generation;
+        gpuPhysics.hierarchy_generation = vgsHierarchy.topology_generation;
+    }
+    // Resident AMR already rebuilt the active simulation and collision lists
+    // on the GPU. Its CPU changes are a mirror of that authoritative state,
+    // so they must not trigger a redundant full repack on the next frame.
+    if (topology_changed) {
+        amrRegistryDirty = true;
+        if (!resident_amr) collisionTopologyDirty = true;
+    }
     gpuPhysics.compact_count = used_particles;
     gpuPhysics.uploaded_particle_count = used_particles;
-    gpuPhysics.resident_valid = true;
+    gpuPhysics.resident_valid = resident_amr || (!topology_changed && !hierarchy_broken);
     gpuPhysics.commit_ms += (GetTime() - commit_started) * 1000.0;
     return true;
 }
 
 static bool gpu_resident_matches_cpu(void) {
-    if (!gpuPhysics.resident_valid || gpuPhysics.static_uploaded_generation != staticHashGeneration ||
+    if (!gpuPhysics.resident_valid || gpuPhysics.hierarchy_generation != vgsHierarchy.topology_generation ||
+        gpuPhysics.static_uploaded_generation != staticHashGeneration ||
         gpuPhysics.collision_uploaded_generation != collisionMetadataGeneration) return false;
     int dynamic_count = 0;
     for (int i = 0; i < voxel_count; ++i) if (voxels[i].simulate) dynamic_count++;
-    if (dynamic_count != gpuPhysics.dynamic_voxel_count) return false;
+    if (dynamic_count != gpuPhysics.dynamic_voxel_count ||
+        vgsHierarchy.node_count != gpuPhysics.hierarchy_node_count) return false;
     for (int i = 0; i < gpuPhysics.compact_count; ++i) {
         Particle *p = gpuPhysics.compact_to_particle[i];
         if (!p || !p->active) continue;
@@ -1196,7 +2075,8 @@ static bool gpu_resident_matches_cpu(void) {
         if (world_id < 0 || world_id >= voxel_count || !voxels[world_id].simulate) return false;
         Voxel *v = &voxels[world_id];
         GpuVoxelState *g = &gpuPhysics.voxel_stage[i];
-        if (((v->sleeping || !v->vgs_active) ? 0 : 1) != g->flags[0] ||
+        int expected_vgs = !v->sleeping && v->vgs_active;
+        if (expected_vgs != g->flags[0] ||
             v->type != g->flags[2] || (v->isBullet ? 1 : 0) != g->flags[1] ||
             (v->simulate_dofs ? 1 : 0) != g->flags[3]) return false;
         uint32_t glue_mask = gpu_glued_face_mask(v);
@@ -1209,6 +2089,12 @@ static bool gpu_resident_matches_cpu(void) {
             int compact_id = gpuPhysics.pool_to_compact[pool_id];
             if (compact_id < 0 || g->particle[corner] != (uint32_t)compact_id) return false;
         }
+    }
+    for (int i = 0; i < vgsHierarchy.node_count; ++i) {
+        VgsHierarchyNode *node = &vgsHierarchy.nodes[i];
+        GpuVoxelState *g = &gpuPhysics.voxel_stage[gpuPhysics.dynamic_voxel_count + i];
+        if ((node->vgs_enabled ? 1 : 0) != g->flags[0] ||
+            (node->active ? 1 : 0) != g->flags[3]) return false;
     }
     return true;
 }
@@ -1318,19 +2204,94 @@ static bool gpu_upload_skeleton(int step){
 static bool gpu_dispatch_substep(float sub_dt,int step) {
     golem_physics_tick(sub_dt);
     if(!gpu_upload_skeleton(step))return false;
+    ++vgsFractureEvaluationSerial;
     gpu_set_uniforms(sub_dt);
-    if(!gpu_dispatch(GPU_MODE_PREPARE_INDIRECT,1))return false;
-    if(worldPeriodic && (!gpu_dispatch_indirect(GPU_MODE_WRAP_GATHER) || !gpu_dispatch_indirect(GPU_MODE_WRAP_APPLY)))return false;
-    int hash_size = particle_hash_size_for_count(gpuPhysics.collision_count);
-    bool ok = gpu_dispatch_indirect(GPU_MODE_INTEGRATE) &&
-              gpu_dispatch_indirect(GPU_MODE_RESET) &&
-              gpu_dispatch(GPU_MODE_HASH_CLEAR, hash_size) &&
-              gpu_dispatch_indirect_offset(GPU_MODE_HASH_BUILD, 16) &&
-              gpu_dispatch_indirect_offset(GPU_MODE_PAIR_COLLISIONS, 16) &&
-              gpu_dispatch_indirect(GPU_MODE_APPLY) &&
-              gpu_dispatch(GPU_MODE_BREAK_MASK, gpuPhysics.dynamic_voxel_count);
+    bool resident_amr = gpu_resident_amr_enabled();
+    bool aabb_collisions = resident_amr && gpu_aabb_collisions_enabled();
+    uint32_t aabb_mode = gpu_aabb_collision_mode();
+    int total_stage = gpuPhysics.dynamic_voxel_count + gpuPhysics.hierarchy_node_count;
+    int hash_items = resident_amr ? sim_particle_count : gpuPhysics.collision_count;
+    int hash_size = particle_hash_size_for_count(hash_items);
+    int aabb_clear_count = gpuPhysics.particle_slot_capacity;
+    if (aabb_clear_count < total_stage) aabb_clear_count = total_stage;
+    bool ok = true;
+    // Test the positions committed by the preceding substep. Adaptive runs
+    // rebuild the tree between calls, so newly refined children reach this
+    // check before integration or any constraint projection can move them.
+    if (vgsHierarchy.node_count && !PBD_DISABLE_VGS_DEACTIVATION) {
+        if (resident_amr) {
+            ok = gpu_dispatch_indirect_offset(GPU_MODE_AMR_BREAK_MASK,
+                                              gpu_amr_active_indirect_offset());
+        } else {
+            gpu_set_vgs_layer(0, gpuPhysics.dynamic_voxel_count);
+            ok = gpu_dispatch(GPU_MODE_BREAK_MASK, gpuPhysics.dynamic_voxel_count);
+            if (ok && vgsHierarchy.node_count) {
+                gpu_set_vgs_layer(gpuPhysics.dynamic_voxel_count, vgsHierarchy.node_count);
+                ok = gpu_dispatch(GPU_MODE_BREAK_MASK, vgsHierarchy.node_count);
+            }
+        }
+    }
+    ok = ok && gpu_dispatch(GPU_MODE_PREPARE_INDIRECT, 1) &&
+              (!worldPeriodic || (gpu_dispatch_indirect(GPU_MODE_WRAP_GATHER) &&
+                                  gpu_dispatch_indirect(GPU_MODE_WRAP_APPLY))) &&
+              gpu_dispatch_indirect(GPU_MODE_INTEGRATE) &&
+              gpu_dispatch_indirect(GPU_MODE_RESET);
+    if (ok && aabb_collisions) {
+        ok = aabb_mode == GPU_AABB_MODE_SPHERE_TREE
+            ? gpu_dispatch_indirect(GPU_MODE_AABB_CLEAR)
+            : gpu_dispatch(GPU_MODE_AABB_CLEAR, aabb_clear_count);
+        if (ok && aabb_mode == GPU_AABB_MODE_SPHERE_TREE) {
+            ok = gpu_dispatch_indirect_offset(GPU_MODE_AMR_SPHERE_SETUP,
+                                              gpu_amr_active_indirect_offset());
+        } else {
+            ok = gpu_dispatch(GPU_MODE_AABB_BOUNDS, total_stage);
+        }
+        if (ok && aabb_mode == GPU_AABB_MODE_TREE) {
+            for (int body_id = 0; ok && body_id < amrBodyCount; ++body_id) {
+              AmrBody *body = &amrBodies[body_id];
+              if (!body->valid || body->lifecycle != AMR_BODY_ACTIVE) continue;
+              for (int level = body->levels - 1; ok && level >= 0; --level) {
+                gpu_set_vgs_layer(gpuPhysics.dynamic_voxel_count + body->level_start[level],
+                                  body->level_count[level]);
+                ok = gpu_dispatch(GPU_MODE_AABB_REDUCE, body->level_count[level]);
+              }
+            }
+            gpu_set_vgs_layer(0, total_stage);
+        }
+    }
+    ok = ok && gpu_dispatch(GPU_MODE_HASH_CLEAR, hash_size) &&
+         gpu_dispatch_indirect_offset(GPU_MODE_HASH_BUILD, 16) &&
+         gpu_dispatch_indirect_offset(GPU_MODE_PAIR_COLLISIONS, 16);
+    if (ok && aabb_collisions) {
+        if (aabb_mode == GPU_AABB_MODE_HASH)
+            ok = gpu_dispatch(GPU_MODE_HASH_CLEAR, hash_size) &&
+                 gpu_dispatch(GPU_MODE_AABB_HASH_BUILD, total_stage) &&
+                 gpu_dispatch(GPU_MODE_AABB_COLLISIONS, total_stage);
+        else if (aabb_mode == GPU_AABB_MODE_TREE)
+            ok = gpu_dispatch(GPU_MODE_AABB_TREE_COLLISIONS,
+                              gpuPhysics.dynamic_voxel_count);
+        else
+            ok = gpu_dispatch_indirect_offset(GPU_MODE_AMR_SPHERE_TREE_COLLISIONS,
+                                              gpu_amr_active_indirect_offset());
+    }
+    ok = ok && gpu_dispatch_indirect(GPU_MODE_APPLY);
+    // Leaves and hierarchy nodes share the same particle correction buffer.
+    // Internal nodes scatter VGS plus trilinear/pseudoinverse weld corrections
+    // from one position snapshot; apply all scales together once per iteration.
+    if (ok && !vgsHierarchy.node_count && !PBD_DISABLE_VGS_DEACTIVATION) {
+        gpu_set_vgs_layer(0, gpuPhysics.dynamic_voxel_count);
+        ok = gpu_dispatch(GPU_MODE_BREAK_MASK, gpuPhysics.dynamic_voxel_count);
+    }
+    int vgs_count = !vgsHierarchy.node_count ? gpuPhysics.dynamic_voxel_count : resident_amr
+        ? (gpuPhysics.dynamic_voxel_count + gpuPhysics.hierarchy_node_count) * 2
+        : gpuPhysics.constraint_count;
     for (int it = 0; ok && it < (skeletonConstraintCount ? 12 : PBD_CONSTRAINT_ITERS); ++it) {
-        ok = gpu_dispatch(it<PBD_CONSTRAINT_ITERS?GPU_MODE_VGS:GPU_MODE_SKELETON_SHAPE, gpuPhysics.dynamic_voxel_count) &&
+        gpu_set_vgs_layer(0, vgs_count);
+        ok = (it >= PBD_CONSTRAINT_ITERS
+              ? gpu_dispatch(GPU_MODE_SKELETON_SHAPE, gpuPhysics.dynamic_voxel_count)
+              : resident_amr
+              ? gpu_dispatch_indirect_offset(GPU_MODE_VGS, 52)
+              : gpu_dispatch(GPU_MODE_VGS, vgs_count)) &&
              gpu_dispatch_indirect(GPU_MODE_APPLY);
         if(ok && skeletonConstraintCount){
 #if defined(__APPLE__) && defined(FPS_GPU_METAL)
@@ -1343,11 +2304,64 @@ static bool gpu_dispatch_substep(float sub_dt,int step) {
             ok=ok && gpu_dispatch_indirect(GPU_MODE_APPLY);
         }
     }
-    ok = ok && gpu_dispatch_indirect_offset(GPU_MODE_STATIC_COLLISIONS, 16) &&
-         gpu_dispatch(GPU_MODE_WAKE_GATHER, gpuPhysics.dynamic_voxel_count) &&
+    ok = ok && gpu_dispatch_indirect_offset(GPU_MODE_STATIC_COLLISIONS, 16);
+    if (ok && aabb_collisions) {
+        if (aabb_mode == GPU_AABB_MODE_SPHERE_TREE)
+            ok = gpu_dispatch_indirect_offset(GPU_MODE_AMR_SPHERE_STATIC_COLLISIONS,
+                                              gpu_amr_active_indirect_offset());
+        else
+            ok = gpu_dispatch(GPU_MODE_AABB_BOUNDS, total_stage) &&
+                 gpu_dispatch(GPU_MODE_AABB_STATIC_COLLISIONS, total_stage);
+        ok = ok && gpu_dispatch_indirect(GPU_MODE_APPLY);
+    }
+    ok = ok && gpu_dispatch(GPU_MODE_WAKE_GATHER, gpuPhysics.dynamic_voxel_count) &&
          gpu_dispatch_indirect(GPU_MODE_FINALIZE_PARTICLES) &&
          gpu_dispatch(GPU_MODE_FINALIZE_VOXELS, gpuPhysics.dynamic_voxel_count);
     return ok;
+}
+
+static bool gpu_dispatch_amr(float sub_dt, bool use_deformation) {
+    if (!gpu_resident_amr_enabled()) return true;
+    int total_stage = gpuPhysics.dynamic_voxel_count + gpuPhysics.hierarchy_node_count;
+    int particles = gpuPhysics.particle_slot_capacity;
+    gpu_set_uniforms(sub_dt);
+    gpu_set_vgs_layer(use_deformation ? 1 : 0, total_stage);
+    bool ok = gpu_dispatch_indirect_offset(GPU_MODE_AMR_SAMPLE, 52) &&
+           gpu_dispatch(GPU_MODE_AMR_SAMPLE_COMPLETE, 1) &&
+           gpu_dispatch_indirect_offset(GPU_MODE_AMR_SELECT,
+                                        gpu_amr_active_indirect_offset()) &&
+           gpu_dispatch_indirect_offset(GPU_MODE_AMR_RESOLVE,
+                                        gpu_amr_active_indirect_offset()) &&
+           gpu_dispatch(GPU_MODE_AMR_PREPARE_TRANSITION, 1) &&
+           // Mass scatter reuses this scratch even without a topology change.
+           gpu_dispatch(GPU_MODE_AMR_TRANSITION_CLEAR, particles) &&
+           (gpuPhysics.partial_relation_count
+             ? gpu_dispatch(GPU_MODE_AMR_TRANSITION_SCATTER,
+                            (int)gpuPhysics.partial_global_job_count >
+                                gpuPhysics.hierarchy_node_count * 8
+                              ? (int)gpuPhysics.partial_global_job_count
+                              : gpuPhysics.hierarchy_node_count * 8)
+             : gpu_dispatch_indirect_offset(GPU_MODE_AMR_TRANSITION_SCATTER,
+                                            gpu_amr_active_indirect_offset())) &&
+           gpu_dispatch_indirect_offset(GPU_MODE_AMR_TRANSITION_APPLY,
+                                        gpu_amr_transition_indirect_offset()) &&
+           gpu_dispatch(GPU_MODE_AMR_CLEAR, 1) &&
+           gpu_dispatch_indirect_offset(GPU_MODE_AMR_TOPOLOGY_APPLY,
+                                        gpu_amr_active_indirect_offset()) &&
+           gpu_dispatch(GPU_MODE_AMR_ACTIVE_CLEAR, 1);
+    gpu_set_vgs_layer(0, total_stage);
+    ok = ok && gpu_dispatch(GPU_MODE_FINALIZE_VOXELS, gpuPhysics.dynamic_voxel_count) &&
+           gpu_dispatch(GPU_MODE_AMR_COMPILE, total_stage) &&
+           gpu_dispatch(GPU_MODE_AMR_PREPARE_INDIRECT, 1) &&
+           gpu_dispatch_indirect_offset(GPU_MODE_AMR_MASS_SCATTER,
+                                        gpu_amr_active_indirect_offset()) &&
+           gpu_dispatch(GPU_MODE_AMR_COMPACT, particles) &&
+           gpu_dispatch(GPU_MODE_AMR_PREPARE_INDIRECT, 1);
+    // Remassing must finish before selecting dormant targets.  A single gather
+    // covers both full and partial ancestors and every unique fine corner.
+    return ok && gpu_dispatch(GPU_MODE_AMR_TRANSITION_CLEAR, particles) &&
+           gpu_dispatch(GPU_MODE_AMR_DORMANT_SCATTER, gpuPhysics.compact_count) &&
+           gpu_dispatch(GPU_MODE_AMR_TRANSITION_APPLY, particles);
 }
 
 static bool gpu_rebuild_topology_if_needed(void) {
@@ -1357,9 +2371,22 @@ static bool gpu_rebuild_topology_if_needed(void) {
 static bool gpu_forced_step_failure_consumed = false;
 static bool gpu_forced_validation_failure_consumed = false;
 
-static int gpu_physics_steps(float dt, int fixed_steps) {
+static int gpu_physics_steps(float dt, int fixed_steps, int substeps) {
     gpu_clear_step_failure();
-    if (fixed_steps <= 0) return 0;
+    if (fixed_steps <= 0 || substeps <= 0) return 0;
+    if (vgsHierarchy.adaptive && vgsHierarchy.node_count > 0 &&
+        !gpu_resident_amr_enabled()) {
+        gpu_set_step_failure(PHYSICS_GPU_FAILURE_PERMANENT,
+                             "GPU backend lacks resident AMR support; using CPU AMR");
+        return 0;
+    }
+#if defined(__APPLE__) && defined(FPS_GPU_METAL)
+    if (vgsHierarchy.node_count && !fps_metal_supports_vgs_hierarchy()) {
+        gpu_set_step_failure(PHYSICS_GPU_FAILURE_PERMANENT,
+                             "Metal library lacks hierarchical VGS support");
+        return 0;
+    }
+#endif
     if (getenv("FPS_FORCE_GPU_STEP_FAILURE") != NULL) {
         gpu_set_step_failure(PHYSICS_GPU_FAILURE_TRANSIENT, "forced GPU step failure");
         return 0;
@@ -1387,7 +2414,7 @@ static int gpu_physics_steps(float dt, int fixed_steps) {
             return 0;
         }
     }
-    float sub_dt = dt / (float)PBD_SUBSTEPS;
+    float sub_dt = dt / (float)substeps;
 #if defined(__APPLE__) && defined(FPS_GPU_METAL)
     if(goActive && !goCombatDead){
         /* Animated fixed ticks are submitted individually. golem_physics_tick
@@ -1410,8 +2437,9 @@ static int gpu_physics_steps(float dt, int fixed_steps) {
     double dispatch_started = GetTime();
     bool ok = true;
     for (int fixed = 0; ok && fixed < fixed_steps; ++fixed) {
-        for (int step = 0; step < PBD_SUBSTEPS; ++step) {
+        for (int step = 0; step < substeps; ++step) {
             if (!gpu_dispatch_substep(sub_dt,step)) { ok = false; break; }
+            if (!gpu_dispatch_amr(sub_dt, step == substeps - 1)) { ok = false; break; }
         }
         if (ok) ok = gpu_rebuild_topology_if_needed();
     }
@@ -1556,10 +2584,12 @@ static bool gpu_physics_init(void) {
         return false;
     }
     static const char *names[GPU_LOC_COUNT] = {
-        "uMode", "uParticleCount", "uSimCount", "uVoxelCount", "uStaticColliderCount", "uHashSize", "uStaticHashSize",
-        "uActivePlayers", "uDt", "uVoxelSize", "uFloorSize", "uGravity", "uVelocityDamping",
-        "uSor", "uCollisionRelaxation", "uVgsAlpha", "uVgsBeta", "uVgsEpsilon",
-        "uStrainBreakThreshold", "uShearBreakThreshold", "uTetherSpring", "uTetherDamping",
+        "uMode", "uParticleCount", "uSimCount", "uVoxelCount", "uVgsBegin", "uVgsCount",
+        "uStaticColliderCount", "uHashSize", "uStaticHashSize",
+        "uActivePlayers", "uDt", "uVoxelSize", "uParticleHashStep", "uFloorSize", "uGravity", "uVelocityDamping",
+        "uSor", "uCollisionRelaxation", "uVgsAlpha", "uVgsBeta", "uVgsVolume", "uVgsEpsilon",
+        "uStrainBreakThreshold", "uShearBreakThreshold", "uFractureProbability",
+        "uFractureEvaluationSerial", "uTetherSpring", "uTetherDamping",
         "uBreakDampFrames", "uRestGridStep", "uPlayerPosHalf", "uPlayerExtents", "uTetherTarget"
     };
     for (int i = 0; i < GPU_LOC_COUNT; ++i) {

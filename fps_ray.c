@@ -573,6 +573,8 @@ static float worldFloorHalfSize=20.0f;
 #define PARTICLE_RADIUS (VOXEL_SIZE * 0.5f)
 #define VGS_ALPHA 0.9f
 #define VGS_BETA 0.9f
+// Fraction of the volume error restored by each VGS projection (0 = off, 1 = full).
+#define VGS_VOLUME 1.0f
 #define VGS_ITERS 3
 #define VGS_EPS 1e-6f
 #define VGS_EARLY_OUT_EPS 0.0002f
@@ -590,6 +592,12 @@ static float worldFloorHalfSize=20.0f;
 #define COARSENING_MASS_SCALE 0.1f
 #define STRAIN_BREAK_THRESHOLD 0.4f
 #define SHEAR_BREAK_THRESHOLD 0.4f
+#ifndef VGS_FRACTURE_PROBABILITY
+#define VGS_FRACTURE_PROBABILITY 0.05f
+#endif
+#ifndef PBD_DISABLE_VGS_DEACTIVATION
+#define PBD_DISABLE_VGS_DEACTIVATION 0
+#endif
 #define PBD_MAX_ACCUM_STEPS 8
 #define COLLISION_RELAXATION 0.99f
 #define COLLISION_CENTROID_ONLY_DT 10.2f
@@ -625,12 +633,22 @@ static float worldFloorHalfSize=20.0f;
 static const float GRID_EPSILON = 1e-4f;
 static const float STATIC_SUPPORT_GROUND_EPS = 0.02f;
 #define VOXEL_ACTIVATION_RADIUS 2*1
-//#define VOXEL_ACTIVATION_UNIT_BUDGET 128
-#define VOXEL_ACTIVATION_UNIT_BUDGET 128*5
+#define AMR_MAX_GRID_SIDE 64 // hierarchy storage also supports the 64^3 debug stress case
+#define AMR_GAMEPLAY_GRID_SIDE 32
+#define AMR_MAX_BODY_LEAVES (AMR_GAMEPLAY_GRID_SIDE * AMR_GAMEPLAY_GRID_SIDE * AMR_GAMEPLAY_GRID_SIDE)
+#define VOXEL_ACTIVATION_UNIT_BUDGET AMR_MAX_BODY_LEAVES
 #define VOXEL_DEACTIVATION_VELOCITY_THRESHOLD 0.75f
 #define VOXEL_DEACTIVATION_STRAIN_THRESHOLD 0.2f
 #define VOXEL_DEACTIVATION_SHEAR_THRESHOLD 0.2f
 #define VOXEL_DEACTIVATION_FRAMES 10
+// Scales are edge lengths in world units. Fracture and unsupported sparse
+// geometry can expose finer material even at the configured refinement floor.
+static int amrMinGroup = 128;
+static float amrMinScale = 0.0f;
+static float amrMaxScale = FLT_MAX;
+
+#define AMR_SLEEP_RMS_VELOCITY_THRESHOLD (VOXEL_DEACTIVATION_VELOCITY_THRESHOLD * 0.5f)
+#define AMR_SLEEP_RMS_DEFORMATION_THRESHOLD (VOXEL_DEACTIVATION_STRAIN_THRESHOLD * 0.5f)
 #define VOXEL_SLEEP_SNAP_POSITION_TOLERANCE (VOXEL_SIZE * 0.25f)
 #define VOXEL_MAX_DEACTIVATIONS_PER_FRAME 128*5
 #define FLUID_DEACTIVATION_VELOCITY_THRESHOLD 0.75f
@@ -689,11 +707,58 @@ static const float STATIC_SUPPORT_GROUND_EPS = 0.02f;
 #define AIM_ASSIST_MIN_INPUT 0.05f
 
 // Voxel physics constants
-#define MAX_VOXELS    131072
-#define HASH_SIZE     524288    // must be power of two
+#ifndef FPS_MAX_VOXELS
+#define FPS_MAX_VOXELS 131072
+#endif
+#define MAX_VOXELS FPS_MAX_VOXELS
+#define HASH_SIZE     524288   // must be power of two
 #define VOXEL_SIZE     0.5f    // size of each voxel cube
 #include "world_topology.h"
 static bool periodic_visible(Vector3 center,float radius);
+#ifndef DEBUG_PBD_VOXEL_SIZE
+#define DEBUG_PBD_VOXEL_SIZE VOXEL_SIZE
+#endif
+// The cube-drop debug fixture can use a different solid lattice. Gameplay resets
+// this to the static cell size before constructing any other scene.
+static bool configure_amr(void)
+{
+    const char *group = getenv("FPS_AMR_MIN_GROUP");
+    char *end;
+    if (group) {
+        long n = strtol(group, &end, 10);
+        if (end == group || *end || n < 2 || n > AMR_MAX_BODY_LEAVES) {
+            fprintf(stderr, "FPS_AMR_MIN_GROUP must be between 2 and %d\n", AMR_MAX_BODY_LEAVES);
+            return false;
+        }
+        amrMinGroup = (int)n;
+    }
+    const char *names[] = { "FPS_AMR_MIN_SCALE", "FPS_AMR_MAX_SCALE" };
+    float *limits[] = { &amrMinScale, &amrMaxScale };
+    for (int i = 0; i < 2; ++i) {
+        const char *value = getenv(names[i]);
+        if (!value) continue;
+        float scale = strtof(value, &end);
+        if (end == value || *end || !isfinite(scale) || scale <= 0.0f) {
+            fprintf(stderr, "%s requires a positive finite edge length in world units\n", names[i]);
+            return false;
+        }
+        *limits[i] = scale;
+    }
+    if (amrMinScale > amrMaxScale) {
+        fprintf(stderr, "FPS_AMR_MIN_SCALE exceeds FPS_AMR_MAX_SCALE\n");
+        return false;
+    }
+    float available = VOXEL_SIZE;
+    while (available < amrMinScale && available < AMR_MAX_GRID_SIDE * VOXEL_SIZE)
+        available *= 2.0f;
+    if (available < amrMinScale || available > amrMaxScale) {
+        fprintf(stderr, "AMR scale range contains no supported octree edge length\n");
+        return false;
+    }
+    return true;
+}
+
+static float pbdSolidVoxelSize = VOXEL_SIZE;
 #define PARTICLE_RADIUS (VOXEL_SIZE * 0.5f)
 #define MAX_PARTICLES (MAX_VOXELS * 8)
 #define PARTICLE_HASH_SIZE 262144
@@ -1020,6 +1085,15 @@ static int netVoxelProxyCount = 0;
 static int *netVoxelProxyMap = NULL;
 static int netDynamicSendCursor = 0;
 static uint64_t netLastStaticGenerationSent = 0;
+static uint64_t netDynamicDeleteQueue[MAX_VOXELS];
+static int netDynamicDeleteCount = 0;
+static int net_proxy_find_slot(uint64_t identity, bool insert);
+
+static void net_queue_dynamic_delete(uint64_t identity) {
+    if (identity == 0 || netTransport.role != NET_ROLE_HOST ||
+        netDynamicDeleteCount >= MAX_VOXELS) return;
+    netDynamicDeleteQueue[netDynamicDeleteCount++] = identity;
+}
 
 static uint32_t net_identity_hash(uint64_t identity) {
     identity ^= identity >> 33; identity *= UINT64_C(0xff51afd7ed558ccd);
@@ -1035,6 +1109,22 @@ static void net_proxy_map_clear(void) {
     }
     if (netVoxelProxyMap) for (int i = 0; i < NET_PROXY_HASH_SIZE; ++i) netVoxelProxyMap[i] = -1;
     netVoxelProxyCount = 0;
+}
+
+static void net_proxy_remove(uint64_t identity) {
+    int slot = net_proxy_find_slot(identity, false);
+    if (slot < 0) return;
+    int index = netVoxelProxyMap[slot];
+    if (index < 0 || index >= netVoxelProxyCount) return;
+    int last = netVoxelProxyCount - 1;
+    int moved_slot = index != last
+        ? net_proxy_find_slot(netVoxelProxies[last].identity, false) : -1;
+    netVoxelProxyMap[slot] = -2;
+    --netVoxelProxyCount;
+    if (index != last) {
+        netVoxelProxies[index] = netVoxelProxies[last];
+        if (moved_slot >= 0) netVoxelProxyMap[moved_slot] = index;
+    }
 }
 
 static int net_proxy_find_slot(uint64_t identity, bool insert) {
@@ -1071,11 +1161,13 @@ static void net_proxy_expire(uint32_t tick) {
     for (int i = 0; i < netVoxelProxyCount; ) {
         if (tick - netVoxelProxies[i].last_tick <= FPS_NET_TICK_RATE * 5u) { ++i; continue; }
         int old_slot = net_proxy_find_slot(netVoxelProxies[i].identity, false);
+        int last = netVoxelProxyCount - 1;
+        int moved_slot = i != last
+            ? net_proxy_find_slot(netVoxelProxies[last].identity, false) : -1;
         if (old_slot >= 0) netVoxelProxyMap[old_slot] = -2;
-        int last = --netVoxelProxyCount;
+        --netVoxelProxyCount;
         if (i != last) {
             netVoxelProxies[i] = netVoxelProxies[last];
-            int moved_slot = net_proxy_find_slot(netVoxelProxies[i].identity, false);
             if (moved_slot >= 0) netVoxelProxyMap[moved_slot] = i;
         }
     }
@@ -1133,6 +1225,8 @@ typedef struct {
     bool authored_shape;
     float inv_mass;
     float base_inv_mass;
+    float classic_base_inv_mass;
+    bool amr_mass_saved;
     _Atomic uint32_t corr_sum_x;
     _Atomic uint32_t corr_sum_y;
     _Atomic uint32_t corr_sum_z;
@@ -1245,8 +1339,323 @@ typedef struct {
     int prevGlueClusterSize;
     int prevGlueClusterTag;
     uint8_t prevGlueClusterValid;
+    // Runtime AMR ownership. Negative values use the fixed-scale group solver;
+    // -2 records a group that exceeded AMR's current lattice limits.
+    int amr_body_id;
+    int amr_leaf_slot;
 } Voxel;
 static Voxel voxels[MAX_VOXELS];
+typedef struct {
+    float latest[6];
+    float previous[6];
+    float curvature;
+} VgsCurvatureHistory;
+
+typedef enum {
+    VGS_OCCUPANCY_EMPTY = 0,
+    VGS_OCCUPANCY_PARTIAL = 1,
+    VGS_OCCUPANCY_FULL = 2
+} VgsOccupancy;
+
+#define VGS_CHILD_EMPTY INT_MIN
+
+typedef struct {
+    Particle *particles[8];
+    int children[8]; // Internal node, -(world voxel + 1) leaf, or VGS_CHILD_EMPTY.
+    int parent;
+    int grid_x;
+    int grid_y;
+    int grid_z;
+    int grid_span;
+    float rest_edge;
+    float rest_volume;
+    uint8_t occupancy;
+    uint8_t real_corner_mask;
+    uint8_t embedding_rank;
+    bool partial_coarsenable;
+    float occupied_fraction;
+    float projection_rms;
+    float projection_max;
+    int embedding_begin;
+    int embedding_count;
+    // Partial terminals use real particles as generalized coordinates.  These
+    // two small matrices reconstruct the algebraic cube and project its
+    // correction back to the selected coordinates.
+    float cage_from_anchor[8][8];
+    float anchor_from_cage[8][8];
+    int body_id;
+    bool force_refined;
+    bool refinement_floor;
+    bool active; // Present in the current refinement tree.
+    bool vgs_enabled; // Fracture state, independent of tree activity.
+} VgsHierarchyNode;
+
+typedef struct {
+    Particle *particle;
+    float refine[8];
+    float coarsen[8];
+    float mass;
+    uint8_t immediate_child_mask;
+} VgsEmbeddingRelation;
+
+#define MAX_AMR_BODIES 1024
+typedef enum {
+    AMR_BODY_ACTIVE = 0,
+    AMR_BODY_SLEEPING = 1,
+    AMR_BODY_RETIRED = 2
+} AmrBodyLifecycle;
+
+typedef struct {
+    uint64_t identity;
+    int root_node;
+    int node_start;
+    int node_count;
+    int levels;
+    int level_start[8];
+    int level_count[8];
+    int *leaf_voxel_ids;
+    int leaf_capacity;
+    int leaf_count;
+    float mass_density;
+    float sleep_rms_speed;
+    float sleep_max_speed;
+    float sleep_rms_strain;
+    float sleep_max_strain;
+    int calm_frames;
+    AmrBodyLifecycle lifecycle;
+    bool valid;
+} AmrBody;
+
+static AmrBody amrBodies[MAX_AMR_BODIES];
+static int amrBodyCount;
+static bool amrRegistryDirty = true;
+static uint64_t nextAmrBodyIdentity = 1;
+static bool amrBodyTethered[MAX_AMR_BODIES];
+typedef struct {
+    VgsHierarchyNode *nodes;
+    int level_start[8];
+    int level_count[8];
+    int levels;
+    int node_count;
+    int leaf_count;
+    int leaf_capacity;
+    int grid_side;
+    int full_node_count;
+    int partial_node_count;
+    int empty_node_count;
+    int forced_refined_node_count;
+    int real_corner_refs;
+    int virtual_corner_refs;
+    int partial_terminal_count;
+    int embedding_relation_count;
+    int embedding_relation_capacity;
+    int embedding_rank_histogram[9];
+    VgsEmbeddingRelation *embedding_relations;
+    VgsCurvatureHistory *node_history;
+    VgsCurvatureHistory *leaf_history; // Indexed by world voxel ID.
+    int leaf_history_capacity;
+    int sample_count;
+    bool adaptive;
+    unsigned refine_count;
+    unsigned coarsen_count;
+    unsigned compaction_count;
+    float mass_density;
+    uint64_t topology_generation;
+} VgsHierarchy;
+static VgsHierarchy vgsHierarchy;
+static int *vgsEmbeddedNode;
+static int *vgsEmbeddedRelation;
+static int vgsEmbeddedCapacity;
+static int *vgsDormantOwnerWorld;
+static uint8_t *vgsDormantOwnerCorner;
+static int vgsDormantOwnerCapacity;
+static int vgsDormantOwnerCount;
+static uint64_t vgsDormantOwnerGeneration = UINT64_MAX;
+static int voxel_count;
+static bool vgs_node_representation_active(const VgsHierarchyNode *node)
+{
+    if (node->body_id >= 0) {
+        if (node->body_id >= amrBodyCount || !amrBodies[node->body_id].valid ||
+            amrBodies[node->body_id].lifecycle != AMR_BODY_ACTIVE) return false;
+    }
+    bool represented = node->occupancy == VGS_OCCUPANCY_FULL ||
+                       (node->occupancy == VGS_OCCUPANCY_PARTIAL &&
+                        node->partial_coarsenable);
+    return node->active && represented && node->real_corner_mask == 0xffu;
+}
+static bool vgs_node_constraints_enabled(const VgsHierarchyNode *node)
+{
+    return vgs_node_representation_active(node) && node->vgs_enabled;
+}
+static bool vgs_child_enabled(int child)
+{
+    if (child == VGS_CHILD_EMPTY) return false;
+    return child >= 0
+        ? vgsHierarchy.nodes[child].occupancy != VGS_OCCUPANCY_EMPTY &&
+          vgsHierarchy.nodes[child].vgs_enabled
+        : voxels[-child - 1].vgs_active;
+}
+static uint8_t vgs_enabled_child_mask(const VgsHierarchyNode *node)
+{
+    if (!vgs_node_constraints_enabled(node)) return 0;
+    uint8_t mask = 0;
+    for (int c = 0; c < 8; ++c)
+        if (vgs_child_enabled(node->children[c])) mask |= (uint8_t)(1u << c);
+    return mask;
+}
+static uint8_t vgs_terminal_child_mask(const VgsHierarchyNode *node)
+{
+    if (!vgs_node_constraints_enabled(node)) return 0;
+    uint8_t mask = 0;
+    for (int c = 0; c < 8; ++c) {
+        int child = node->children[c];
+        if (child == VGS_CHILD_EMPTY) {
+            continue;
+        } else if (child < 0) {
+            if (voxels[-child - 1].simulate_dofs) mask |= (uint8_t)(1u << c);
+        } else if (vgsHierarchy.nodes[child].active) {
+            bool has_active_children = false;
+            for (int k = 0; k < 8; ++k) {
+                int grandchild = vgsHierarchy.nodes[child].children[k];
+                if (grandchild == VGS_CHILD_EMPTY) continue;
+                if (grandchild >= 0 ? vgsHierarchy.nodes[grandchild].active :
+                    voxels[-grandchild - 1].simulate_dofs) {
+                    has_active_children = true;
+                    break;
+                }
+            }
+            if (!has_active_children) mask |= (uint8_t)(1u << c);
+        }
+    }
+    return mask & vgs_enabled_child_mask(node);
+}
+static bool vgs_node_has_active_children(const VgsHierarchyNode *node)
+{
+    for (int c = 0; c < 8; ++c) {
+        int child = node->children[c];
+        if (child == VGS_CHILD_EMPTY) continue;
+        if (child >= 0 ? vgsHierarchy.nodes[child].active :
+            voxels[-child - 1].simulate_dofs) return true;
+    }
+    return false;
+}
+static bool vgs_node_has_dormant_children(const VgsHierarchyNode *node)
+{
+    for (int c = 0; c < 8; ++c) {
+        int child = node->children[c];
+        if (child == VGS_CHILD_EMPTY) continue;
+        if (child >= 0 ? !vgsHierarchy.nodes[child].active :
+            !voxels[-child - 1].simulate_dofs) return true;
+    }
+    return false;
+}
+static int amr_root_node_for_body(int body_id)
+{
+    return body_id >= 0 && body_id < amrBodyCount && amrBodies[body_id].valid
+        ? amrBodies[body_id].root_node : -1;
+}
+
+static void sim_particles_add(Particle *p);
+static void sim_particles_remove(Particle *p);
+
+static void amr_retire_body(int body_id)
+{
+    if (body_id < 0 || body_id >= amrBodyCount) return;
+    AmrBody *body = &amrBodies[body_id];
+    if (!body->valid || body->lifecycle == AMR_BODY_RETIRED) return;
+    body->lifecycle = AMR_BODY_RETIRED;
+    for (int i = body->node_start; i < body->node_start + body->node_count; ++i) {
+        vgsHierarchy.nodes[i].active = false;
+        vgsHierarchy.nodes[i].vgs_enabled = false;
+        vgsHierarchy.nodes[i].occupancy = VGS_OCCUPANCY_EMPTY;
+    }
+    for (int slot = 0; slot < body->leaf_capacity; ++slot) {
+        int world = body->leaf_voxel_ids ? body->leaf_voxel_ids[slot] : -1;
+        if (world >= 0 && world < voxel_count && voxels[world].amr_body_id == body_id) {
+            voxels[world].amr_body_id = -1;
+            voxels[world].amr_leaf_slot = -1;
+            voxels[world].simulate_dofs = true;
+            for (int c = 0; c < 8; ++c) {
+                Particle *p = voxels[world].particles[c];
+                if (!p || !p->amr_mass_saved) continue;
+                p->amr_mass_saved = false;
+                p->base_inv_mass = p->classic_base_inv_mass;
+                p->inv_mass = voxels[world].sleeping ? 0.0f : p->base_inv_mass;
+                if (p->inv_mass > 0.0f) sim_particles_add(p);
+                else sim_particles_remove(p);
+            }
+        }
+        if (body->leaf_voxel_ids) body->leaf_voxel_ids[slot] = -1;
+    }
+    body->leaf_count = 0;
+    ++vgsHierarchy.topology_generation;
+    amrRegistryDirty = true;
+}
+
+// Keep persistent leaf ownership valid when the packed world voxel array moves.
+// A removed AMR leaf retires its tree; the surviving fixed-scale voxels can be
+// regrouped into new AMR bodies at the next frame boundary.
+static void amr_prepare_voxel_removal(int removed, int moved_from)
+{
+    if (removed < 0 || removed >= voxel_count) return;
+    int removed_body = voxels[removed].amr_body_id;
+    if (removed_body >= 0) amr_retire_body(removed_body);
+    if (moved_from < 0 || moved_from == removed || moved_from >= voxel_count) return;
+    if (vgsHierarchy.leaf_history && moved_from < vgsHierarchy.leaf_history_capacity) {
+        vgsHierarchy.leaf_history[removed] = vgsHierarchy.leaf_history[moved_from];
+        memset(&vgsHierarchy.leaf_history[moved_from], 0,
+               sizeof(vgsHierarchy.leaf_history[moved_from]));
+    }
+    Voxel *moved = &voxels[moved_from];
+    int moved_body = moved->amr_body_id;
+    int moved_slot = moved->amr_leaf_slot;
+    if (moved_body >= 0 && moved_body < amrBodyCount &&
+        amrBodies[moved_body].valid && moved_slot >= 0 &&
+        moved_slot < amrBodies[moved_body].leaf_capacity) {
+        AmrBody *body = &amrBodies[moved_body];
+        body->leaf_voxel_ids[moved_slot] = removed;
+        int side = 1 << body->levels;
+        int x = moved_slot % side;
+        int z = (moved_slot / side) % side;
+        int y = moved_slot / (side * side);
+        int parent_grid = side / 2;
+        int parent = body->level_start[body->levels - 1] +
+            ((y / 2 * parent_grid + z / 2) * parent_grid + x / 2);
+        int child = (x & 1) | ((y & 1) << 1) | ((z & 1) << 2);
+        if (parent >= body->node_start && parent < body->node_start + body->node_count &&
+            vgsHierarchy.nodes[parent].children[child] == -moved_from - 1) {
+            vgsHierarchy.nodes[parent].children[child] = -removed - 1;
+        } else {
+            // Retired or rebuilt trees can invalidate the direct slot map.
+            // Keep the packed-world relocation safe in that exceptional case.
+            for (int i = body->node_start; i < body->node_start + body->node_count; ++i)
+                for (int c = 0; c < 8; ++c)
+                    if (vgsHierarchy.nodes[i].children[c] == -moved_from - 1)
+                        vgsHierarchy.nodes[i].children[c] = -removed - 1;
+        }
+    }
+}
+static void clear_vgs_forest_storage(void) {
+    for (int i = 0; i < amrBodyCount; ++i) free(amrBodies[i].leaf_voxel_ids);
+    memset(amrBodies, 0, sizeof(amrBodies));
+    amrBodyCount = 0;
+    free(vgsHierarchy.nodes);
+    free(vgsHierarchy.node_history);
+    free(vgsHierarchy.leaf_history);
+    free(vgsHierarchy.embedding_relations);
+    memset(&vgsHierarchy, 0, sizeof(vgsHierarchy));
+}
+
+static void clear_vgs_hierarchy(void) {
+    clear_vgs_forest_storage();
+    memset(amrBodyTethered, 0, sizeof(amrBodyTethered));
+    free(vgsEmbeddedNode); free(vgsEmbeddedRelation);
+    vgsEmbeddedNode=NULL;vgsEmbeddedRelation=NULL;vgsEmbeddedCapacity=0;
+    free(vgsDormantOwnerWorld); free(vgsDormantOwnerCorner);
+    vgsDormantOwnerWorld=NULL;vgsDormantOwnerCorner=NULL;
+    vgsDormantOwnerCapacity=0;vgsDormantOwnerCount=0;
+    vgsDormantOwnerGeneration=UINT64_MAX;
+}
 static uint64_t nextVoxelIdentity = 1;
 static int voxel_count = 0;
 static Particle particles_pool[MAX_PARTICLES];
@@ -1273,10 +1682,13 @@ static int fluidDynamicVoxelCount = 0;
 static int active_fluid_particle_count = 0;
 static uint16_t collision_particle_structural_refs[MAX_PARTICLES];
 static uint16_t collision_particle_shell_refs[MAX_PARTICLES];
+static uint8_t cpu_aabb_covered[MAX_PARTICLES];
 static int free_particle_indices[MAX_PARTICLES];
 static int free_particle_count = 0;
 static int particle_sync_stamp = 1;
 static bool collisionTopologyDirty = true;
+// The body registry depends on material connectivity and lifecycle changes,
+// not on ordinary AMR refinement within an unchanged body.
 static uint64_t collisionMetadataGeneration = 1;
 static uint64_t tetherThrowCcdHitCount = 0;
 static uint64_t tetherThrowCcdIdentities[TETHER_THROW_CCD_SNAPSHOT_CAPACITY];
@@ -1301,7 +1713,7 @@ typedef struct {
 
 typedef struct {
     uint64_t identity;
-    Vector3 particle_start[VOXEL_CORNER_COUNT];
+    Vector3 particle_start[VOXEL_CORNER_COUNT + 1];
 } TetherThrowCcdSnapshot;
 
 static inline bool voxel_is_awake_dynamic(const Voxel *voxel) 
@@ -1472,8 +1884,12 @@ typedef struct {
 } UnitVoxelSeed;
 
 typedef struct {
-    UnitVoxelSeed voxels[MAX_VOXELS];
+    UnitVoxelSeed voxels[VOXEL_ACTIVATION_UNIT_BUDGET];
     int count;
+    int min_gx, min_gy, min_gz;
+    int max_gx, max_gy, max_gz;
+    int adjacent_leaf_count;
+    uint8_t included_amr_bodies[MAX_AMR_BODIES];
 } UnitVoxelBuffer;
 
 static void refresh_static_voxel_beliefs(void);
@@ -1740,9 +2156,9 @@ static void pbd_parallel_for(int start, int end, PbdParallelFn fn, void *user) {
         pbdCpuProfile.t_parallel_overhead_ms += (t_dispatch - t0) + (t_wait - t_job);
     }
 }
-static float compute_cluster_freeze_belief(const UnitVoxelBuffer *buffer, int startIndex);
 static void rollback_activation_buffer(UnitVoxelBuffer *buffer, int startIndex);
 static bool dynamic_belief_overcomes_static(float dynamicBelief, float frozenBelief);
+static int table_get(int x, int y, int z);
 static bool ranges_overlap(int minA, int maxA, int minB, int maxB);
 static uint8_t compute_static_support_mask(const Voxel *voxel);
 static bool list_contains_index(const int *list, int count, int value);
@@ -1810,12 +2226,22 @@ static void set_voxel_velocity(Voxel *voxel, Vector3 vel);
 static void draw_creative_help_overlay(int player_idx, int view_w, int view_h);
 static bool ce_mouse_blocked(void);
 
+static void unit_voxel_buffer_reset_metadata(UnitVoxelBuffer *buffer)
+{
+    if (!buffer) return;
+    buffer->count = 0;
+    buffer->min_gx = buffer->min_gy = buffer->min_gz = INT_MAX;
+    buffer->max_gx = buffer->max_gy = buffer->max_gz = INT_MIN;
+    buffer->adjacent_leaf_count = 0;
+    memset(buffer->included_amr_bodies, 0, sizeof(buffer->included_amr_bodies));
+}
+
 static void unit_voxel_buffer_clear(UnitVoxelBuffer *buffer) {
     if (!buffer) {
         return;
     }
     int existing = buffer->count;
-    if (existing < 0 || existing > MAX_VOXELS) {
+    if (existing < 0 || existing > VOXEL_ACTIVATION_UNIT_BUDGET) {
         existing = 0;
     }
     for (int i = 0; i < existing; ++i) {
@@ -1825,16 +2251,87 @@ static void unit_voxel_buffer_clear(UnitVoxelBuffer *buffer) {
             atomic_store_explicit(&activationClaims[idx], 0, memory_order_release);
         }
     }
-    buffer->count = 0;
+    unit_voxel_buffer_reset_metadata(buffer);
 }
 
-static bool unit_voxel_buffer_push(UnitVoxelBuffer *buffer,
+static bool unit_voxel_buffer_fits_amr(const UnitVoxelBuffer *buffer,
+                                       int gx, int gy, int gz)
+{
+    if (!buffer || buffer->count + buffer->adjacent_leaf_count >= AMR_MAX_BODY_LEAVES)
+        return false;
+    bool has_region = buffer->count > 0 || buffer->adjacent_leaf_count > 0;
+    int minx = has_region ? (gx < buffer->min_gx ? gx : buffer->min_gx) : gx;
+    int miny = has_region ? (gy < buffer->min_gy ? gy : buffer->min_gy) : gy;
+    int minz = has_region ? (gz < buffer->min_gz ? gz : buffer->min_gz) : gz;
+    int maxx = has_region ? (gx > buffer->max_gx ? gx : buffer->max_gx) : gx;
+    int maxy = has_region ? (gy > buffer->max_gy ? gy : buffer->max_gy) : gy;
+    int maxz = has_region ? (gz > buffer->max_gz ? gz : buffer->max_gz) : gz;
+    return maxx - minx + 1 <= AMR_GAMEPLAY_GRID_SIDE &&
+           maxy - miny + 1 <= AMR_GAMEPLAY_GRID_SIDE &&
+           maxz - minz + 1 <= AMR_GAMEPLAY_GRID_SIDE;
+}
+
+static bool unit_voxel_buffer_include_body(UnitVoxelBuffer *buffer, int body_id)
+{
+    if (!buffer || body_id < 0 || body_id >= amrBodyCount ||
+        body_id >= MAX_AMR_BODIES || buffer->included_amr_bodies[body_id]) return true;
+    AmrBody *body = &amrBodies[body_id];
+    if (!body->valid || body->lifecycle == AMR_BODY_RETIRED) return true;
+    if (buffer->count + buffer->adjacent_leaf_count + body->leaf_count >
+        AMR_MAX_BODY_LEAVES) return false;
+    bool has_region = buffer->count > 0 || buffer->adjacent_leaf_count > 0;
+    int minx = has_region ? buffer->min_gx : INT_MAX;
+    int miny = has_region ? buffer->min_gy : INT_MAX;
+    int minz = has_region ? buffer->min_gz : INT_MAX;
+    int maxx = has_region ? buffer->max_gx : INT_MIN;
+    int maxy = has_region ? buffer->max_gy : INT_MIN;
+    int maxz = has_region ? buffer->max_gz : INT_MIN;
+    for (int slot = 0; slot < body->leaf_capacity; ++slot) {
+        int world = body->leaf_voxel_ids ? body->leaf_voxel_ids[slot] : -1;
+        if (world < 0 || world >= voxel_count) continue;
+        Voxel *voxel = &voxels[world];
+        if (voxel->gx < minx) minx = voxel->gx;
+        if (voxel->gy < miny) miny = voxel->gy;
+        if (voxel->gz < minz) minz = voxel->gz;
+        if (voxel->gx > maxx) maxx = voxel->gx;
+        if (voxel->gy > maxy) maxy = voxel->gy;
+        if (voxel->gz > maxz) maxz = voxel->gz;
+    }
+    if (maxx - minx + 1 > AMR_GAMEPLAY_GRID_SIDE ||
+        maxy - miny + 1 > AMR_GAMEPLAY_GRID_SIDE ||
+        maxz - minz + 1 > AMR_GAMEPLAY_GRID_SIDE) return false;
+    buffer->min_gx = minx; buffer->min_gy = miny; buffer->min_gz = minz;
+    buffer->max_gx = maxx; buffer->max_gy = maxy; buffer->max_gz = maxz;
+    buffer->adjacent_leaf_count += body->leaf_count;
+    buffer->included_amr_bodies[body_id] = 1;
+    return true;
+}
+
+static bool unit_voxel_buffer_include_adjacent_bodies(UnitVoxelBuffer *buffer,
+                                                       int gx, int gy, int gz)
+{
+    if (amrBodyCount == 0) return true;
+    static const int directions[6][3] = {
+        {1, 0, 0}, {-1, 0, 0}, {0, 1, 0},
+        {0, -1, 0}, {0, 0, 1}, {0, 0, -1}
+    };
+    for (int face = 0; face < 6; ++face) {
+        int world = table_get(gx + directions[face][0],
+                              gy + directions[face][1],
+                              gz + directions[face][2]);
+        if (world < 0 || world >= voxel_count || !voxels[world].simulate) continue;
+        if (!unit_voxel_buffer_include_body(buffer, voxels[world].amr_body_id)) return false;
+    }
+    return unit_voxel_buffer_fits_amr(buffer, gx, gy, gz);
+}
+
+static bool unit_voxel_buffer_push_payload(UnitVoxelBuffer *buffer,
                                    int gx, int gy, int gz,
                                    Color color, int type,
                                    bool fixed, int voxelIndex,
                                    int debugTag, int activator)
 {
-    if (!buffer || buffer->count >= MAX_VOXELS) {
+    if (!buffer || buffer->count >= VOXEL_ACTIVATION_UNIT_BUDGET) {
         return false;
     }
     buffer->voxels[buffer->count++] = (UnitVoxelSeed){
@@ -1853,6 +2350,41 @@ static bool unit_voxel_buffer_push(UnitVoxelBuffer *buffer,
         .restorationQueued = false,
         .restorationDeadlineFrame = 0
     };
+    if (gx < buffer->min_gx) buffer->min_gx = gx;
+    if (gy < buffer->min_gy) buffer->min_gy = gy;
+    if (gz < buffer->min_gz) buffer->min_gz = gz;
+    if (gx > buffer->max_gx) buffer->max_gx = gx;
+    if (gy > buffer->max_gy) buffer->max_gy = gy;
+    if (gz > buffer->max_gz) buffer->max_gz = gz;
+    return true;
+}
+
+static bool unit_voxel_buffer_push(UnitVoxelBuffer *buffer,
+                                   int gx, int gy, int gz,
+                                   Color color, int type,
+                                   bool fixed, int voxelIndex,
+                                   int debugTag, int activator)
+{
+    return unit_voxel_buffer_fits_amr(buffer, gx, gy, gz) &&
+           unit_voxel_buffer_include_adjacent_bodies(buffer, gx, gy, gz) &&
+           unit_voxel_buffer_push_payload(buffer, gx, gy, gz, color, type,
+                                          fixed, voxelIndex, debugTag, activator);
+}
+
+static bool unit_voxel_buffer_append_seed(UnitVoxelBuffer *buffer,
+                                          const UnitVoxelSeed *seed)
+{
+    if (!buffer || !seed || buffer->count >= VOXEL_ACTIVATION_UNIT_BUDGET ||
+        !unit_voxel_buffer_fits_amr(buffer, seed->gx, seed->gy, seed->gz) ||
+        !unit_voxel_buffer_include_adjacent_bodies(buffer,
+                                                   seed->gx, seed->gy, seed->gz)) return false;
+    buffer->voxels[buffer->count++] = *seed;
+    if (seed->gx < buffer->min_gx) buffer->min_gx = seed->gx;
+    if (seed->gy < buffer->min_gy) buffer->min_gy = seed->gy;
+    if (seed->gz < buffer->min_gz) buffer->min_gz = seed->gz;
+    if (seed->gx > buffer->max_gx) buffer->max_gx = seed->gx;
+    if (seed->gy > buffer->max_gy) buffer->max_gy = seed->gy;
+    if (seed->gz > buffer->max_gz) buffer->max_gz = seed->gz;
     return true;
 }
 
@@ -1875,7 +2407,22 @@ static void rollback_activation_buffer(UnitVoxelBuffer *buffer, int startIndex)
         }
     }
     if(buffer->count!=startIndex)atomic_fetch_add_explicit(&activationClaimRevision,1,memory_order_release);
-    buffer->count = startIndex;
+    buffer->count = 0;
+    buffer->min_gx = buffer->min_gy = buffer->min_gz = INT_MAX;
+    buffer->max_gx = buffer->max_gy = buffer->max_gz = INT_MIN;
+    buffer->adjacent_leaf_count = 0;
+    memset(buffer->included_amr_bodies, 0, sizeof(buffer->included_amr_bodies));
+    for (int i = 0; i < startIndex; ++i) {
+        const UnitVoxelSeed *seed = &buffer->voxels[i];
+        unit_voxel_buffer_include_adjacent_bodies(buffer, seed->gx, seed->gy, seed->gz);
+        ++buffer->count;
+        if (seed->gx < buffer->min_gx) buffer->min_gx = seed->gx;
+        if (seed->gy < buffer->min_gy) buffer->min_gy = seed->gy;
+        if (seed->gz < buffer->min_gz) buffer->min_gz = seed->gz;
+        if (seed->gx > buffer->max_gx) buffer->max_gx = seed->gx;
+        if (seed->gy > buffer->max_gy) buffer->max_gy = seed->gy;
+        if (seed->gz > buffer->max_gz) buffer->max_gz = seed->gz;
+    }
 }
 
 static inline float voxel_particle_radius(const Voxel *v) {
@@ -1992,7 +2539,36 @@ static const float DEBUG_FALL_LOG_THRESHOLD = -5.0f;
 static const int DEBUG_FALL_LOG_BUDGET = 32;
 static bool debugLogFall = false;
 static bool debugShowBeliefColors = false;
+static bool debugColorVoxelsByVgsTemporalCurvature = false;
+static bool debugRefinementCoarse = false;
+static bool debugAdaptiveOctree = false;
+static bool debugUseGameplayAmrRendering = false;
+static bool debugRipTest = false;
+typedef struct {
+    float latest[6];
+    float previous[6];
+    float curvature;
+} VgsTemporalVoxel;
+static VgsTemporalVoxel *debugVgsTemporalVoxels = NULL;
+static int debugVgsTemporalVoxelCount = 0;
+static int debugVgsTemporalSampleCount = 0;
+static float debugVgsTemporalLastMax = 0.0f;
+static float debugVgsTemporalLastMean = 0.0f;
+// VGS strain/shear are dimensionless; temporal curvature has units of 1/s^2.
+#define VGS_TEMPORAL_CURVATURE_RED_AT 100.0f
+#ifndef VGS_ADAPTIVE_CURVATURE_THRESHOLD
+#define VGS_ADAPTIVE_CURVATURE_THRESHOLD 1.0f
+#endif
+#ifndef VGS_ADAPTIVE_THRESHOLD_LEVEL_FACTOR
+#define VGS_ADAPTIVE_THRESHOLD_LEVEL_FACTOR 4
+#endif
+#if VGS_ADAPTIVE_THRESHOLD_LEVEL_FACTOR != 2 && VGS_ADAPTIVE_THRESHOLD_LEVEL_FACTOR != 4
+#error VGS_ADAPTIVE_THRESHOLD_LEVEL_FACTOR must be 2 or 4
+#endif
+static float vgsAdaptiveDeformationCoarseFraction = 0.25f;
+static float vgsAdaptiveDeformationFineFraction = 0.75f;
 static unsigned char debugTagBreakLogged[DEBUG_CLUSTER_TAG_MAX];
+static uint32_t vgsFractureEvaluationSerial = 0;
 
 static const char *trace_level_label(int level) {
     switch (level) {
@@ -2705,7 +3281,7 @@ static void reset_particle_pool(void) {
     fluidReducedRate = false;
     fluidPreviousCentroidValid = false;
     fluidPreviousCentroid = (Vector3){ 0.0f, 0.0f, 0.0f };
-    memset(particles_pool, 0, sizeof(particles_pool));
+    memset(particles_pool, 0, (size_t)MAX_PARTICLES * sizeof(*particles_pool));
     memset(active_particles, 0, sizeof(active_particles));
     memset(sim_particles, 0, sizeof(sim_particles));
     memset(collision_particles, 0, sizeof(collision_particles));
@@ -2714,6 +3290,12 @@ static void reset_particle_pool(void) {
 
 static inline bool voxel_is_fluid(const Voxel *voxel) {
     return voxel && voxel->type == VOXEL_TYPE_FLUID;
+}
+
+// Fine voxels remain the visible and interactive identities of an AMR body.
+// A fractured VGS voxel is hidden regardless of the active AMR level.
+static bool voxel_is_visible_gameplay_leaf(const Voxel *voxel) {
+    return voxel && voxel->simulate && !voxel_is_fluid(voxel) && voxel->vgs_active;
 }
 
 static inline int dynamic_particle_count(void) {
@@ -2982,6 +3564,7 @@ static Particle *particle_create(Vector3 pos, float inv_mass) { //pointer
     p->radius = PARTICLE_RADIUS;p->authored_shape=false;
     p->inv_mass = inv_mass;
     p->base_inv_mass = inv_mass;
+    p->amr_mass_saved = false;
     atomic_store_explicit(&p->corr_sum_x, float_to_bits(0.0f), memory_order_relaxed);
     atomic_store_explicit(&p->corr_sum_y, float_to_bits(0.0f), memory_order_relaxed);
     atomic_store_explicit(&p->corr_sum_z, float_to_bits(0.0f), memory_order_relaxed);
@@ -3002,7 +3585,7 @@ static Particle *particle_create(Vector3 pos, float inv_mass) { //pointer
     p->cell_x = 0;
     p->cell_y = 0;
     p->cell_z = 0;
-    const float rest_grid_step = VOXEL_SIZE * 0.5f;
+    const float rest_grid_step = pbdSolidVoxelSize * 0.5f;
     p->rest_cell_x = (int)lroundf(pos.x / rest_grid_step);
     p->rest_cell_y = (int)lroundf(pos.y / rest_grid_step);
     p->rest_cell_z = (int)lroundf(pos.z / rest_grid_step);
@@ -3154,9 +3737,9 @@ static void particle_hash_build_range(int start, int end, int worker_id, void *u
         if (!p) {
             continue;
         }
-        int gx = (int)floorf(p->predicted_pos.x / VOXEL_SIZE);
-        int gy = (int)floorf(p->predicted_pos.y / VOXEL_SIZE);
-        int gz = (int)floorf(p->predicted_pos.z / VOXEL_SIZE);
+        int gx = (int)floorf(p->predicted_pos.x / pbdSolidVoxelSize);
+        int gy = (int)floorf(p->predicted_pos.y / pbdSolidVoxelSize);
+        int gz = (int)floorf(p->predicted_pos.z / pbdSolidVoxelSize);
         p->cell_x = world_grid(gx);
         p->cell_y = gy;
         p->cell_z = world_grid(gz);
@@ -3598,6 +4181,178 @@ static Color voxel_belief_debug_color(const Voxel *voxel)
     return col;
 }
 
+typedef struct {
+    Vector3 axis[3];
+    float length[3];
+    float strain[3];
+    float shear[3];
+    float max_abs_strain;
+    float max_abs_shear;
+} VgsDeformation;
+
+// These are the same three fitted axes and normalized shear terms used by
+// fracture. Rendering measures committed positions; fracture uses predictions.
+static VgsDeformation measure_vgs_deformation(const Vector3 p[8], float rest_edge)
+{
+    VgsDeformation d = { 0 };
+    d.axis[0] = v_mul(v_add(v_add(v_sub(p[1], p[0]), v_sub(p[3], p[2])),
+                            v_add(v_sub(p[5], p[4]), v_sub(p[7], p[6]))), 0.25f);
+    d.axis[1] = v_mul(v_add(v_add(v_sub(p[2], p[0]), v_sub(p[3], p[1])),
+                            v_add(v_sub(p[6], p[4]), v_sub(p[7], p[5]))), 0.25f);
+    d.axis[2] = v_mul(v_add(v_add(v_sub(p[4], p[0]), v_sub(p[5], p[1])),
+                            v_add(v_sub(p[6], p[2]), v_sub(p[7], p[3]))), 0.25f);
+    for (int i = 0; i < 3; ++i) {
+        d.length[i] = v_length(d.axis[i]);
+        if (rest_edge > 0.0f) {
+            d.strain[i] = (d.length[i] - rest_edge) / rest_edge;
+            d.max_abs_strain = fmaxf(d.max_abs_strain, fabsf(d.strain[i]));
+        }
+    }
+    int shear_index = 0;
+    for (int i = 0; i < 3; ++i) for (int j = i + 1; j < 3; ++j) {
+        if (d.length[i] > VGS_EPS && d.length[j] > VGS_EPS)
+            d.shear[shear_index] = v_dot(d.axis[i], d.axis[j]) /
+                                   (d.length[i] * d.length[j]);
+        d.max_abs_shear = fmaxf(d.max_abs_shear, fabsf(d.shear[shear_index]));
+        ++shear_index;
+    }
+    return d;
+}
+
+static bool voxel_vgs_deformation(const Voxel *voxel, VgsDeformation *result)
+{
+    Vector3 corners[8];
+    for (int i = 0; i < 8; ++i) {
+        if (!voxel->particles[i]) return false;
+        corners[i] = voxel->particles[i]->pos;
+    }
+    *result = measure_vgs_deformation(corners, voxel->rest_edge);
+    return true;
+}
+
+static bool vgs_node_corners(const VgsHierarchyNode *node, bool predicted, Vector3 corners[8])
+{
+    if (!node || node->real_corner_mask != 0xffu) return false;
+    if (node->occupancy == VGS_OCCUPANCY_PARTIAL && node->partial_coarsenable) {
+        for(int c=0;c<8;++c){corners[c]=(Vector3){0};for(int a=0;a<node->embedding_rank;++a)
+            corners[c]=v_add(corners[c],v_mul(predicted?node->particles[a]->predicted_pos:
+                                              node->particles[a]->pos,
+                                              node->cage_from_anchor[c][a]));}
+        return true;
+    }
+    for(int c=0;c<8;++c){if(!node->particles[c])return false;corners[c]=predicted?
+        node->particles[c]->predicted_pos:node->particles[c]->pos;}
+    return true;
+}
+
+static void vgs_sample_curvature_history(VgsCurvatureHistory *history,
+                                         const VgsDeformation *deformation,
+                                         int samples, float inv_dt_squared)
+{
+    float current[6] = {
+        deformation->strain[0], deformation->strain[1], deformation->strain[2],
+        deformation->shear[0], deformation->shear[1], deformation->shear[2]
+    };
+    float curvature = 0.0f;
+    if (samples >= 2) for (int i = 0; i < 6; ++i)
+        curvature = fmaxf(curvature, fabsf(current[i] - 2.0f * history->latest[i] +
+                                          history->previous[i]) * inv_dt_squared);
+    memcpy(history->previous, history->latest, sizeof(history->previous));
+    memcpy(history->latest, current, sizeof(history->latest));
+    history->curvature = isfinite(curvature) ? curvature : VGS_TEMPORAL_CURVATURE_RED_AT;
+}
+
+static void vgs_hierarchy_sample_curvature(float dt)
+{
+    if (!vgsHierarchy.leaf_history || dt <= 0.0f) return;
+    float inv_dt_squared = 1.0f / (dt * dt);
+    for (int i = 0; i < vgsHierarchy.node_count; ++i) {
+        VgsHierarchyNode *node = &vgsHierarchy.nodes[i];
+        if ((node->occupancy != VGS_OCCUPANCY_FULL && !node->partial_coarsenable) ||
+            node->real_corner_mask != 0xffu) continue;
+        Vector3 corners[8];
+        if (!vgs_node_corners(node,false,corners)) continue;
+        VgsDeformation deformation = measure_vgs_deformation(corners, node->rest_edge);
+        vgs_sample_curvature_history(&vgsHierarchy.node_history[i], &deformation,
+                                     vgsHierarchy.sample_count, inv_dt_squared);
+    }
+    for (int i = 0; i < voxel_count; ++i) {
+        if (!voxels[i].simulate || voxels[i].type != 0 || voxels[i].isBullet) continue;
+        VgsDeformation deformation;
+        if (!voxel_vgs_deformation(&voxels[i], &deformation)) continue;
+        vgs_sample_curvature_history(&vgsHierarchy.leaf_history[i], &deformation,
+                                     vgsHierarchy.sample_count, inv_dt_squared);
+    }
+    ++vgsHierarchy.sample_count;
+}
+
+static void debug_reset_vgs_temporal_curvature(void)
+{
+    free(debugVgsTemporalVoxels);
+    debugVgsTemporalVoxels = NULL;
+    debugVgsTemporalVoxelCount = 0;
+    debugVgsTemporalSampleCount = 0;
+    debugVgsTemporalLastMax = 0.0f;
+    debugVgsTemporalLastMean = 0.0f;
+}
+
+static bool debug_init_vgs_temporal_curvature(void)
+{
+    debug_reset_vgs_temporal_curvature();
+    debugVgsTemporalVoxels = calloc((size_t)voxel_count, sizeof(*debugVgsTemporalVoxels));
+    if (!debugVgsTemporalVoxels) return false;
+    debugVgsTemporalVoxelCount = voxel_count;
+    return true;
+}
+
+static void debug_sample_vgs_temporal_curvature(float dt)
+{
+    if (!debugVgsTemporalVoxels || dt <= 0.0f) return;
+    if (!vgsHierarchy.adaptive) vgs_hierarchy_sample_curvature(dt);
+    float inv_dt_squared = 1.0f / (dt * dt);
+    double sum = 0.0;
+    int count = 0;
+    float maximum = 0.0f;
+    for (int i = 0; i < debugVgsTemporalVoxelCount; ++i) {
+        const Voxel *voxel = &voxels[i];
+        if (!voxel->simulate || voxel->type != 0 || voxel->isBullet) continue;
+        VgsDeformation d;
+        if (!voxel_vgs_deformation(voxel, &d)) continue;
+        float current[6] = {
+            d.strain[0], d.strain[1], d.strain[2],
+            d.shear[0], d.shear[1], d.shear[2]
+        };
+        VgsTemporalVoxel *history = &debugVgsTemporalVoxels[i];
+        float curvature = 0.0f;
+        if (debugVgsTemporalSampleCount >= 2) {
+            for (int axis = 0; axis < 6; ++axis) {
+                float second_difference = current[axis] - 2.0f * history->latest[axis] +
+                                          history->previous[axis];
+                curvature = fmaxf(curvature, fabsf(second_difference) * inv_dt_squared);
+            }
+        }
+        memcpy(history->previous, history->latest, sizeof(history->previous));
+        memcpy(history->latest, current, sizeof(history->latest));
+        history->curvature = isfinite(curvature) ? curvature : VGS_TEMPORAL_CURVATURE_RED_AT;
+        maximum = fmaxf(maximum, history->curvature);
+        sum += history->curvature;
+        ++count;
+    }
+    ++debugVgsTemporalSampleCount;
+    debugVgsTemporalLastMax = maximum;
+    debugVgsTemporalLastMean = count ? (float)(sum / count) : 0.0f;
+}
+
+static Color voxel_vgs_temporal_curvature_color(const Voxel *voxel)
+{
+    int index = (int)(voxel - voxels);
+    if (!debugVgsTemporalVoxels || index < 0 || index >= debugVgsTemporalVoxelCount)
+        return (Color){ 255, 0, 255, 255 };
+    float t = clampf(debugVgsTemporalVoxels[index].curvature /
+                     VGS_TEMPORAL_CURVATURE_RED_AT, 0.0f, 1.0f);
+    return ColorFromHSV(120.0f * (1.0f - t), 0.85f, 0.9f);
+}
+
 static Color voxel_display_color(const Voxel *voxel)
 {
     if (!voxel) {
@@ -3605,6 +4360,15 @@ static Color voxel_display_color(const Voxel *voxel)
     }
     if (debugShowBeliefColors) {
         return voxel_belief_debug_color(voxel);
+    }
+    if (debugAdaptiveOctree && !debugUseGameplayAmrRendering &&
+        voxel->simulate && voxel->type == 0)
+        return ColorFromHSV(235.0f - 235.0f *
+                            ((float)vgsHierarchy.levels / fmaxf(1.0f, (float)vgsHierarchy.levels)),
+                            0.8f, 0.9f);
+    if (debugColorVoxelsByVgsTemporalCurvature && voxel->simulate &&
+        voxel->type == 0 && !voxel->isBullet) {
+        return voxel_vgs_temporal_curvature_color(voxel);
     }
     Color base = voxel->color;
     if (!voxel->simulate && voxel->activationCooldownFrames > 0) {
@@ -3997,6 +4761,7 @@ static void remove_voxel_index(int idx)
     int voxel_count_before = voxel_count;
     Voxel *victim = &voxels[idx];
     if (goldReleaseGraceFrames[idx] > 0) goldReleaseGraceActiveCount--;
+    if (victim->simulate) net_queue_dynamic_delete(victim->identity);
     if (!victim->simulate) {
         mark_static_beliefs_dirty_for_voxel(victim);
     }
@@ -4031,6 +4796,7 @@ static void remove_voxel_index(int idx)
     }
 
     int last = voxel_count - 1;
+    amr_prepare_voxel_removal(idx, last);
     for (int player_index = 0; player_index < activePlayers; ++player_index) {
         Player *player = &players[player_index];
         if (!player->tetherHolding) continue;
@@ -4667,7 +5433,7 @@ static bool init_voxel_struct(Voxel *v,
     if (!v) {
         return false;
     }
-    float edge = VOXEL_SIZE;
+    float edge = simulate ? pbdSolidVoxelSize : VOXEL_SIZE;
     float half = 0.5f * edge;
 
     v->pos = (Vector3){ px, py, pz };
@@ -4762,6 +5528,8 @@ static bool init_voxel_struct(Voxel *v,
     v->prevGlueClusterSize = 0;
     v->prevGlueClusterTag = 0;
     v->prevGlueClusterValid = 0;
+    v->amr_body_id = -1;
+    v->amr_leaf_slot = -1;
     return true;
 }
 
@@ -5052,12 +5820,23 @@ static void remove_buffered_static_voxels(UnitVoxelBuffer *buffer)
     double removalStart = GetTime();
 #endif
     ++staticBeliefBatchDepth;
-    static int indices[MAX_VOXELS];
+    // This path runs serially. Keep the large 64^3 scratch arrays off the stack.
+    static int indices[VOXEL_ACTIVATION_UNIT_BUDGET];
+    static int seed_head[MAX_VOXELS];
+    static int seed_next[MAX_VOXELS];
+    static bool seed_heads_initialized;
+    if (!seed_heads_initialized) {
+        memset(seed_head, 0xff, sizeof(seed_head));
+        seed_heads_initialized = true;
+    }
     int idx_count = 0;
     for (int i = 0; i < buffer->count; ++i) {
         const UnitVoxelSeed *seed = &buffer->voxels[i];
-        if (seed->voxelIndex >= 0 && idx_count < MAX_VOXELS) {
+        if (seed->voxelIndex >= 0 && seed->voxelIndex < voxel_count &&
+            idx_count < VOXEL_ACTIVATION_UNIT_BUDGET) {
             indices[idx_count++] = seed->voxelIndex;
+            seed_next[i] = seed_head[seed->voxelIndex];
+            seed_head[seed->voxelIndex] = i;
         }
     }
     qsort(indices,(size_t)idx_count,sizeof(indices[0]),activation_index_descending);
@@ -5081,12 +5860,11 @@ static void remove_buffered_static_voxels(UnitVoxelBuffer *buffer)
                     // A greedy static voxel may expand into several unit seeds.
                     // Mark every descendant: the one queued coarse snapshot owns
                     // restoration for all of them.
-                    for (int seed_idx = 0; seed_idx < buffer->count; ++seed_idx) {
-                        if (buffer->voxels[seed_idx].voxelIndex == idx) {
-                            buffer->voxels[seed_idx].restorationQueued = true;
-                            buffer->voxels[seed_idx].restorationDeadlineFrame =
-                                recycleFrameCounter + RECYCLE_STATIC_RESTORE_DELAY;
-                        }
+                    for (int seed_idx = seed_head[idx]; seed_idx >= 0;
+                         seed_idx = seed_next[seed_idx]) {
+                        buffer->voxels[seed_idx].restorationQueued = true;
+                        buffer->voxels[seed_idx].restorationDeadlineFrame =
+                            recycleFrameCounter + RECYCLE_STATIC_RESTORE_DELAY;
                     }
                     if (debugLogVoxelRecycle) {
                         TraceLog(LOG_INFO,
@@ -5100,6 +5878,7 @@ static void remove_buffered_static_voxels(UnitVoxelBuffer *buffer)
             }
             remove_voxel_index(idx);
         }
+        seed_head[idx] = -1;
     }
     --staticBeliefBatchDepth;
 #ifdef ACTIVATION_PROFILE
@@ -5165,21 +5944,62 @@ static bool activation_try_enqueue(int voxel_idx,
     return true;
 }
 
+static float compute_cluster_freeze_belief(const UnitVoxelBuffer *buffer, int startIndex)
+{
+    if (!buffer) {
+        return 0.0f;
+    }
+    if (startIndex < 0) {
+        startIndex = 0;
+    }
+    if (startIndex >= buffer->count) {
+        return 0.0f;
+    }
+    float accum = 0.0f;
+    float minBelief = 1.0f;
+    int count = 0;
+    for (int i = startIndex; i < buffer->count; ++i) {
+        int idx = buffer->voxels[i].voxelIndex;
+        if (idx < 0 || idx >= voxel_count) {
+            continue;
+        }
+        float belief = voxels[idx].freezeBelief;
+        accum += belief;
+        if (belief < minBelief) {
+            minBelief = belief;
+        }
+        ++count;
+    }
+    if (count <= 0) {
+        return 0.0f;
+    }
+    float average = accum / (float)count;
+    return 0.5f * (average + minBelief);
+}
+
+static int activationQueues[PBD_MAX_THREADS + 1][VOXEL_ACTIVATION_UNIT_BUDGET];
+
 static int collect_static_activation_cluster(int seed_idx,
                                              int activator,
                                              int center_gx, int center_gy, int center_gz,
                                              float seed_radius_sq,
-                                             UnitVoxelBuffer *buffer)
+                                             float propagation_belief,
+                                             bool force_seed,
+                                             UnitVoxelBuffer *buffer, int queue[])
 {
-    if (!buffer || buffer->count >= VOXEL_ACTIVATION_UNIT_BUDGET) {
+    if (!buffer || !queue || buffer->count >= VOXEL_ACTIVATION_UNIT_BUDGET) {
         return 0;
     }
 
-    int queue[VOXEL_ACTIVATION_UNIT_BUDGET];
     int head = 0;
     int tail = 0;
     int added = 0;
 
+    if (!force_seed && seed_idx >= 0 && seed_idx < voxel_count &&
+        !dynamic_belief_overcomes_static(propagation_belief,
+                                         voxels[seed_idx].freezeBelief)) {
+        return 0;
+    }
     if (!activation_try_enqueue(seed_idx, activator, center_gx, center_gy, center_gz,
                                 seed_radius_sq, buffer, queue, &tail))
     {
@@ -5214,6 +6034,11 @@ static int collect_static_activation_cluster(int seed_idx,
             if (neighbor_idx >= 0 && neighbor_idx < voxel_count && voxel_is_fluid(&voxels[neighbor_idx])) {
                 continue;
             }
+            if (neighbor_idx >= 0 && neighbor_idx < voxel_count &&
+                !dynamic_belief_overcomes_static(propagation_belief,
+                                                 voxels[neighbor_idx].freezeBelief)) {
+                continue;
+            }
             if (activation_try_enqueue(neighbor_idx, activator, center_gx, center_gy, center_gz,
                                        seed_radius_sq, buffer, queue, &tail))
             {
@@ -5229,9 +6054,10 @@ static int collect_static_activation_cluster(int seed_idx,
 }
 
 static int expand_activation_cluster_unbounded(UnitVoxelBuffer *buffer, int startIndex,
-                                               float dynamicBelief, int activator)
+                                               float dynamicBelief, int activator,
+                                               int queue[])
 {
-    if (!buffer) {
+    if (!buffer || !queue) {
         return 0;
     }
     if (startIndex < 0) {
@@ -5241,7 +6067,6 @@ static int expand_activation_cluster_unbounded(UnitVoxelBuffer *buffer, int star
         return 0;
     }
 
-    int queue[VOXEL_ACTIVATION_UNIT_BUDGET];
     int head = 0;
     int tail = 0;
     for (int i = startIndex; i < buffer->count && tail < VOXEL_ACTIVATION_UNIT_BUDGET; ++i) {
@@ -5299,39 +6124,6 @@ static int expand_activation_cluster_unbounded(UnitVoxelBuffer *buffer, int star
     return added;
 }
 
-static float compute_cluster_freeze_belief(const UnitVoxelBuffer *buffer, int startIndex)
-{
-    if (!buffer) {
-        return 0.0f;
-    }
-    if (startIndex < 0) {
-        startIndex = 0;
-    }
-    if (startIndex >= buffer->count) {
-        return 0.0f;
-    }
-    float accum = 0.0f;
-    float minBelief = 1.0f;
-    int count = 0;
-    for (int i = startIndex; i < buffer->count; ++i) {
-        int idx = buffer->voxels[i].voxelIndex;
-        if (idx < 0 || idx >= voxel_count) {
-            continue;
-        }
-        float belief = voxels[idx].freezeBelief;
-        accum += belief;
-        if (belief < minBelief) {
-            minBelief = belief;
-        }
-        ++count;
-    }
-    if (count <= 0) {
-        return 0.0f;
-    }
-    float average = accum / (float)count;
-    return 0.5f * (average + minBelief);
-}
-
 static bool dynamic_belief_overcomes_static(float dynamicBelief, float frozenBelief)
 {
     float weightedDynamic = dynamicBelief * ACTIVATION_DYNAMIC_WEIGHT;
@@ -5345,6 +6137,13 @@ static int compare_unit_voxel_seed(const void *a, const void *b) {
     if (ua->gz != ub->gz) return ua->gz - ub->gz;
     if (ua->gy != ub->gy) return ua->gy - ub->gy;
     return ua->gx - ub->gx;
+}
+
+static int compare_int_descending(const void *a, const void *b)
+{
+    int lhs = *(const int *)a;
+    int rhs = *(const int *)b;
+    return (lhs < rhs) - (lhs > rhs);
 }
 
 static bool fluid_voxel_has_support(const Voxel *voxel) {
@@ -5620,7 +6419,9 @@ static void activate_static_worker(int start, int end, int worker_id, void *user
                     int added = collect_static_activation_cluster(idx, activator,
                                                                   center_gx, center_gy, center_gz,
                                                                   radius_sq,
-                                                                  buffer);
+                                                                  dynamic->activationBelief,
+                                                                  false,
+                                                                  buffer, activationQueues[buf_idx]);
                     if (added <= 0) {
                         rollback_activation_buffer(buffer, previousCount);
                         continue;
@@ -5632,7 +6433,8 @@ static void activate_static_worker(int start, int end, int worker_id, void *user
                     }
                     discovery->centerValid=false;
                     expand_activation_cluster_unbounded(buffer, previousCount,
-                                                        dynamic->activationBelief, activator);
+                                                        dynamic->activationBelief, activator,
+                                                        activationQueues[buf_idx]);
                     if (buffer->count >= VOXEL_ACTIVATION_UNIT_BUDGET) {
                         break;
                     }
@@ -5757,7 +6559,7 @@ static bool activate_static_voxels_near_dynamic(void)
     }
 
     for (int i = 0; i < PBD_MAX_THREADS + 1; ++i) {
-        activate_thread_buffers[i].count = 0;
+        unit_voxel_buffer_reset_metadata(&activate_thread_buffers[i]);
     }
 
     ActivateJob job = { .radius_sq = radius_sq, .radius = VOXEL_ACTIVATION_RADIUS };
@@ -5810,8 +6612,15 @@ static bool activate_static_voxels_near_dynamic(void)
     for (int i = 0; i < PBD_MAX_THREADS + 1; ++i) {
         UnitVoxelBuffer *tb = &activate_thread_buffers[i];
         for (int k = 0; k < tb->count; ++k) {
-            if (buffer.count >= MAX_VOXELS) break;
-            buffer.voxels[buffer.count++] = tb->voxels[k];
+            UnitVoxelSeed *seed = &tb->voxels[k];
+            if (!unit_voxel_buffer_append_seed(&buffer, seed)) {
+                int world = seed->voxelIndex;
+                if (world >= 0 && world < voxel_count) {
+                    voxels[world].pendingActivation = false;
+                    atomic_store_explicit(&activationClaims[world], 0,
+                                          memory_order_release);
+                }
+            }
         }
     }
 
@@ -5946,19 +6755,15 @@ static bool activate_static_voxels_near_region(int minx, int maxx,
                 int added = collect_static_activation_cluster(idx, activator,
                                                               candidate->gx, candidate->gy, candidate->gz,
                                                               (float)(VOXEL_ACTIVATION_RADIUS * VOXEL_ACTIVATION_RADIUS),
-                                                              &buffer);
+                                                              1.0f,
+                                                              true,
+                                                              &buffer, activationQueues[0]);
                 if (added <= 0) {
                     rollback_activation_buffer(&buffer, previousCount);
                     continue;
                 }
-                float clusterBelief = compute_cluster_freeze_belief(&buffer, previousCount);
-                if (dynamic_belief_overcomes_static(1.0f, clusterBelief)) {
-                    expand_activation_cluster_unbounded(&buffer, previousCount, 1.0f, activator);
-                } else {
-                    rollback_activation_buffer(&buffer, previousCount);
-                    activation_try_enqueue(idx, activator, candidate->gx, candidate->gy, candidate->gz,
-                                           -1.0f, &buffer, NULL, NULL);
-                }
+                expand_activation_cluster_unbounded(&buffer, previousCount, 1.0f,
+                                                    activator, activationQueues[0]);
             }
         }
     }
@@ -7215,6 +8020,9 @@ static bool cluster_is_near_original_grid_pose(const int *cluster, int cluster_c
     memset(sleepClusterVisited, 0, sizeof(unsigned char) * (size_t)voxel_count);
     int64_t required_static_cells = 0;
     int cluster_min_orig_gy = INT_MAX;
+    double normalized_error_sq = 0.0;
+    float max_normalized_error = 0.0f;
+    int pose_samples = 0;
     for (int i = 0; i < cluster_count; ++i) {
         int idx = cluster[i];
         if (idx < 0 || idx >= voxel_count || !voxel_is_awake_dynamic(&voxels[idx])) {
@@ -7267,25 +8075,15 @@ static bool cluster_is_near_original_grid_pose(const int *cluster, int cluster_c
 
         float horiz_tol = VOXEL_SLEEP_SNAP_POSITION_TOLERANCE + height_above_base * 0.18f;
         float horiz_dist_sq = center_delta.x * center_delta.x + center_delta.z * center_delta.z;
-        if (horiz_dist_sq > horiz_tol * horiz_tol) {
-            if (debugLogVoxelDeactivation) {
-                TraceLog(LOG_INFO,
-                         "[Deactivate] near-origin=false voxel=%d horiz-error=%.4f tolerance=%.4f (h=%.2f)",
-                         cluster[i], sqrtf(horiz_dist_sq), horiz_tol, height_above_base);
-            }
-            return false;
-        }
-
         float vert_up_tol = VOXEL_SLEEP_SNAP_POSITION_TOLERANCE;
         float vert_down_tol = VOXEL_SIZE * 0.60f + height_above_base * 0.05f;
-        if (center_delta.y > vert_up_tol || center_delta.y < -vert_down_tol) {
-            if (debugLogVoxelDeactivation) {
-                TraceLog(LOG_INFO,
-                         "[Deactivate] near-origin=false voxel=%d vert-delta=%.4f range=[-%.4f, %.4f] (h=%.2f)",
-                         cluster[i], center_delta.y, vert_down_tol, vert_up_tol, height_above_base);
-            }
-            return false;
-        }
+        float horiz_error = horiz_tol > 0.0f ? sqrtf(horiz_dist_sq) / horiz_tol : FLT_MAX;
+        float vert_tol = center_delta.y >= 0.0f ? vert_up_tol : vert_down_tol;
+        float vert_error = vert_tol > 0.0f ? fabsf(center_delta.y) / vert_tol : FLT_MAX;
+        float normalized_error = fmaxf(horiz_error, vert_error);
+        normalized_error_sq += (double)normalized_error * normalized_error;
+        if (normalized_error > max_normalized_error) max_normalized_error = normalized_error;
+        ++pose_samples;
 
         // Snapping must never replace an already-static occupant or a dynamic
         // voxel belonging to another island.
@@ -7313,6 +8111,17 @@ static bool cluster_is_near_original_grid_pose(const int *cluster, int cluster_c
                 }
             }
         }
+    }
+
+    float rms_normalized_error = pose_samples > 0
+        ? sqrtf((float)(normalized_error_sq / (double)pose_samples)) : FLT_MAX;
+    if (rms_normalized_error > 1.0f || max_normalized_error > 2.0f) {
+        if (debugLogVoxelDeactivation) {
+            TraceLog(LOG_INFO,
+                     "[Deactivate] near-origin=false rms-normalized=%.4f max-normalized=%.4f",
+                     rms_normalized_error, max_normalized_error);
+        }
+        return false;
     }
 
     return required_static_cells <=
@@ -7576,6 +8385,134 @@ static void evaluate_voxel_calm_range(int start, int end, int worker_id, void *u
     }
 }
 
+static bool deactivate_calm_amr_bodies(bool *restored_static)
+{
+    bool changed = false;
+    if (getenv("FPS_AMR_SLEEP_DIAGNOSTICS"))
+        fprintf(stderr, "amr-sleep registry bodies=%d voxels=%d\n", amrBodyCount, voxel_count);
+    for (int body_id = 0; body_id < amrBodyCount; ++body_id) {
+        AmrBody *body = &amrBodies[body_id];
+        if (!body->valid || body->lifecycle != AMR_BODY_ACTIVE) continue;
+
+        int particle_stamp = ++particle_sync_stamp;
+        if (particle_stamp == 0) particle_stamp = ++particle_sync_stamp;
+        double kinetic_weighted = 0.0, particle_mass = 0.0;
+        double deformation_weighted = 0.0, deformation_volume = 0.0;
+        float max_speed = 0.0f, max_deformation = 0.0f;
+        bool eligible = !amrBodyTethered[body_id];
+        int cluster_count = 0;
+        int min_leaf_sleep = INT_MAX;
+
+        for (int slot = 0; slot < body->leaf_capacity; ++slot) {
+            int world = body->leaf_voxel_ids ? body->leaf_voxel_ids[slot] : -1;
+            if (world < 0) continue;
+            if (world >= voxel_count || voxels[world].amr_body_id != body_id ||
+                cluster_count >= MAX_VOXELS) {
+                eligible = false;
+                break;
+            }
+            Voxel *voxel = &voxels[world];
+            glueClusterIndices[cluster_count++] = world;
+            if (voxel->sleepFrames < min_leaf_sleep) min_leaf_sleep = voxel->sleepFrames;
+            if (!voxel_is_awake_dynamic(voxel) || voxel->type != 0 || voxel->isBullet ||
+                voxel->wake_timer > 0 || tetherTag[world] > 0) eligible = false;
+
+            VgsDeformation d;
+            if (voxel_vgs_deformation(voxel, &d)) {
+                float deformation = fmaxf(d.max_abs_strain, d.max_abs_shear);
+                float volume = voxel->rest_volume > 0.0f ? voxel->rest_volume : 1.0f;
+                deformation_weighted += (double)volume * deformation * deformation;
+                deformation_volume += volume;
+                if (deformation > max_deformation) max_deformation = deformation;
+            }
+            for (int c = 0; c < VOXEL_CORNER_COUNT; ++c) {
+                Particle *particle = voxel->particles[c];
+                if (!particle || particle->sync_stamp == particle_stamp) continue;
+                particle->sync_stamp = particle_stamp;
+                float mass = particle->base_inv_mass > 0.0f
+                    ? 1.0f / particle->base_inv_mass : 0.0f;
+                if (mass <= 0.0f) continue;
+                float speed = v_length(particle->vel);
+                kinetic_weighted += (double)mass * speed * speed;
+                particle_mass += mass;
+                if (speed > max_speed) max_speed = speed;
+            }
+        }
+
+        body->sleep_rms_speed = particle_mass > 0.0
+            ? sqrtf((float)(kinetic_weighted / particle_mass)) : FLT_MAX;
+        body->sleep_max_speed = max_speed;
+        body->sleep_rms_strain = deformation_volume > 0.0
+            ? sqrtf((float)(deformation_weighted / deformation_volume)) : FLT_MAX;
+        body->sleep_max_strain = max_deformation;
+        bool complete = cluster_count == body->leaf_count && cluster_count > 0;
+        eligible &= complete;
+        eligible &= body->sleep_rms_speed < AMR_SLEEP_RMS_VELOCITY_THRESHOLD;
+        eligible &= body->sleep_max_speed < VOXEL_DEACTIVATION_VELOCITY_THRESHOLD;
+        eligible &= body->sleep_rms_strain < AMR_SLEEP_RMS_DEFORMATION_THRESHOLD;
+        eligible &= body->sleep_max_strain < VOXEL_DEACTIVATION_STRAIN_THRESHOLD;
+        bool supported = eligible && glue_cluster_has_static_support(glueClusterIndices, cluster_count);
+        eligible &= supported;
+        if (getenv("FPS_AMR_SLEEP_DIAGNOSTICS")) {
+            fprintf(stderr,
+                    "amr-sleep body=%d leaves=%d/%d eligible=%d supported=%d tethered=%d rmsV=%g maxV=%g rmsD=%g maxD=%g prior=%d\n",
+                    body_id, cluster_count, body->leaf_count, eligible, supported,
+                    amrBodyTethered[body_id], body->sleep_rms_speed,
+                    body->sleep_max_speed, body->sleep_rms_strain,
+                    body->sleep_max_strain, body->calm_frames);
+        }
+
+        if (eligible && body->calm_frames == 0 && min_leaf_sleep > 0 &&
+            min_leaf_sleep < INT_MAX) body->calm_frames = min_leaf_sleep;
+        body->calm_frames = eligible ? body->calm_frames + 1 : 0;
+        for (int i = 0; i < cluster_count; ++i) {
+            int world = glueClusterIndices[i];
+            if (world >= 0 && world < voxel_count)
+                voxels[world].sleepFrames = body->calm_frames;
+        }
+        if (body->calm_frames < VOXEL_DEACTIVATION_FRAMES) continue;
+
+        // Resident AMR mirrors dormant fine particle poses each frame but
+        // defers their voxel centers. Materialize centers only when the body
+        // actually reaches the static snap test.
+        for (int i = 0; i < cluster_count; ++i) {
+            Voxel *voxel = &voxels[glueClusterIndices[i]];
+            if (voxel->simulate_dofs) continue;
+            Vector3 center = {0};
+            for (int corner = 0; corner < VOXEL_CORNER_COUNT; ++corner) {
+                if (!voxel->particles[corner]) continue;
+                center = v_add(center, voxel->particles[corner]->pos);
+            }
+            voxel->pos = v_mul(center, 1.0f / (float)VOXEL_CORNER_COUNT);
+        }
+        bool near_original = cluster_is_near_original_grid_pose(glueClusterIndices,
+                                                                 cluster_count);
+        bool transitioned = near_original
+            ? restore_glue_cluster_to_static(glueClusterIndices, cluster_count)
+            : freeze_dynamic_cluster_in_place(glueClusterIndices, cluster_count);
+        if (!transitioned) {
+            body->calm_frames = 0;
+            continue;
+        }
+        if (near_original) {
+            if (restored_static) *restored_static = true;
+        } else {
+            body->lifecycle = AMR_BODY_SLEEPING;
+            ++vgsHierarchy.topology_generation;
+        }
+        if (debugLogVoxelDeactivation) {
+            TraceLog(LOG_INFO,
+                     "[DeactivateAMR] body=%d leaves=%d action=%s rms-speed=%.4f max-speed=%.4f rms-deformation=%.4f max-deformation=%.4f",
+                     body_id, cluster_count, near_original ? "snap" : "sleep",
+                     body->sleep_rms_speed, body->sleep_max_speed,
+                     body->sleep_rms_strain, body->sleep_max_strain);
+        }
+        changed = true;
+        if (near_original) break; // Packed voxel indices changed transactionally.
+    }
+    return changed;
+}
+
 static bool deactivate_sleeping_voxels(void)
 {
     bool changed = false;
@@ -7583,6 +8520,7 @@ static bool deactivate_sleeping_voxels(void)
     int remaining_budget = VOXEL_MAX_DEACTIVATIONS_PER_FRAME;
 
     pbd_parallel_for(0, voxel_count, evaluate_voxel_calm_range, NULL);
+    if (amrBodyCount) changed |= deactivate_calm_amr_bodies(&restored_static);
 
     /* One ownership map joins BOTH glue neighbors and shared corner particles.
      * Include protected members so a group cannot freeze their shared particles. */
@@ -7616,7 +8554,7 @@ static bool deactivate_sleeping_voxels(void)
         for(int v=recycleLifetimeHead[root];v>=0;v=recycleLifetimeNext[v]){
             Voxel *a=&voxels[v];glueClusterIndices[count++]=v;
             awake|=voxel_is_awake_dynamic(a);hasSleeping|=a->sleeping;
-            eligible &= voxel_is_awake_dynamic(a) && a->type==0 && !a->isBullet &&
+            eligible &= a->amr_body_id < 0 && voxel_is_awake_dynamic(a) && a->type==0 && !a->isBullet &&
                 !a->persistentConstruction && !recycle_voxel_held(v) &&
                 get_goliath_owner_of_voxel(v)<0 && enemy_equipment_owner(v)<0;
             calm &= voxelCalmFlags[v]!=0;if(a->sleepFrames<min_sleep)min_sleep=a->sleepFrames;
@@ -9023,6 +9961,9 @@ static void clear_world_voxels(void) {
     recycleQueueHead = recycleQueueTail = recycleQueueCount = recycleFrameCounter = 0;
     recycleTickRemainder = 0;
     recycleUpdateCounter = 0;
+    clear_vgs_hierarchy();
+    netDynamicDeleteCount = 0;
+    netDynamicSendCursor = 0;
     voxel_count = 0;
     memset(goldReleaseGraceFrames, 0, sizeof(goldReleaseGraceFrames));
     goldReleaseGraceActiveCount = 0;
@@ -10270,19 +11211,21 @@ static bool activate_static_voxel_for_tether(int voxel_idx, int activator, float
     }
 
     int previousCount = buffer.count;
+    // Tether activation is an explicit whole-body wake.  The AMR extent and
+    // leaf budget bound propagation, so its high belief cannot flood the map.
+    float propagation_belief = activationBelief;
     int added = collect_static_activation_cluster(voxel_idx, activator,
                                                   seed->gx, seed->gy, seed->gz,
-                                                  (float)(VOXEL_ACTIVATION_RADIUS * VOXEL_ACTIVATION_RADIUS),
-                                                  &buffer);
+                                                  -1.0f,
+                                                  propagation_belief,
+                                                  true,
+                                                  &buffer, activationQueues[0]);
     if (added <= 0) {
         rollback_activation_buffer(&buffer, previousCount);
         return false;
     }
-    float clusterBelief = compute_cluster_freeze_belief(&buffer, previousCount);
-    if (!dynamic_belief_overcomes_static(activationBelief, clusterBelief)) {
-        rollback_activation_buffer(&buffer, previousCount);
-        return false;
-    }
+    expand_activation_cluster_unbounded(&buffer, previousCount,
+                                        propagation_belief, activator, activationQueues[0]);
 
     remove_buffered_static_voxels(&buffer);
     int activation_base = voxel_count;
@@ -11061,8 +12004,27 @@ static void decrement_particle_timers_range(int start, int end, int worker_id, v
     }
 }
 
+static inline uint32_t vgs_fracture_hash(uint32_t value) {
+    value ^= value >> 16;
+    value *= 0x7feb352du;
+    value ^= value >> 15;
+    value *= 0x846ca68bu;
+    value ^= value >> 16;
+    return value;
+}
+
+static inline bool vgs_fracture_probability_accepts(uint32_t identity,
+                                                    uint32_t evaluation_serial) {
+    if (VGS_FRACTURE_PROBABILITY <= 0.0f) return false;
+    if (VGS_FRACTURE_PROBABILITY >= 1.0f) return true;
+    uint32_t sample_bits = vgs_fracture_hash(
+        identity ^ evaluation_serial * 0x9e3779b9u);
+    double sample = (double)sample_bits / 4294967296.0;
+    return sample < (double)VGS_FRACTURE_PROBABILITY;
+}
+
 static void evaluate_voxel_fracture(Voxel *voxel) {
-    if (!voxel->simulate || !voxel->vgs_active || voxel->isBullet ||
+    if (PBD_DISABLE_VGS_DEACTIVATION || !voxel->simulate || !voxel->vgs_active || voxel->isBullet ||
         voxel->goliathProjectile || clarity_is_remains(voxel->identity) || voxel->type != 0 ||
         voxel->debugClusterTag == DEBUG_CONTAINER_TAG) {
         return;
@@ -11168,7 +12130,7 @@ static void evaluate_voxel_fracture(Voxel *voxel) {
         }
     }
 
-    if (should_break) {
+    if (should_break && (voxel->amr_body_id < 0 || vgs_fracture_probability_accepts(0x4c454146u ^ (uint32_t)voxel_idx, vgsFractureEvaluationSerial))) {
         static pthread_mutex_t fracture_mutex = PTHREAD_MUTEX_INITIALIZER;
         pthread_mutex_lock(&fracture_mutex);
         if (!voxel->simulate || !voxel->vgs_active) {
@@ -11185,6 +12147,7 @@ static void evaluate_voxel_fracture(Voxel *voxel) {
             voxel->glueEligible = false;
         } else {
             voxel->vgs_active = false;
+            net_queue_dynamic_delete(voxel->identity);
             voxel_table_unregister(voxel);
             table_cache_invalidate();
         }
@@ -11208,7 +12171,27 @@ static void evaluate_voxel_fracture_range(int start, int end, int worker_id, voi
     for (int i = start; i < end; ++i) {
         int v_idx = active_voxels[i];
         Voxel *voxel = &voxels[v_idx];
+        if (vgsHierarchy.adaptive && !voxel->simulate_dofs) continue;
         evaluate_voxel_fracture(voxel);
+    }
+}
+
+static void evaluate_hierarchy_fracture_range(int start, int end, int worker_id, void *user) {
+    (void)worker_id;
+    (void)user;
+    for (int i = start; i < end; ++i) {
+        VgsHierarchyNode *node = &vgsHierarchy.nodes[i];
+        if (node->body_id >= 0 && node->body_id < amrBodyCount &&
+            amrBodyTethered[node->body_id]) continue;
+        if (!vgs_node_constraints_enabled(node) || node->rest_edge <= 0.0f) continue;
+        Vector3 corners[8];
+        if (!vgs_node_corners(node,true,corners)) continue;
+        VgsDeformation deformation = measure_vgs_deformation(corners, node->rest_edge);
+        if ((deformation.max_abs_strain > STRAIN_BREAK_THRESHOLD ||
+            deformation.max_abs_shear > SHEAR_BREAK_THRESHOLD) &&
+            vgs_fracture_probability_accepts(0x4e4f4445u ^ (uint32_t)i,
+                                             vgsFractureEvaluationSerial))
+            node->vgs_enabled = false;
     }
 }
 
@@ -11246,7 +12229,7 @@ static void integrate_particles_range(int start, int end, int worker_id, void *u
 
 // Predict positions for the next step (equivalent to the GPU PredictPositions kernel).
 static void integrate_particles(float dt) {
-    const Vector3 gravity = { 0.0f, -GRAVITY*1.0f, 0.0f };
+    const Vector3 gravity = { 0.0f, debugRipTest ? 0.0f : -GRAVITY, 0.0f };
     const float dt_sq = dt * dt;
 
     IntegrateParticlesJob job = { .gravity = gravity, .dt = dt, .dt_sq = dt_sq, .damping = powf(VELOCITY_DAMPING,dt/(PBD_MAX_STEP_DT/PBD_SUBSTEPS)) };
@@ -11345,12 +12328,37 @@ static inline float fast_cbrtf(float x) {
     return y;
 }
 
+// Empirical correction for the nonlinear VGS response after h^2 scaling.
+// Entries are ordered from the finest level upward and preserve the measured
+// 0.5 m response while bringing coarser levels down to the same modulus.
+static inline void vgs_modulus_fit(float rest_edge, float *shear, float *compression) {
+    static const float shear_fit[6] = {
+        1.0f, 0.167465888f, 0.147586011f,
+        0.143609412f, 0.142652311f, 0.142450549f
+    };
+    static const float compression_fit[6] = {
+        1.0f, 0.332471773f, 0.285779610f,
+        0.276316121f, 0.274034485f, 0.274624392f
+    };
+    float finest_edge = fmaxf(pbdSolidVoxelSize, VGS_EPS);
+    float level_value = log2f(fmaxf(rest_edge / finest_edge, 1.0f));
+    int level = clampi((int)floorf(level_value + 0.5f), 0, 5);
+    *shear = shear_fit[level];
+    *compression = compression_fit[level];
+}
+
 
 // Voxel Gram-Schmidt shape matching (Algorithm 1 in the paper) gathers corrections for Jacobi updates.
-static void gather_voxel_shape_constraints(Voxel *voxel) {
-    if (!voxel->simulate || !voxel->vgs_active) {
-        return;
-    }
+static void gather_shape_constraints(Particle *const corners[8], float rest_edge,
+                                     float rest_volume, bool simulate_dofs, const Voxel *voxel) {
+    // Anchor the original strengths at the finest PBD cell and soften coarse nodes.
+    float size_ratio = voxel ? 1.0f : fminf(1.0f, pbdSolidVoxelSize / fmaxf(rest_edge, VGS_EPS));
+    float strength_scale = size_ratio * size_ratio;
+    float shear_fit = 1.0f, compression_fit = 1.0f;
+    if (!voxel) vgs_modulus_fit(rest_edge, &shear_fit, &compression_fit);
+    float vgs_alpha = VGS_ALPHA * strength_scale * shear_fit;
+    float vgs_beta = 1.0f - (1.0f - VGS_BETA) * strength_scale * compression_fit;
+    float vgs_volume = VGS_VOLUME * strength_scale * compression_fit;
     bool has_dynamic = false;
     Vector3 p[8];
     Vector3 orig[8];
@@ -11358,7 +12366,7 @@ static void gather_voxel_shape_constraints(Voxel *voxel) {
     float apply_w[8];
 
     for (int i = 0; i < 8; ++i) {
-        Particle *part = voxel->particles[i]; //pointer
+        Particle *part = corners[i];
         p[i] = part->predicted_pos;
         orig[i] = part->predicted_pos;
 
@@ -11378,11 +12386,9 @@ static void gather_voxel_shape_constraints(Voxel *voxel) {
         return;
     }
 
-    const float rest_volume = voxel->rest_volume;
-    const float rest_edge = voxel->rest_edge;
-    const float shape_beta=voxel->golemOwned?.05f:VGS_BETA;
-    Vector3 shape=voxel->rest_dimensions;
-    if(shape.x<=0||shape.y<=0||shape.z<=0)shape=(Vector3){rest_edge,rest_edge,rest_edge};
+    Vector3 shape = voxel ? voxel->rest_dimensions : (Vector3){0};
+    if (shape.x <= 0 || shape.y <= 0 || shape.z <= 0) shape = (Vector3){rest_edge, rest_edge, rest_edge};
+    float shape_beta = voxel && voxel->golemOwned ? 0.05f : vgs_beta;
     Vector3 centroid = { 0.0f, 0.0f, 0.0f };
 
     for (int iter = 0; iter < VGS_ITERS; ++iter) {
@@ -11421,13 +12427,13 @@ static void gather_voxel_shape_constraints(Voxel *voxel) {
             }
         }
 
-        if (!voxel->simulate_dofs) {
+        if (!simulate_dofs) {
             return;
         }
 
-        Vector3 u0 = v_sub(v0, v_mul(v_add(vgs_project(v1, v0), vgs_project(v2, v0)), VGS_ALPHA));
-        Vector3 u1 = v_sub(v1, v_mul(v_add(vgs_project(v2, v1), vgs_project(v0, v1)), VGS_ALPHA));
-        Vector3 u2 = v_sub(v2, v_mul(v_add(vgs_project(v0, v2), vgs_project(v1, v2)), VGS_ALPHA));
+        Vector3 u0 = v_sub(v0, v_mul(v_add(vgs_project(v1, v0), vgs_project(v2, v0)), vgs_alpha));
+        Vector3 u1 = v_sub(v1, v_mul(v_add(vgs_project(v2, v1), vgs_project(v0, v1)), vgs_alpha));
+        Vector3 u2 = v_sub(v2, v_mul(v_add(vgs_project(v0, v2), vgs_project(v1, v2)), vgs_alpha));
 
         float len0 = v_length(u0);
         float len1 = v_length(u1);
@@ -11442,17 +12448,20 @@ static void gather_voxel_shape_constraints(Voxel *voxel) {
         if (len2 > VGS_EPS) u2 = v_mul(u2, target2 / len2);
 
         float volume = v_dot(v_cross(u0, u1), u2);
-        if (fabsf(volume) > VGS_EPS) {
-            float scale = rest_volume / volume;
-            float root = fast_cbrtf(fabsf(scale));
+        float root = 1.0f;
+        if (vgs_volume > 0.0f && fabsf(volume) > VGS_EPS) {
+            float target_volume = volume + vgs_volume * (rest_volume - volume);
+            float scale = target_volume / volume;
+            root = fast_cbrtf(fabsf(scale));
             if (scale < 0.0f) {
                 root = -root;
             }
-            float factor = 0.5f * root;
-            u0 = v_mul(u0, factor);
-            u1 = v_mul(u1, factor);
-            u2 = v_mul(u2, factor);
         }
+        // u0/u1/u2 are full edge vectors; corners use half edges even with volume off.
+        float factor = 0.5f * root;
+        u0 = v_mul(u0, factor);
+        u1 = v_mul(u1, factor);
+        u2 = v_mul(u2, factor);
 
         Vector3 new_p[8];
         new_p[0] = v_sub(v_sub(v_sub(centroid, u0), u1), u2);
@@ -11477,12 +12486,2705 @@ static void gather_voxel_shape_constraints(Voxel *voxel) {
             continue;
         }
         Vector3 delta = v_sub(p[i], orig[i]);
-        Particle *part = voxel->particles[i];
+        Particle *part = corners[i];
         if (part && part->inv_mass > 0.0f) {
-            part->jacobi_slots[i].dx = v_mul(delta, apply_w[i]);
-            part->jacobi_slots[i].weight = apply_w[i];
+            accumulate_particle_correction(part, delta, apply_w[i]);
         }
     }
+}
+
+static void gather_voxel_shape_constraints(Voxel *voxel) {
+    if (voxel->simulate && voxel->vgs_active)
+        gather_shape_constraints(voxel->particles, voxel->rest_edge, voxel->rest_volume,
+                                 voxel->simulate_dofs, voxel);
+}
+
+static void gather_partial_shape_constraints(VgsHierarchyNode *node)
+{
+    Particle temporary[8]; Particle *corner[8]; Vector3 cage_delta[8];
+    memset(temporary,0,sizeof(temporary));
+    for(int c=0;c<8;++c){Vector3 p={0};for(int a=0;a<node->embedding_rank;++a)
+            p=v_add(p,v_mul(node->particles[a]->predicted_pos,node->cage_from_anchor[c][a]));
+        temporary[c].predicted_pos=p;temporary[c].inv_mass=1.0f;temporary[c].base_inv_mass=1.0f;
+        atomic_init(&temporary[c].corr_sum_x,float_to_bits(0));atomic_init(&temporary[c].corr_sum_y,float_to_bits(0));
+        atomic_init(&temporary[c].corr_sum_z,float_to_bits(0));atomic_init(&temporary[c].corr_weight_bits,float_to_bits(0));corner[c]=&temporary[c];}
+    gather_shape_constraints(corner,node->rest_edge,node->rest_volume,true,NULL);
+    for(int c=0;c<8;++c)cage_delta[c]=(Vector3){
+        bits_to_float(atomic_load_explicit(&temporary[c].corr_sum_x,memory_order_relaxed)),
+        bits_to_float(atomic_load_explicit(&temporary[c].corr_sum_y,memory_order_relaxed)),
+        bits_to_float(atomic_load_explicit(&temporary[c].corr_sum_z,memory_order_relaxed))};
+    for(int a=0;a<node->embedding_rank;++a){Particle *p=node->particles[a];if(p->inv_mass<=0)continue;Vector3 delta={0};
+        for(int c=0;c<8;++c)delta=v_add(delta,v_mul(cage_delta[c],node->anchor_from_cage[a][c]));
+        accumulate_particle_correction(p,v_mul(delta,node->occupied_fraction),p->inv_mass);}
+}
+
+static VgsOccupancy vgs_child_occupancy(int child)
+{
+    if (child == VGS_CHILD_EMPTY) return VGS_OCCUPANCY_EMPTY;
+    return child >= 0 ? (VgsOccupancy)vgsHierarchy.nodes[child].occupancy
+                      : VGS_OCCUPANCY_FULL;
+}
+
+static int vgs_real_corner_count(uint8_t mask)
+{
+    int count = 0;
+    for (; mask; mask &= (uint8_t)(mask - 1u)) ++count;
+    return count;
+}
+
+static void vgs_mark_subtree_face_refined(int child, int axis, int face_bit)
+{
+    if (child == VGS_CHILD_EMPTY || child < 0) return;
+    VgsHierarchyNode *node = &vgsHierarchy.nodes[child];
+    if (node->occupancy == VGS_OCCUPANCY_EMPTY) return;
+    if (node->occupancy == VGS_OCCUPANCY_FULL && !node->force_refined) {
+        node->force_refined = true;
+        ++vgsHierarchy.forced_refined_node_count;
+    }
+    for (int c = 0; c < 8; ++c)
+        if (((c >> axis) & 1) == face_bit)
+            vgs_mark_subtree_face_refined(node->children[c], axis, face_bit);
+}
+
+typedef struct {
+    Particle *particle;
+    float a[8];
+    float mass;
+    uint8_t immediate_child_mask;
+} VgsEmbeddingCandidate;
+
+static void vgs_jacobi_eigen8(float input[8][8], float vector[8][8], float value[8])
+{
+    float a[8][8];
+    memcpy(a, input, sizeof(a));
+    memset(vector, 0, 64 * sizeof(float));
+    for (int i = 0; i < 8; ++i) vector[i][i] = 1.0f;
+    for (int sweep = 0; sweep < 96; ++sweep) {
+        int p = 0, q = 1;
+        float largest = fabsf(a[p][q]);
+        for (int i = 0; i < 8; ++i) for (int j = i + 1; j < 8; ++j)
+            if (fabsf(a[i][j]) > largest) { largest = fabsf(a[i][j]); p = i; q = j; }
+        if (largest < 1e-9f) break;
+        float angle = 0.5f * atan2f(2.0f * a[p][q], a[q][q] - a[p][p]);
+        float c = cosf(angle), s = sinf(angle);
+        for (int k = 0; k < 8; ++k) {
+            float apk = a[p][k], aqk = a[q][k];
+            a[p][k] = c * apk - s * aqk; a[q][k] = s * apk + c * aqk;
+        }
+        for (int k = 0; k < 8; ++k) {
+            float akp = a[k][p], akq = a[k][q];
+            a[k][p] = c * akp - s * akq; a[k][q] = s * akp + c * akq;
+            float vkp = vector[k][p], vkq = vector[k][q];
+            vector[k][p] = c * vkp - s * vkq; vector[k][q] = s * vkp + c * vkq;
+        }
+    }
+    for (int i = 0; i < 8; ++i) value[i] = a[i][i];
+}
+
+static int vgs_pseudoinverse8(float gram[8][8], float inverse[8][8])
+{
+    float eigenvector[8][8], eigenvalue[8], largest = 0.0f;
+    vgs_jacobi_eigen8(gram, eigenvector, eigenvalue);
+    for (int i = 0; i < 8; ++i) largest = fmaxf(largest, eigenvalue[i]);
+    float cutoff = fmaxf(largest * 1e-4f, 1e-10f);
+    int rank = 0;
+    memset(inverse, 0, 64 * sizeof(float));
+    for (int k = 0; k < 8; ++k) {
+        if (eigenvalue[k] <= cutoff) continue;
+        ++rank;
+        float inv = 1.0f / eigenvalue[k];
+        for (int i = 0; i < 8; ++i) for (int j = 0; j < 8; ++j)
+            inverse[i][j] += eigenvector[i][k] * eigenvector[j][k] * inv;
+    }
+    return rank;
+}
+
+static bool vgs_partial_connected(const int *leaves, int side,
+                                  const VgsHierarchyNode *node, int *occupied_out)
+{
+    int span = node->grid_span, volume = span * span * span, occupied = 0, first = -1;
+    uint8_t *seen = calloc((size_t)volume, 1);
+    int *queue = malloc((size_t)volume * sizeof(*queue));
+    if (!seen || !queue) { free(seen); free(queue); return false; }
+    for (int y = 0; y < span; ++y) for (int z = 0; z < span; ++z)
+        for (int x = 0; x < span; ++x) {
+            int local = (y * span + z) * span + x;
+            int flat = ((node->grid_y + y) * side + node->grid_z + z) * side + node->grid_x + x;
+            if (leaves[flat] >= 0) { if (first < 0) first = local; ++occupied; }
+        }
+    int head = 0, tail = 0, reached = 0;
+    if (first >= 0) { queue[tail++] = first; seen[first] = 1; }
+    static const int d[6][3] = {{1,0,0},{-1,0,0},{0,1,0},{0,-1,0},{0,0,1},{0,0,-1}};
+    while (head < tail) {
+        int v = queue[head++], x = v % span, z = (v / span) % span, y = v / (span * span);
+        ++reached;
+        for (int n = 0; n < 6; ++n) {
+            int nx=x+d[n][0], ny=y+d[n][1], nz=z+d[n][2];
+            if (nx<0||ny<0||nz<0||nx>=span||ny>=span||nz>=span) continue;
+            int q=(ny*span+nz)*span+nx;
+            int flat=((node->grid_y+ny)*side+node->grid_z+nz)*side+node->grid_x+nx;
+            if (!seen[q] && leaves[flat] >= 0) { seen[q]=1; queue[tail++]=q; }
+        }
+    }
+    free(seen); free(queue); if (occupied_out) *occupied_out = occupied;
+    return occupied > 0 && reached == occupied;
+}
+
+static bool vgs_embedding_reserve(int extra)
+{
+    int needed = vgsHierarchy.embedding_relation_count + extra;
+    if (needed <= vgsHierarchy.embedding_relation_capacity) return true;
+    int cap = vgsHierarchy.embedding_relation_capacity ? vgsHierarchy.embedding_relation_capacity : 256;
+    while (cap < needed) cap *= 2;
+    VgsEmbeddingRelation *next = realloc(vgsHierarchy.embedding_relations,
+        (size_t)cap * sizeof(*next));
+    if (!next) return false;
+    vgsHierarchy.embedding_relations = next;
+    vgsHierarchy.embedding_relation_capacity = cap;
+    return true;
+}
+
+static bool vgs_build_partial_embedding(VgsHierarchyNode *node,
+                                        const int *leaves, int side, float leaf_edge)
+{
+    int occupied = 0;
+    if (getenv("FPS_AMR_DISABLE_PARTIAL_COARSENING") ||
+        !vgs_partial_connected(leaves, side, node, &occupied)) return true;
+    int max_candidates = occupied * 8;
+    VgsEmbeddingCandidate *candidate = calloc((size_t)max_candidates, sizeof(*candidate));
+    int hash_cap = 16; while (hash_cap < max_candidates * 2) hash_cap *= 2;
+    int *hash = malloc((size_t)hash_cap * sizeof(*hash));
+    if (!candidate || !hash) { free(candidate); free(hash); return false; }
+    for (int i = 0; i < hash_cap; ++i) hash[i] = -1;
+    int count = 0, span = node->grid_span;
+    for (int y=0;y<span;++y) for(int z=0;z<span;++z) for(int x=0;x<span;++x) {
+        int flat=((node->grid_y+y)*side+node->grid_z+z)*side+node->grid_x+x;
+        int world=leaves[flat]; if(world<0) continue;
+        for(int c=0;c<8;++c) {
+            Particle *p=voxels[world].particles[c]; uintptr_t key=(uintptr_t)(p-particles_pool);
+            int slot=(int)((key*2654435761u)&(uint32_t)(hash_cap-1));
+            while(hash[slot]>=0 && candidate[hash[slot]].particle!=p) slot=(slot+1)&(hash_cap-1);
+            int id=hash[slot];
+            if(id<0) {
+                id=count++; hash[slot]=id; candidate[id].particle=p;
+                int gx=x+(c&1), gy=y+((c>>1)&1), gz=z+((c>>2)&1);
+                float u=(float)gx/(float)span;
+                float v=(float)gy/(float)span;
+                float w=(float)gz/(float)span;
+                for(int k=0;k<8;++k) candidate[id].a[k]=
+                    ((k&1)?u:1-u)*((k&2)?v:1-v)*((k&4)?w:1-w);
+                for(int child=0;child<8;++child)
+                    if (((child&1)?2*gx>=span:2*gx<=span) &&
+                        ((child&2)?2*gy>=span:2*gy<=span) &&
+                        ((child&4)?2*gz>=span:2*gz<=span))
+                        candidate[id].immediate_child_mask|=(uint8_t)(1u<<child);
+            }
+            candidate[id].mass += leaf_edge*leaf_edge*leaf_edge*0.125f;
+        }
+    }
+    free(hash);
+    if (count < 1) { free(candidate); return true; }
+    float gram[8][8]={{0}}, inv[8][8];
+    for(int n=0;n<count;++n) for(int i=0;i<8;++i) for(int j=0;j<8;++j)
+        gram[i][j]+=candidate[n].mass*candidate[n].a[i]*candidate[n].a[j];
+    int rank=vgs_pseudoinverse8(gram,inv);
+    if(rank<1) { free(candidate); return true; }
+    // Deterministic row pivoting selects real generalized coordinates.
+    int anchor[8]; bool *used=calloc((size_t)count,sizeof(bool)); float basis[8][8]={{0}};
+    if(!used){free(candidate);return false;}
+    int selected=0;
+    for(int r=0;r<rank;++r){int best=-1;float best_norm=-1;
+        for(int n=0;n<count;++n){if(used[n])continue;float q[8];memcpy(q,candidate[n].a,sizeof(q));
+            for(int b=0;b<selected;++b){float dot=0;for(int k=0;k<8;++k)dot+=q[k]*basis[b][k];for(int k=0;k<8;++k)q[k]-=dot*basis[b][k];}
+            float norm=0;for(int k=0;k<8;++k)norm+=q[k]*q[k];
+            ptrdiff_t pid=candidate[n].particle-particles_pool, bid=best<0?PTRDIFF_MAX:candidate[best].particle-particles_pool;
+            if(norm>best_norm+1e-10f||(fabsf(norm-best_norm)<=1e-10f&&pid<bid)){best=n;best_norm=norm;}
+        }
+        if(best<0||best_norm<1e-10f)break;anchor[selected]=best;used[best]=true;
+        memcpy(basis[selected],candidate[best].a,sizeof(basis[selected]));
+        for(int b=0;b<selected;++b){float dot=0;for(int k=0;k<8;++k)dot+=basis[selected][k]*basis[b][k];for(int k=0;k<8;++k)basis[selected][k]-=dot*basis[b][k];}
+        float norm=0;for(int k=0;k<8;++k)norm+=basis[selected][k]*basis[selected][k];norm=sqrtf(norm);
+        for(int k=0;k<8;++k)basis[selected][k]/=norm;++selected;
+    }
+    rank=selected; if(rank<1){free(used);free(candidate);return true;}
+    float ag[8][8]={{0}}, aginv[8][8];
+    for(int a=0;a<rank;++a)for(int i=0;i<8;++i)for(int j=0;j<8;++j)
+        ag[i][j]+=candidate[anchor[a]].a[i]*candidate[anchor[a]].a[j];
+    rank=vgs_pseudoinverse8(ag,aginv);
+    memset(node->cage_from_anchor,0,sizeof(node->cage_from_anchor));
+    memset(node->anchor_from_cage,0,sizeof(node->anchor_from_cage));
+    for (int corner = 0; corner < 8; ++corner) {
+        float translation = 0.0f, gain = 0.0f;
+        Vector3 position = {0};
+        for (int a = 0; a < rank; ++a) {
+            const float *basis_weights = candidate[anchor[a]].a;
+            float weight = 0.0f;
+            for (int k = 0; k < 8; ++k) weight += aginv[corner][k] * basis_weights[k];
+            node->cage_from_anchor[corner][a] = weight;
+            node->anchor_from_cage[a][corner] = basis_weights[corner];
+            translation += weight;
+            gain += fabsf(weight);
+            for (int k = 0; k < 8; ++k) {
+                float w = weight * basis_weights[k];
+                if (k & 1) position.x += w;
+                if (k & 2) position.y += w;
+                if (k & 4) position.z += w;
+            }
+        }
+        Vector3 target = {(float)(corner & 1), (float)((corner >> 1) & 1),
+                          (float)((corner >> 2) & 1)};
+        // A reduced cage must reproduce rigid motion. Limit virtual-corner
+        // extrapolation to the gain of one linear interval beyond support (2a-b).
+        if (!isfinite(gain) || gain > 3.001f || fabsf(translation - 1.0f) > 0.001f ||
+            v_length(v_sub(position, target)) > 0.001f) {
+            free(used); free(candidate);
+            return true;
+        }
+    }
+    for (int a = 0; a < rank; ++a) node->particles[a] = candidate[anchor[a]].particle;
+    for (int a = rank; a < 8; ++a) node->particles[a] = node->particles[0];
+    if(!vgs_embedding_reserve(count)){free(used);free(candidate);return false;}
+    node->embedding_begin=vgsHierarchy.embedding_relation_count; node->embedding_count=count;
+    double sum_sq=0;float max_error=0;
+    for(int n=0;n<count;++n){VgsEmbeddingRelation *rel=&vgsHierarchy.embedding_relations[vgsHierarchy.embedding_relation_count++];
+        memset(rel,0,sizeof(*rel));rel->particle=candidate[n].particle;rel->mass=candidate[n].mass;
+        rel->immediate_child_mask=candidate[n].immediate_child_mask;
+        for(int a=0;a<rank;++a)for(int j=0;j<8;++j)
+            rel->refine[a]+=candidate[n].a[j]*node->cage_from_anchor[j][a];
+        for(int a=0;a<rank;++a)for(int j=0;j<8;++j)for(int k=0;k<8;++k)
+            rel->coarsen[a]+=node->anchor_from_cage[a][j]*inv[j][k]*candidate[n].mass*candidate[n].a[k];
+        Vector3 estimate={0};for(int a=0;a<rank;++a)estimate=v_add(estimate,v_mul(node->particles[a]->pos,rel->refine[a]));
+        float error=v_length(v_sub(estimate,rel->particle->pos))/fmaxf(node->rest_edge,VGS_EPS);
+        sum_sq+=(double)error*error;max_error=fmaxf(max_error,error);
+    }
+    node->projection_rms=(float)sqrt(sum_sq/(double)count);node->projection_max=max_error;
+    node->occupied_fraction=(float)occupied/(float)(span*span*span);node->embedding_rank=(uint8_t)rank;
+    node->partial_coarsenable=node->projection_rms<=0.05f&&node->projection_max<=0.15f;
+    if(node->partial_coarsenable){node->real_corner_mask=0xffu;++vgsHierarchy.partial_terminal_count;++vgsHierarchy.embedding_rank_histogram[rank];}
+    free(used);free(candidate);return true;
+}
+
+// Builds a complete logical octree over a sparse finest-level lattice. Missing
+// cells are algebraic/virtual: they have no Voxel or Particle allocation.
+// Representable partial nodes retain their occupied geometry when coarsened.
+static bool vgs_build_empty_forest(const int *leaf_voxel_ids,
+                                               int side, float leaf_edge)
+{
+    if (!leaf_voxel_ids || side < 1 || side > AMR_MAX_GRID_SIDE ||
+        (side & (side - 1)) != 0 || !isfinite(leaf_edge) || leaf_edge <= 0.0f)
+        return false;
+
+    int leaf_capacity = side * side * side;
+    int occupied_leaves = 0;
+    for (int i = 0; i < leaf_capacity; ++i) {
+        int world_id = leaf_voxel_ids[i];
+        if (world_id < 0) continue;
+        if (world_id >= voxel_count || !voxels[world_id].simulate) return false;
+        ++occupied_leaves;
+    }
+    if (!occupied_leaves) return false;
+
+    vgsHierarchy.leaf_count = occupied_leaves;
+    vgsHierarchy.leaf_capacity = leaf_capacity;
+    vgsHierarchy.grid_side = side;
+    vgsHierarchy.leaf_history = calloc((size_t)voxel_count, sizeof(VgsCurvatureHistory));
+    if (!vgsHierarchy.leaf_history) goto fail;
+    vgsHierarchy.leaf_history_capacity = voxel_count;
+    if (side == 1) return true;
+
+    int levels = 0, node_count = 0;
+    for (int width = 1; width < side; width *= 2) {
+        node_count += width * width * width;
+        ++levels;
+    }
+    vgsHierarchy.nodes = calloc((size_t)node_count, sizeof(*vgsHierarchy.nodes));
+    vgsHierarchy.node_history = calloc((size_t)node_count, sizeof(*vgsHierarchy.node_history));
+    if (!vgsHierarchy.nodes || !vgsHierarchy.node_history) goto fail;
+    vgsHierarchy.levels = levels;
+    vgsHierarchy.node_count = node_count;
+
+    int offset = 0;
+    for (int level = 0, grid = 1; level < levels; ++level, grid *= 2) {
+        vgsHierarchy.level_start[level] = offset;
+        vgsHierarchy.level_count[level] = grid * grid * grid;
+        offset += grid * grid * grid;
+    }
+
+    size_t vertex_side = (size_t)side + 1u;
+    size_t vertex_count = vertex_side * vertex_side * vertex_side;
+    Particle **vertices = calloc(vertex_count, sizeof(*vertices));
+    if (!vertices) goto fail;
+    for (int y = 0; y < side; ++y) for (int z = 0; z < side; ++z)
+        for (int x = 0; x < side; ++x) {
+            int flat = (y * side + z) * side + x;
+            int world_id = leaf_voxel_ids[flat];
+            if (world_id < 0) continue;
+            for (int c = 0; c < 8; ++c) {
+                int vx = x + (c & 1);
+                int vy = y + ((c >> 1) & 1);
+                int vz = z + ((c >> 2) & 1);
+                size_t vertex = ((size_t)vy * vertex_side + (size_t)vz) * vertex_side + (size_t)vx;
+                Particle *p = voxels[world_id].particles[c];
+                if (!p || (vertices[vertex] && vertices[vertex] != p)) {
+                    free(vertices);
+                    goto fail;
+                }
+                vertices[vertex] = p;
+            }
+        }
+
+    for (int level = 0, grid = 1; level < levels; ++level, grid *= 2) {
+        int span = side / grid;
+        int child_grid = grid * 2;
+        for (int y = 0; y < grid; ++y) for (int z = 0; z < grid; ++z)
+            for (int x = 0; x < grid; ++x) {
+                int id = vgsHierarchy.level_start[level] + (y * grid + z) * grid + x;
+                VgsHierarchyNode *node = &vgsHierarchy.nodes[id];
+                node->parent = level ? vgsHierarchy.level_start[level - 1] +
+                    (((y / 2) * (grid / 2) + z / 2) * (grid / 2) + x / 2) : -1;
+                node->grid_x = x * span;
+                node->grid_y = y * span;
+                node->grid_z = z * span;
+                node->grid_span = span;
+                node->rest_edge = span * leaf_edge;
+                node->rest_volume = node->rest_edge * node->rest_edge * node->rest_edge;
+                node->active = true;
+                node->vgs_enabled = true;
+                for (int c = 0; c < 8; ++c) {
+                    int vx = node->grid_x + ((c & 1) ? span : 0);
+                    int vy = node->grid_y + ((c >> 1 & 1) ? span : 0);
+                    int vz = node->grid_z + ((c >> 2 & 1) ? span : 0);
+                    size_t vertex = ((size_t)vy * vertex_side + (size_t)vz) * vertex_side + (size_t)vx;
+                    node->particles[c] = vertices[vertex];
+                    if (node->particles[c]) node->real_corner_mask |= (uint8_t)(1u << c);
+                    int child_x = x * 2 + (c & 1);
+                    int child_y = y * 2 + ((c >> 1) & 1);
+                    int child_z = z * 2 + ((c >> 2) & 1);
+                    int child_flat = (child_y * child_grid + child_z) * child_grid + child_x;
+                    if (level + 1 < levels) {
+                        node->children[c] = vgsHierarchy.level_start[level + 1] + child_flat;
+                    } else {
+                        int world_id = leaf_voxel_ids[child_flat];
+                        node->children[c] = world_id >= 0 ? -(world_id + 1) : VGS_CHILD_EMPTY;
+                    }
+                }
+            }
+    }
+    for (int i = node_count - 1; i >= 0; --i) {
+        VgsHierarchyNode *node = &vgsHierarchy.nodes[i];
+        int full = 0, empty = 0;
+        for (int c = 0; c < 8; ++c) {
+            VgsOccupancy occupancy = vgs_child_occupancy(node->children[c]);
+            full += occupancy == VGS_OCCUPANCY_FULL;
+            empty += occupancy == VGS_OCCUPANCY_EMPTY;
+        }
+        node->occupancy = full == 8 ? VGS_OCCUPANCY_FULL :
+                          empty == 8 ? VGS_OCCUPANCY_EMPTY : VGS_OCCUPANCY_PARTIAL;
+        if (node->occupancy == VGS_OCCUPANCY_FULL) {
+            if (node->real_corner_mask != 0xffu) { free(vertices); goto fail; }
+            ++vgsHierarchy.full_node_count;
+        } else if (node->occupancy == VGS_OCCUPANCY_PARTIAL) {
+            ++vgsHierarchy.partial_node_count;
+            if (!vgs_build_partial_embedding(node, leaf_voxel_ids, side, leaf_edge)) {
+                free(vertices);
+                goto fail;
+            }
+        } else {
+            node->vgs_enabled = false;
+            ++vgsHierarchy.empty_node_count;
+        }
+        if (node->occupancy != VGS_OCCUPANCY_EMPTY) {
+            node->force_refined = node->rest_edge > amrMaxScale;
+            node->refinement_floor = 0.5f * node->rest_edge < amrMinScale;
+            if (node->force_refined) ++vgsHierarchy.forced_refined_node_count;
+        }
+        int real_corners = vgs_real_corner_count(node->real_corner_mask);
+        vgsHierarchy.real_corner_refs += real_corners;
+        vgsHierarchy.virtual_corner_refs += 8 - real_corners;
+    }
+    free(vertices);
+    if (amrBodyCount >= MAX_AMR_BODIES) goto fail;
+    AmrBody *body = &amrBodies[amrBodyCount];
+    memset(body, 0, sizeof(*body));
+    body->leaf_voxel_ids = malloc((size_t)leaf_capacity * sizeof(*body->leaf_voxel_ids));
+    if (!body->leaf_voxel_ids) goto fail;
+    memcpy(body->leaf_voxel_ids, leaf_voxel_ids,
+           (size_t)leaf_capacity * sizeof(*body->leaf_voxel_ids));
+    body->identity = nextAmrBodyIdentity++;
+    if (nextAmrBodyIdentity == 0) nextAmrBodyIdentity = 1;
+    body->root_node = 0;
+    body->node_start = 0;
+    body->node_count = node_count;
+    body->levels = levels;
+    memcpy(body->level_start, vgsHierarchy.level_start, sizeof(body->level_start));
+    memcpy(body->level_count, vgsHierarchy.level_count, sizeof(body->level_count));
+    body->leaf_capacity = leaf_capacity;
+    body->leaf_count = occupied_leaves;
+    body->lifecycle = AMR_BODY_ACTIVE;
+    body->valid = true;
+    for (int i = 0; i < node_count; ++i) vgsHierarchy.nodes[i].body_id = amrBodyCount;
+    for (int slot = 0; slot < leaf_capacity; ++slot) {
+        int world = leaf_voxel_ids[slot];
+        if (world < 0) continue;
+        voxels[world].amr_body_id = amrBodyCount;
+        voxels[world].amr_leaf_slot = slot;
+    }
+    ++amrBodyCount;
+    return true;
+
+fail:
+    clear_vgs_forest_storage();
+    return false;
+}
+
+static bool vgs_build_hierarchy_from_occupancy(const int *leaf_voxel_ids,
+                                               int side, float leaf_edge)
+{
+    clear_vgs_hierarchy();
+    return vgs_build_empty_forest(leaf_voxel_ids, side, leaf_edge);
+}
+
+// Build one hierarchy with the proven single-body builder, then append its
+// local node indices to the shared forest. Body creation occurs only at frame
+// boundaries, so this CPU merge never races resident GPU work.
+static bool vgs_append_hierarchy_from_occupancy(const int *leaf_voxel_ids,
+                                                int side, float leaf_edge)
+{
+    if (amrBodyCount == 0 && vgsHierarchy.node_count == 0)
+        return vgs_build_hierarchy_from_occupancy(leaf_voxel_ids, side, leaf_edge);
+    if (amrBodyCount >= MAX_AMR_BODIES) return false;
+
+    VgsHierarchy saved = vgsHierarchy;
+    static AmrBody saved_bodies[MAX_AMR_BODIES];
+    int saved_body_count = amrBodyCount;
+    memcpy(saved_bodies, amrBodies, sizeof(amrBodies));
+    memset(&vgsHierarchy, 0, sizeof(vgsHierarchy));
+    memset(amrBodies, 0, sizeof(amrBodies));
+    amrBodyCount = 0;
+
+    if (!vgs_build_empty_forest(leaf_voxel_ids, side, leaf_edge)) {
+        vgsHierarchy = saved;
+        memcpy(amrBodies, saved_bodies, sizeof(amrBodies));
+        amrBodyCount = saved_body_count;
+        return false;
+    }
+    VgsHierarchy built = vgsHierarchy;
+    AmrBody built_body = amrBodies[0];
+    int node_offset = saved.node_count;
+    int total_nodes = saved.node_count + built.node_count;
+    VgsHierarchyNode *nodes = realloc(saved.nodes,
+        (size_t)total_nodes * sizeof(*nodes));
+    VgsCurvatureHistory *history = realloc(saved.node_history,
+        (size_t)total_nodes * sizeof(*history));
+    if (!nodes || !history) {
+        if (nodes) saved.nodes = nodes;
+        if (history) saved.node_history = history;
+        goto discard_new_body;
+    }
+    saved.nodes = nodes;
+    saved.node_history = history;
+    int relation_offset = saved.embedding_relation_count;
+    int total_relations = relation_offset + built.embedding_relation_count;
+    VgsEmbeddingRelation *relations = realloc(saved.embedding_relations,
+        (size_t)total_relations * sizeof(*relations));
+    if (total_relations && !relations) goto discard_new_body;
+    saved.embedding_relations = relations;
+    if (built.embedding_relation_count)
+        memcpy(relations + relation_offset, built.embedding_relations,
+               (size_t)built.embedding_relation_count * sizeof(*relations));
+    saved.embedding_relation_capacity = total_relations;
+    if (saved.leaf_history_capacity < voxel_count) {
+        VgsCurvatureHistory *leaf_history = realloc(saved.leaf_history,
+            (size_t)voxel_count * sizeof(*leaf_history));
+        if (!leaf_history) goto discard_new_body;
+        memset(leaf_history + saved.leaf_history_capacity, 0,
+               (size_t)(voxel_count - saved.leaf_history_capacity) * sizeof(*leaf_history));
+        saved.leaf_history = leaf_history;
+        saved.leaf_history_capacity = voxel_count;
+    }
+    saved.embedding_relation_count = total_relations;
+    memcpy(saved.nodes + node_offset, built.nodes,
+           (size_t)built.node_count * sizeof(*built.nodes));
+    memcpy(saved.node_history + node_offset, built.node_history,
+           (size_t)built.node_count * sizeof(*built.node_history));
+    for (int i = 0; i < built.node_count; ++i) {
+        VgsHierarchyNode *node = &saved.nodes[node_offset + i];
+        node->body_id = saved_body_count;
+        if (node->embedding_count) node->embedding_begin += relation_offset;
+        if (node->parent >= 0) node->parent += node_offset;
+        for (int c = 0; c < 8; ++c)
+            if (node->children[c] >= 0) node->children[c] += node_offset;
+    }
+    saved.node_count = total_nodes;
+    saved.leaf_count += built.leaf_count;
+    saved.leaf_capacity += built.leaf_capacity;
+    saved.full_node_count += built.full_node_count;
+    saved.partial_node_count += built.partial_node_count;
+    saved.empty_node_count += built.empty_node_count;
+    saved.forced_refined_node_count += built.forced_refined_node_count;
+    saved.real_corner_refs += built.real_corner_refs;
+    saved.virtual_corner_refs += built.virtual_corner_refs;
+    saved.partial_terminal_count += built.partial_terminal_count;
+    for (int r = 0; r <= 8; ++r)
+        saved.embedding_rank_histogram[r] += built.embedding_rank_histogram[r];
+    if (built.levels > saved.levels) saved.levels = built.levels;
+    saved.topology_generation++;
+
+    AmrBody *body = &saved_bodies[saved_body_count];
+    *body = built_body;
+    body->root_node = node_offset;
+    body->node_start = node_offset;
+    for (int level = 0; level < body->levels; ++level)
+        body->level_start[level] += node_offset;
+    for (int slot = 0; slot < body->leaf_capacity; ++slot) {
+        int world = body->leaf_voxel_ids[slot];
+        if (world < 0 || world >= voxel_count) continue;
+        voxels[world].amr_body_id = saved_body_count;
+        voxels[world].amr_leaf_slot = slot;
+    }
+    free(built.nodes); free(built.node_history); free(built.leaf_history);
+    free(built.embedding_relations);
+    vgsHierarchy = saved;
+    memcpy(amrBodies, saved_bodies, sizeof(amrBodies));
+    amrBodyCount = saved_body_count + 1;
+    return true;
+
+discard_new_body:
+    for (int slot = 0; slot < built_body.leaf_capacity; ++slot) {
+        int world = built_body.leaf_voxel_ids[slot];
+        if (world < 0) continue;
+        voxels[world].amr_body_id = -1;
+        voxels[world].amr_leaf_slot = -1;
+    }
+    clear_vgs_forest_storage();
+    vgsHierarchy = saved;
+    memcpy(amrBodies, saved_bodies, sizeof(amrBodies));
+    amrBodyCount = saved_body_count;
+    return false;
+}
+
+// The one-dimensional left pseudoinverse of [1 0; 1/2 1/2; 0 1].
+// Tensor products give the 3D R=(A^T A)^-1 A^T without storing 216 weights.
+static const float weld_refine_axis[3][2] = {
+    {1.0f, 0.0f}, {0.5f, 0.5f}, {0.0f, 1.0f}
+};
+static const float weld_coarsen_axis[2][3] = {
+    {5.0f / 6.0f, 1.0f / 3.0f, -1.0f / 6.0f},
+    {-1.0f / 6.0f, 1.0f / 3.0f, 5.0f / 6.0f}
+};
+
+static void gather_hierarchy_weld_constraints(VgsHierarchyNode *node,
+                                              uint8_t terminal_mask, bool include_coarsening) {
+    if (node->occupancy == VGS_OCCUPANCY_PARTIAL && node->partial_coarsenable) {
+        Vector3 anchor[8];
+        for (int a=0;a<node->embedding_rank;++a) anchor[a]=node->particles[a]->predicted_pos;
+        for (int n=0;n<node->embedding_count;++n) {
+            VgsEmbeddingRelation *rel=&vgsHierarchy.embedding_relations[node->embedding_begin+n];
+            if (!(rel->immediate_child_mask & terminal_mask)) continue;
+            if (rel->particle->inv_mass<=0.0f) continue;
+            Vector3 target={0};for(int a=0;a<node->embedding_rank;++a)
+                target=v_add(target,v_mul(anchor[a],rel->refine[a]));
+            accumulate_particle_correction(rel->particle,
+                v_mul(v_sub(target,rel->particle->predicted_pos),node->occupied_fraction),
+                rel->particle->inv_mass);
+        }
+        return;
+    }
+    if (node->occupancy != VGS_OCCUPANCY_FULL) return;
+    Particle *fine[27];
+    Vector3 fine_pos[27], coarse_pos[8];
+    for (int c = 0; c < 8; ++c) {
+        if (!node->particles[c]) return;
+        int child = node->children[c];
+        if ((terminal_mask & (1u << c)) && child < 0 &&
+            !voxels[-child - 1].simulate_dofs) return;
+        coarse_pos[c] = node->particles[c]->predicted_pos;
+    }
+    for (int gz = 0; gz < 3; ++gz) for (int gy = 0; gy < 3; ++gy)
+        for (int gx = 0; gx < 3; ++gx) {
+            int r = gx + 3 * gy + 9 * gz;
+            int child_corner = (gx == 2) | ((gy == 2) << 1) | ((gz == 2) << 2);
+            int local_corner = (gx != 0) | ((gy != 0) << 1) | ((gz != 0) << 2);
+            int child_id = node->children[child_corner];
+            if (child_id == VGS_CHILD_EMPTY) return;
+            Particle *p = child_id >= 0
+                ? vgsHierarchy.nodes[child_id].particles[local_corner]
+                : voxels[-child_id - 1].particles[local_corner];
+            if (!p) return;
+            fine[r] = p;
+            fine_pos[r] = p->predicted_pos;
+        }
+    // Scatter the trilinear fine-grid target to the 19 noncorner grid points.
+    // The eight outer corners are the same particles as the parent corners.
+    for (int r = 0; r < 27; ++r) {
+        int gx = r % 3, gy = (r / 3) % 3, gz = r / 9;
+        if (gx != 1 && gy != 1 && gz != 1) continue;
+        bool covered = false;
+        for (int c = 0; c < 8; ++c) {
+            if (!(terminal_mask & (1u << c))) continue;
+            int cx = c & 1, cy = (c >> 1) & 1, cz = (c >> 2) & 1;
+            if (gx >= cx && gx <= cx + 1 && gy >= cy && gy <= cy + 1 &&
+                gz >= cz && gz <= cz + 1) { covered = true; break; }
+        }
+        if (!covered) continue;
+        if (fine[r]->inv_mass <= 0.0f) continue;
+        Vector3 target = {0};
+        for (int c = 0; c < 8; ++c) {
+            float w = weld_refine_axis[gx][c & 1] *
+                      weld_refine_axis[gy][(c >> 1) & 1] *
+                      weld_refine_axis[gz][(c >> 2) & 1];
+            target = v_add(target, v_mul(coarse_pos[c], w));
+        }
+        accumulate_particle_correction(fine[r], v_sub(target, fine_pos[r]), fine[r]->inv_mass);
+    }
+    // Independently fit the parent to all 27 fine points with the exact
+    // pseudoinverse. Both constraint families use this iteration's snapshot.
+    if (!include_coarsening) return;
+    for (int c = 0; c < 8; ++c) {
+        Particle *p = node->particles[c];
+        if (p->inv_mass <= 0.0f) continue;
+        Vector3 target = {0};
+        for (int r = 0; r < 27; ++r) {
+            int gx = r % 3, gy = (r / 3) % 3, gz = r / 9;
+            float w = weld_coarsen_axis[c & 1][gx] *
+                      weld_coarsen_axis[(c >> 1) & 1][gy] *
+                      weld_coarsen_axis[(c >> 2) & 1][gz];
+            target = v_add(target, v_mul(fine_pos[r], w));
+        }
+        accumulate_particle_correction(p, v_sub(target, coarse_pos[c]), p->inv_mass);
+    }
+}
+
+static bool vgs_hierarchy_grid_points(const VgsHierarchyNode *node, Particle *grid[27])
+{
+    if (!node || node->occupancy != VGS_OCCUPANCY_FULL ||
+        node->real_corner_mask != 0xffu) return false;
+    for (int r = 0; r < 27; ++r) {
+        int gx = r % 3, gy = (r / 3) % 3, gz = r / 9;
+        int child_corner = (gx == 2) | ((gy == 2) << 1) | ((gz == 2) << 2);
+        int local_corner = (gx != 0) | ((gy != 0) << 1) | ((gz != 0) << 2);
+        int child = node->children[child_corner];
+        if (child == VGS_CHILD_EMPTY) return false;
+        grid[r] = child >= 0 ? vgsHierarchy.nodes[child].particles[local_corner] :
+            voxels[-child - 1].particles[local_corner];
+        if (!grid[r]) return false;
+    }
+    return true;
+}
+
+static void vgs_hierarchy_transfer_refine(VgsHierarchyNode *node, bool activate)
+{
+    if (!node) return;
+    if (node->occupancy == VGS_OCCUPANCY_PARTIAL &&
+        !node->partial_coarsenable) {
+        if (activate) {
+            VgsCurvatureHistory history =
+                vgsHierarchy.node_history[node - vgsHierarchy.nodes];
+            for (int c = 0; c < 8; ++c) {
+                int child = node->children[c];
+                if (child == VGS_CHILD_EMPTY) continue;
+                if (child >= 0) {
+                    vgsHierarchy.nodes[child].active = true;
+                    vgsHierarchy.node_history[child] = history;
+                } else {
+                    voxels[-child - 1].simulate_dofs = true;
+                    vgsHierarchy.leaf_history[-child - 1] = history;
+                }
+            }
+            ++vgsHierarchy.refine_count;
+        }
+        return;
+    }
+    if (node->occupancy == VGS_OCCUPANCY_PARTIAL && node->partial_coarsenable) {
+        Vector3 pos[8],vel[8];for(int a=0;a<node->embedding_rank;++a){pos[a]=node->particles[a]->pos;vel[a]=node->particles[a]->vel;}
+        for(int n=0;n<node->embedding_count;++n){VgsEmbeddingRelation *rel=&vgsHierarchy.embedding_relations[node->embedding_begin+n];Vector3 p={0},v={0};
+            for(int a=0;a<node->embedding_rank;++a){p=v_add(p,v_mul(pos[a],rel->refine[a]));v=v_add(v,v_mul(vel[a],rel->refine[a]));}
+            rel->particle->pos=rel->particle->prev_pos=rel->particle->predicted_pos=p;rel->particle->vel=v;}
+        if(!activate)return;
+        VgsCurvatureHistory h=vgsHierarchy.node_history[node-vgsHierarchy.nodes];
+        for(int c=0;c<8;++c){int child=node->children[c];if(child==VGS_CHILD_EMPTY)continue;if(child>=0){vgsHierarchy.nodes[child].active=true;vgsHierarchy.node_history[child]=h;}else{int w=-child-1;voxels[w].simulate_dofs=true;vgsHierarchy.leaf_history[w]=h;}}
+        ++vgsHierarchy.refine_count;return;
+    }
+    if (node->occupancy != VGS_OCCUPANCY_FULL) return;
+    Particle *grid[27];
+    if (!vgs_hierarchy_grid_points(node, grid)) return;
+    Vector3 pos[8], vel[8];
+    for (int c = 0; c < 8; ++c) {
+        pos[c] = node->particles[c]->pos;
+        vel[c] = node->particles[c]->vel;
+    }
+    for (int r = 0; r < 27; ++r) {
+        int gx = r % 3, gy = (r / 3) % 3, gz = r / 9;
+        if (gx != 1 && gy != 1 && gz != 1) continue;
+        if (grid[r]->base_inv_mass > 0.0f) continue;
+        Vector3 target_pos = {0}, target_vel = {0};
+        for (int c = 0; c < 8; ++c) {
+            float w = weld_refine_axis[gx][c & 1] *
+                      weld_refine_axis[gy][(c >> 1) & 1] *
+                      weld_refine_axis[gz][(c >> 2) & 1];
+            target_pos = v_add(target_pos, v_mul(pos[c], w));
+            target_vel = v_add(target_vel, v_mul(vel[c], w));
+        }
+        grid[r]->pos = grid[r]->prev_pos = grid[r]->predicted_pos = target_pos;
+        grid[r]->vel = target_vel;
+    }
+    if (!activate) return;
+    ptrdiff_t node_id = node - vgsHierarchy.nodes;
+    VgsCurvatureHistory parent_history = vgsHierarchy.node_history[node_id];
+    for (int c = 0; c < 8; ++c) {
+        int child = node->children[c];
+        if (child == VGS_CHILD_EMPTY) continue;
+        if (child >= 0) {
+            vgsHierarchy.nodes[child].active = true;
+            vgsHierarchy.node_history[child] = parent_history;
+        } else {
+            int world_id = -child - 1;
+            voxels[world_id].simulate_dofs = true;
+            vgsHierarchy.leaf_history[world_id] = parent_history;
+        }
+    }
+    ++vgsHierarchy.refine_count;
+}
+
+static void vgs_hierarchy_transfer_coarsen(VgsHierarchyNode *node)
+{
+    if (!node || node->force_refined) return;
+    if(node->occupancy==VGS_OCCUPANCY_PARTIAL&&node->partial_coarsenable){
+        for(int a=0;a<node->embedding_rank;++a){Vector3 p={0},v={0};for(int n=0;n<node->embedding_count;++n){VgsEmbeddingRelation *rel=&vgsHierarchy.embedding_relations[node->embedding_begin+n];p=v_add(p,v_mul(rel->particle->pos,rel->coarsen[a]));v=v_add(v,v_mul(rel->particle->vel,rel->coarsen[a]));}node->particles[a]->pos=node->particles[a]->prev_pos=node->particles[a]->predicted_pos=p;node->particles[a]->vel=v;}
+        for(int c=0;c<8;++c){int child=node->children[c];if(child==VGS_CHILD_EMPTY)continue;if(child>=0)vgsHierarchy.nodes[child].active=false;else voxels[-child-1].simulate_dofs=false;}
+        ++vgsHierarchy.coarsen_count;return;
+    }
+    if (node->occupancy != VGS_OCCUPANCY_FULL) return;
+    Particle *grid[27];
+    if (!vgs_hierarchy_grid_points(node, grid)) return;
+    Vector3 fine_pos[27], fine_vel[27];
+    for (int r = 0; r < 27; ++r) {
+        fine_pos[r] = grid[r]->pos;
+        fine_vel[r] = grid[r]->vel;
+    }
+    for (int c = 0; c < 8; ++c) {
+        Vector3 target_pos = {0}, target_vel = {0};
+        for (int r = 0; r < 27; ++r) {
+            int gx = r % 3, gy = (r / 3) % 3, gz = r / 9;
+            float w = weld_coarsen_axis[c & 1][gx] *
+                      weld_coarsen_axis[(c >> 1) & 1][gy] *
+                      weld_coarsen_axis[(c >> 2) & 1][gz];
+            target_pos = v_add(target_pos, v_mul(fine_pos[r], w));
+            target_vel = v_add(target_vel, v_mul(fine_vel[r], w));
+        }
+        Particle *p = node->particles[c];
+        p->pos = p->prev_pos = p->predicted_pos = target_pos;
+        p->vel = target_vel;
+    }
+    for (int c = 0; c < 8; ++c) {
+        int child = node->children[c];
+        if (child == VGS_CHILD_EMPTY) continue;
+        if (child >= 0) vgsHierarchy.nodes[child].active = false;
+        else voxels[-child - 1].simulate_dofs = false;
+    }
+    Vector3 corners[8];
+    for (int c = 0; c < 8; ++c) corners[c] = node->particles[c]->pos;
+    VgsDeformation d = measure_vgs_deformation(corners, node->rest_edge);
+    VgsCurvatureHistory *history = &vgsHierarchy.node_history[node - vgsHierarchy.nodes];
+    float values[6] = {d.strain[0], d.strain[1], d.strain[2],
+                       d.shear[0], d.shear[1], d.shear[2]};
+    memcpy(history->latest, values, sizeof(values));
+    memcpy(history->previous, values, sizeof(values));
+    history->curvature = 0.0f;
+    ++vgsHierarchy.coarsen_count;
+}
+
+static bool vgs_hierarchy_evaluate_dormant_particles(bool apply,
+                                                      float *max_error_out,
+                                                      int *unresolved_out)
+{
+    if (!vgsHierarchy.adaptive) return true;
+    float max_error = 0.0f;
+    int unresolved = 0;
+    if (vgsDormantOwnerCapacity < particle_pool_count) {
+        int *world = realloc(vgsDormantOwnerWorld,
+                             (size_t)particle_pool_count * sizeof(*world));
+        uint8_t *corner = realloc(vgsDormantOwnerCorner,
+                                  (size_t)particle_pool_count * sizeof(*corner));
+        if (!world || !corner) {
+            if (world) vgsDormantOwnerWorld = world;
+            if (corner) vgsDormantOwnerCorner = corner;
+            return false;
+        }
+        vgsDormantOwnerWorld = world;
+        vgsDormantOwnerCorner = corner;
+        vgsDormantOwnerCapacity = particle_pool_count;
+    }
+    if (vgsDormantOwnerGeneration != vgsHierarchy.topology_generation ||
+        vgsDormantOwnerCount != particle_pool_count) {
+        memset(vgsDormantOwnerWorld, 0xff,
+               (size_t)particle_pool_count * sizeof(*vgsDormantOwnerWorld));
+        for (int body_id = 0; body_id < amrBodyCount; ++body_id) {
+            const AmrBody *body = &amrBodies[body_id];
+            if (!body->valid || body->lifecycle != AMR_BODY_ACTIVE) continue;
+            for (int slot = 0; slot < body->leaf_capacity; ++slot) {
+                int world = body->leaf_voxel_ids[slot];
+                if (world < 0 || world >= voxel_count) continue;
+                for (int c = 0; c < 8; ++c) {
+                    ptrdiff_t id = voxels[world].particles[c] - particles_pool;
+                    if (id < 0 || id >= particle_pool_count) return false;
+                    if (vgsDormantOwnerWorld[id] < 0) {
+                        vgsDormantOwnerWorld[id] = world;
+                        vgsDormantOwnerCorner[id] = (uint8_t)c;
+                    }
+                }
+            }
+        }
+        vgsDormantOwnerGeneration = vgsHierarchy.topology_generation;
+        vgsDormantOwnerCount = particle_pool_count;
+    }
+    for (int id = 0; id < particle_pool_count; ++id) {
+        int world = vgsDormantOwnerWorld[id];
+        Particle *p = &particles_pool[id];
+        if (world < 0 || p->base_inv_mass > 0.0f) continue;
+        const Voxel *leaf = &voxels[world];
+        const AmrBody *body = &amrBodies[leaf->amr_body_id];
+        int side = vgsHierarchy.nodes[body->root_node].grid_span;
+        int slot = leaf->amr_leaf_slot;
+        if (side <= 0 || slot < 0 || slot >= body->leaf_capacity) return false;
+        int gx = slot % side + (vgsDormantOwnerCorner[id] & 1);
+        int gz = (slot / side) % side + ((vgsDormantOwnerCorner[id] >> 2) & 1);
+        int gy = slot / (side * side) + ((vgsDormantOwnerCorner[id] >> 1) & 1);
+        int level = body->levels - 1;
+        int grid = side / 2;
+        if (level < 0 || grid <= 0) return false;
+        // A boundary vertex may choose either adjacent leaf. The chosen leaf's
+        // own parent must win; clamp the corner to its leaf's octant.
+        int lx = slot % side, lz = (slot / side) % side, ly = slot / (side * side);
+        int parent = body->level_start[level] +
+                 ((ly / 2 * grid + lz / 2) * grid + lx / 2);
+        while (parent >= 0) {
+            const VgsHierarchyNode *node = &vgsHierarchy.nodes[parent];
+            if (vgs_node_representation_active(node)) {
+                if (!node->vgs_enabled) break;
+                Vector3 pos = {0}, vel = {0};
+                if (node->occupancy == VGS_OCCUPANCY_PARTIAL) {
+                    int rel_id = vgsEmbeddedRelation && id < vgsEmbeddedCapacity
+                        ? vgsEmbeddedRelation[id] : -1;
+                    if (rel_id < node->embedding_begin ||
+                        rel_id >= node->embedding_begin + node->embedding_count) {
+                        rel_id = -1;
+                        for (int r = node->embedding_begin;
+                             r < node->embedding_begin + node->embedding_count; ++r)
+                            if (vgsHierarchy.embedding_relations[r].particle == p) {
+                                rel_id = r;
+                                break;
+                            }
+                        if (rel_id < 0) { ++unresolved; break; }
+                    }
+                    const VgsEmbeddingRelation *rel =
+                        &vgsHierarchy.embedding_relations[rel_id];
+                    for (int a = 0; a < node->embedding_rank; ++a) {
+                        pos = v_add(pos, v_mul(node->particles[a]->pos, rel->refine[a]));
+                        vel = v_add(vel, v_mul(node->particles[a]->vel, rel->refine[a]));
+                    }
+                } else {
+                    float u = (float)(gx - node->grid_x) / node->grid_span;
+                    float v = (float)(gy - node->grid_y) / node->grid_span;
+                    float w = (float)(gz - node->grid_z) / node->grid_span;
+                    for (int c = 0; c < 8; ++c) {
+                        float weight = ((c & 1) ? u : 1.0f - u) *
+                                       ((c & 2) ? v : 1.0f - v) *
+                                       ((c & 4) ? w : 1.0f - w);
+                        pos = v_add(pos, v_mul(node->particles[c]->pos, weight));
+                        vel = v_add(vel, v_mul(node->particles[c]->vel, weight));
+                    }
+                }
+                max_error = fmaxf(max_error, v_length(v_sub(p->pos, pos)));
+                if (apply) {
+                    p->pos = p->prev_pos = p->predicted_pos = pos;
+                    p->vel = vel;
+                }
+                break;
+            }
+            parent = node->parent;
+        }
+        if (parent < 0) ++unresolved;
+    }
+    if (max_error_out) *max_error_out = max_error;
+    if (unresolved_out) *unresolved_out = unresolved;
+    return true;
+}
+
+static bool vgs_hierarchy_sync_dormant_particles(void)
+{
+    return vgs_hierarchy_evaluate_dormant_particles(true, NULL, NULL);
+}
+
+static bool vgs_hierarchy_rebuild_active_masses(void)
+{
+    if(particle_pool_count>vgsEmbeddedCapacity){int *nodes=realloc(vgsEmbeddedNode,(size_t)particle_pool_count*sizeof(*nodes));int *relations=realloc(vgsEmbeddedRelation,(size_t)particle_pool_count*sizeof(*relations));if(!nodes||!relations){if(nodes)vgsEmbeddedNode=nodes;if(relations)vgsEmbeddedRelation=relations;return false;}vgsEmbeddedNode=nodes;vgsEmbeddedRelation=relations;vgsEmbeddedCapacity=particle_pool_count;}
+    if(particle_pool_count>0){memset(vgsEmbeddedNode,0xff,(size_t)particle_pool_count*sizeof(*vgsEmbeddedNode));memset(vgsEmbeddedRelation,0xff,(size_t)particle_pool_count*sizeof(*vgsEmbeddedRelation));}
+    float *mass = calloc((size_t)particle_pool_count, sizeof(*mass));
+    uint8_t *managed = calloc((size_t)particle_pool_count, 1);
+    uint8_t *sleeping_managed = calloc((size_t)particle_pool_count, 1);
+    uint8_t *was_simulated = calloc((size_t)particle_pool_count, 1);
+    if (!mass || !managed || !sleeping_managed || !was_simulated) {
+        free(mass); free(managed); free(sleeping_managed); free(was_simulated);
+        return false;
+    }
+    for (int i = 0; i < sim_particle_count; ++i) {
+        ptrdiff_t id = sim_particles[i] - particles_pool;
+        if (id >= 0 && id < particle_pool_count) was_simulated[id] = 1;
+    }
+    // Only particles belonging to a live AMR body are remassed.  Fixed-scale
+    // fallback groups retain the masses and solver membership they already had.
+    for (int i = 0; i < vgsHierarchy.node_count; ++i) {
+        VgsHierarchyNode *node = &vgsHierarchy.nodes[i];
+        if (node->body_id < 0 || node->body_id >= amrBodyCount ||
+            !amrBodies[node->body_id].valid ||
+            amrBodies[node->body_id].lifecycle == AMR_BODY_RETIRED) continue;
+        for (int c = 0; c < 8; ++c) {
+            if (!node->particles[c]) continue;
+            ptrdiff_t id = node->particles[c] - particles_pool;
+            if (id >= 0 && id < particle_pool_count) {
+                managed[id] = 1;
+                sleeping_managed[id] |=
+                    amrBodies[node->body_id].lifecycle == AMR_BODY_SLEEPING;
+            }
+        }
+    }
+    for (int i = 0; i < voxel_count; ++i) {
+        Voxel *voxel = &voxels[i];
+        if (voxel->amr_body_id < 0 || voxel->amr_body_id >= amrBodyCount ||
+            !amrBodies[voxel->amr_body_id].valid ||
+            amrBodies[voxel->amr_body_id].lifecycle == AMR_BODY_RETIRED) continue;
+        for (int c = 0; c < 8; ++c) {
+            ptrdiff_t id = voxel->particles[c] - particles_pool;
+            if (id >= 0 && id < particle_pool_count) {
+                managed[id] = 1;
+                sleeping_managed[id] |=
+                    amrBodies[voxel->amr_body_id].lifecycle == AMR_BODY_SLEEPING;
+            }
+        }
+    }
+    for (int i = 0; i < vgsHierarchy.node_count; ++i) {
+        VgsHierarchyNode *node = &vgsHierarchy.nodes[i];
+        if (node->body_id < 0 || node->body_id >= amrBodyCount ||
+            amrBodies[node->body_id].lifecycle != AMR_BODY_ACTIVE) continue;
+        if (!vgs_node_representation_active(node) ||
+            vgs_node_has_active_children(node)) continue;
+        float density = node->body_id >= 0 && node->body_id < amrBodyCount &&
+            amrBodies[node->body_id].mass_density > 0.0f
+            ? amrBodies[node->body_id].mass_density : vgsHierarchy.mass_density;
+        if (node->occupancy == VGS_OCCUPANCY_PARTIAL) {
+            float diagonal[8]={0}, total_diagonal=0;
+            for(int n=0;n<node->embedding_count;++n){VgsEmbeddingRelation *rel=&vgsHierarchy.embedding_relations[node->embedding_begin+n];for(int a=0;a<node->embedding_rank;++a)diagonal[a]+=rel->mass*rel->refine[a]*rel->refine[a];}
+            for(int a=0;a<node->embedding_rank;++a)total_diagonal+=diagonal[a];
+            float total_mass=density*node->rest_volume*node->occupied_fraction;
+            if(total_diagonal>VGS_EPS)for(int a=0;a<node->embedding_rank;++a)mass[node->particles[a]-particles_pool]+=total_mass*diagonal[a]/total_diagonal;
+            for(int n=0;n<node->embedding_count;++n){int relation=node->embedding_begin+n;ptrdiff_t id=vgsHierarchy.embedding_relations[relation].particle-particles_pool;if(id>=0&&id<particle_pool_count){vgsEmbeddedNode[id]=i;vgsEmbeddedRelation[id]=relation;}}
+            continue;
+        }
+        float contribution = density * node->rest_volume * 0.125f;
+        for (int c = 0; c < 8; ++c) {
+            ptrdiff_t particle_id = node->particles[c] - particles_pool;
+            if (particle_id < 0 || particle_id >= particle_pool_count) {
+                free(mass); free(managed); free(sleeping_managed); free(was_simulated);
+                return false;
+            }
+            mass[particle_id] += contribution;
+        }
+    }
+    for (int i = 0; i < voxel_count; ++i) {
+        Voxel *voxel = &voxels[i];
+        if (!voxel->simulate || !voxel->simulate_dofs || voxel->amr_body_id < 0 ||
+            voxel->amr_body_id >= amrBodyCount ||
+            amrBodies[voxel->amr_body_id].lifecycle != AMR_BODY_ACTIVE) continue;
+        float density = amrBodies[voxel->amr_body_id].mass_density > 0.0f
+            ? amrBodies[voxel->amr_body_id].mass_density : vgsHierarchy.mass_density;
+        float contribution = density * voxel->rest_volume * 0.125f;
+        for (int c = 0; c < 8; ++c) mass[voxel->particles[c] - particles_pool] += contribution;
+    }
+    while (sim_particle_count > 0) sim_particles_remove(sim_particles[sim_particle_count - 1]);
+    for (int i = 0; i < particle_pool_count; ++i) {
+        Particle *p = &particles_pool[i];
+        if (managed[i] && !p->amr_mass_saved) {
+            p->classic_base_inv_mass = p->base_inv_mass;
+            p->amr_mass_saved = true;
+        }
+        bool sleeping_member = managed[i] && sleeping_managed[i] && was_simulated[i];
+        if (managed[i] && mass[i] > 0.0f) {
+            p->inv_mass = p->base_inv_mass = 1.0f / mass[i];
+        } else if (managed[i] && sleeping_member) {
+            p->inv_mass = 0.0f;
+        } else if (managed[i]) {
+            p->inv_mass = p->base_inv_mass = 0.0f;
+        }
+        if ((managed[i] && (mass[i] > 0.0f || sleeping_member)) ||
+            (!managed[i] && was_simulated[i]))
+            sim_particles_add(p);
+    }
+    free(mass); free(managed); free(sleeping_managed); free(was_simulated);
+    collisionTopologyDirty = true;
+    ++vgsHierarchy.topology_generation;
+    return true;
+}
+
+static void vgs_hierarchy_activate_initial_subtree(int child)
+{
+    if (child == VGS_CHILD_EMPTY) return;
+    if (child < 0) {
+        voxels[-child - 1].simulate_dofs = true;
+        return;
+    }
+    VgsHierarchyNode *node = &vgsHierarchy.nodes[child];
+    if (node->occupancy == VGS_OCCUPANCY_EMPTY) return;
+    node->active = true;
+    if ((node->occupancy == VGS_OCCUPANCY_PARTIAL && !node->partial_coarsenable) || node->force_refined)
+        for (int c = 0; c < 8; ++c)
+            vgs_hierarchy_activate_initial_subtree(node->children[c]);
+}
+
+static bool vgs_hierarchy_initialize_adaptive(void)
+{
+    if (!vgsHierarchy.node_count || !vgsHierarchy.leaf_history) return false;
+    vgsAdaptiveDeformationCoarseFraction = 0.25f;
+    vgsAdaptiveDeformationFineFraction = 0.75f;
+    const char *fraction_text = getenv("FPS_AMR_DEFORMATION_FRACTION");
+    if (fraction_text) {
+        char *end = NULL;
+        float fraction = strtof(fraction_text, &end);
+        if (end == fraction_text || *end != '\0' || !isfinite(fraction) ||
+            fraction < 0.0f || fraction > 1.0f) return false;
+        // Preserve the old uniform-threshold override for comparison runs.
+        vgsAdaptiveDeformationCoarseFraction = fraction;
+        vgsAdaptiveDeformationFineFraction = fraction;
+    }
+    double total_mass = 0.0;
+    for (int i = 0; i < sim_particle_count; ++i)
+        if (sim_particles[i]->base_inv_mass > 0.0f)
+            total_mass += 1.0 / sim_particles[i]->base_inv_mass;
+    double occupied_volume = (double)vgsHierarchy.leaf_count *
+        (double)pbdSolidVoxelSize * (double)pbdSolidVoxelSize * (double)pbdSolidVoxelSize;
+    vgsHierarchy.mass_density = occupied_volume > 0.0
+        ? (float)(total_mass / occupied_volume) : 0.0f;
+    if (getenv("FPS_AMR_BODY_DIAGNOSTICS"))
+        fprintf(stderr, "amr-density total_mass=%g volume=%g density=%g bodies=%d\n",
+                total_mass, occupied_volume, vgsHierarchy.mass_density, amrBodyCount);
+    if (!isfinite(vgsHierarchy.mass_density) || vgsHierarchy.mass_density <= 0.0f) return false;
+    for (int body_id = 0; body_id < amrBodyCount; ++body_id)
+        if (amrBodies[body_id].valid)
+            amrBodies[body_id].mass_density = vgsHierarchy.mass_density;
+    vgsHierarchy.adaptive = true;
+    for (int i = 0; i < vgsHierarchy.node_count; ++i)
+        vgsHierarchy.nodes[i].active = false;
+    for (int i = 0; i < voxel_count; ++i)
+        if (voxels[i].simulate) voxels[i].simulate_dofs = false;
+    for (int body_id = 0; body_id < amrBodyCount; ++body_id) {
+        AmrBody *body = &amrBodies[body_id];
+        if (body->valid && body->lifecycle == AMR_BODY_ACTIVE)
+            vgs_hierarchy_activate_initial_subtree(body->root_node);
+    }
+    if (!vgs_hierarchy_rebuild_active_masses()) return false;
+    return vgs_hierarchy_sync_dormant_particles();
+}
+
+static float vgs_adaptive_threshold_for_node(const VgsHierarchyNode *node)
+{
+    // The plotted threshold is for the root. Each halving of edge length
+    // multiplies the curvature threshold by the configured level factor.
+    if (!node || node->rest_edge <= 0.0f)
+        return VGS_ADAPTIVE_CURVATURE_THRESHOLD;
+    int root = amr_root_node_for_body(node->body_id);
+    if (root < 0) root = 0;
+    float edge_ratio = vgsHierarchy.nodes[root].rest_edge / node->rest_edge;
+#if VGS_ADAPTIVE_THRESHOLD_LEVEL_FACTOR == 4
+    edge_ratio *= edge_ratio;
+#endif
+    return VGS_ADAPTIVE_CURVATURE_THRESHOLD * edge_ratio;
+}
+
+static bool vgs_adaptive_exceeds_refine_deformation(Particle *const particles[8],
+                                                    float rest_edge, int body_id)
+{
+    float level_fraction = 0.0f;
+    int root = amr_root_node_for_body(body_id);
+    int levels = body_id >= 0 && body_id < amrBodyCount ? amrBodies[body_id].levels
+                                                        : vgsHierarchy.levels;
+    if (root >= 0 && levels > 0 && rest_edge > 0.0f) {
+        float edge_ratio = vgsHierarchy.nodes[root].rest_edge / rest_edge;
+        level_fraction = log2f(fmaxf(1.0f, edge_ratio)) /
+                         (float)levels;
+        level_fraction = fminf(1.0f, fmaxf(0.0f, level_fraction));
+    }
+    float deformation_fraction = vgsAdaptiveDeformationCoarseFraction +
+        level_fraction * (vgsAdaptiveDeformationFineFraction -
+                          vgsAdaptiveDeformationCoarseFraction);
+    Vector3 corners[8];
+    for (int c = 0; c < 8; ++c) corners[c] = particles[c]->pos;
+    VgsDeformation deformation = measure_vgs_deformation(corners, rest_edge);
+    return deformation.max_abs_strain >
+               deformation_fraction * STRAIN_BREAK_THRESHOLD ||
+           deformation.max_abs_shear >
+               deformation_fraction * SHEAR_BREAK_THRESHOLD;
+}
+
+static bool vgs_adaptive_node_deformed(const VgsHierarchyNode *node)
+{
+    Vector3 corners[8]; if(!vgs_node_corners(node,false,corners))return false;
+    float level_fraction=0;int root=amr_root_node_for_body(node->body_id);
+    int levels=node->body_id>=0&&node->body_id<amrBodyCount?amrBodies[node->body_id].levels:vgsHierarchy.levels;
+    if(root>=0&&levels>0)level_fraction=clampf(log2f(fmaxf(1.0f,vgsHierarchy.nodes[root].rest_edge/node->rest_edge))/(float)levels,0,1);
+    float fraction=vgsAdaptiveDeformationCoarseFraction+level_fraction*(vgsAdaptiveDeformationFineFraction-vgsAdaptiveDeformationCoarseFraction);
+    VgsDeformation d=measure_vgs_deformation(corners,node->rest_edge);
+    return d.max_abs_strain>fraction*STRAIN_BREAK_THRESHOLD||d.max_abs_shear>fraction*SHEAR_BREAK_THRESHOLD;
+}
+
+static bool vgs_hierarchy_adapt(bool use_deformation)
+{
+    if (!vgsHierarchy.adaptive) return true;
+    uint8_t *refine = calloc((size_t)vgsHierarchy.node_count, 1);
+    uint8_t *coarsen = calloc((size_t)vgsHierarchy.node_count, 1);
+    if (!refine || !coarsen) { free(refine); free(coarsen); return false; }
+    for (int i = 0; i < vgsHierarchy.node_count; ++i) {
+        VgsHierarchyNode *node = &vgsHierarchy.nodes[i];
+        if (node->body_id >= 0 &&
+            amrBodies[node->body_id].lifecycle != AMR_BODY_ACTIVE) continue;
+        if (!node->active || node->occupancy == VGS_OCCUPANCY_EMPTY) continue;
+        if (!vgs_node_representation_active(node)) {
+            refine[i] = vgs_node_has_dormant_children(node);
+            continue;
+        }
+        bool has_children = vgs_node_has_active_children(node);
+        // Fracture removes this node's constraints, not its material.  Expose
+        // one child level so descendants take over mass and can fracture
+        // independently.  The broken parent remains a topology ancestor.
+        if (!node->vgs_enabled) {
+            if (vgs_node_has_dormant_children(node)) refine[i] = 1;
+            continue;
+        }
+        float own = vgsHierarchy.node_history[i].curvature;
+        float threshold = vgs_adaptive_threshold_for_node(node);
+        bool own_deformed = use_deformation && vgs_adaptive_node_deformed(node);
+        if (!has_children) {
+            refine[i] = node->force_refined || (!node->refinement_floor && (own > threshold || own_deformed));
+            continue;
+        }
+        float child_mean = 0.0f; int child_count = 0;
+        bool active_grandchildren = false;
+        bool broken_child = false;
+        bool deformed_child = false;
+        for (int c = 0; c < 8; ++c) {
+            int child = node->children[c];
+            if (child == VGS_CHILD_EMPTY) continue;
+            ++child_count;
+            if (!vgs_child_enabled(child)) broken_child = true;
+            child_mean += child >= 0 ? vgsHierarchy.node_history[child].curvature :
+                vgsHierarchy.leaf_history[-child - 1].curvature;
+            if (use_deformation && child >= 0) {
+                VgsHierarchyNode *child_node = &vgsHierarchy.nodes[child];
+                if (vgs_adaptive_node_deformed(child_node))
+                    deformed_child = true;
+            } else if (use_deformation) {
+                Voxel *child_voxel = &voxels[-child - 1];
+                if (vgs_adaptive_exceeds_refine_deformation(child_voxel->particles,
+                                                             child_voxel->rest_edge,
+                                                             child_voxel->amr_body_id))
+                    deformed_child = true;
+            }
+            if (child >= 0 && vgs_node_has_active_children(&vgsHierarchy.nodes[child]))
+                active_grandchildren = true;
+        }
+        if (child_count) child_mean /= (float)child_count;
+        coarsen[i] = !node->force_refined && !own_deformed && !deformed_child && own < threshold &&
+                     child_mean < VGS_ADAPTIVE_THRESHOLD_LEVEL_FACTOR * threshold &&
+                     !active_grandchildren && !broken_child;
+    }
+    // A child selected from the old snapshot cannot refine under a parent
+    // that is being coarsened in this same topology update.
+    for (int i = 0; i < vgsHierarchy.node_count; ++i) {
+        int parent = vgsHierarchy.nodes[i].parent;
+        if (parent >= 0 && coarsen[parent]) refine[i] = 0;
+    }
+    bool changed = false;
+    for (int i = vgsHierarchy.node_count - 1; i >= 0; --i)
+        if (coarsen[i]) { vgs_hierarchy_transfer_coarsen(&vgsHierarchy.nodes[i]); changed = true; }
+    for (int i = 0; i < vgsHierarchy.node_count; ++i)
+        if (refine[i]) { vgs_hierarchy_transfer_refine(&vgsHierarchy.nodes[i], true); changed = true; }
+    free(refine); free(coarsen);
+    if (changed && !vgs_hierarchy_rebuild_active_masses()) return false;
+    return true;
+}
+
+static bool amr_voxel_is_body_candidate(int world)
+{
+    if (world < 0 || world >= voxel_count) return false;
+    Voxel *v = &voxels[world];
+    bool unowned = v->amr_body_id == -1;
+    bool stale_fallback = v->amr_body_id == -2 &&
+        v->amr_leaf_slot != (int)collisionMetadataGeneration;
+    return v->simulate && !v->golemOwned && !v->goliathProjectile && v->type == 0 && !v->isBullet && v->glueEligible &&
+           (unowned || stale_fallback) && v->rest_edge > VGS_EPS;
+}
+
+static bool amr_initialize_new_body(int body_id)
+{
+    if (body_id < 0 || body_id >= amrBodyCount) return false;
+    AmrBody *body = &amrBodies[body_id];
+    if (!body->valid || body->node_count <= 0) return false;
+    double source_mass = 0.0;
+    uint8_t *seen = calloc((size_t)particle_pool_count, 1);
+    if (!seen) return false;
+    for (int slot = 0; slot < body->leaf_capacity; ++slot) {
+        int world = body->leaf_voxel_ids[slot];
+        if (world < 0 || world >= voxel_count) continue;
+        for (int c = 0; c < 8; ++c) {
+            Particle *particle = voxels[world].particles[c];
+            ptrdiff_t id = particle - particles_pool;
+            if (id < 0 || id >= particle_pool_count || seen[id]) continue;
+            seen[id] = 1;
+            if (particle->base_inv_mass > 0.0f)
+                source_mass += 1.0 / particle->base_inv_mass;
+        }
+    }
+    free(seen);
+    double volume = (double)body->leaf_count * pbdSolidVoxelSize *
+                    pbdSolidVoxelSize * pbdSolidVoxelSize;
+    body->mass_density = volume > 0.0 ? (float)(source_mass / volume) : 0.0f;
+    if (!(body->mass_density > 0.0f) || !isfinite(body->mass_density)) return false;
+    if (amrBodyCount == 1) vgsHierarchy.mass_density = body->mass_density;
+    for (int i = body->node_start; i < body->node_start + body->node_count; ++i)
+        vgsHierarchy.nodes[i].active = false;
+    amrBodyTethered[body_id] = false;
+    for (int slot = 0; slot < body->leaf_capacity; ++slot) {
+        int world = body->leaf_voxel_ids[slot];
+        if (world >= 0 && world < voxel_count) {
+            voxels[world].simulate_dofs = false;
+            amrBodyTethered[body_id] |= tetherTag[world] != 0;
+        }
+    }
+    body->lifecycle = AMR_BODY_ACTIVE;
+    vgs_hierarchy_activate_initial_subtree(body->root_node);
+    vgsHierarchy.adaptive = true;
+    return true;
+}
+
+static bool amr_build_body_from_cluster(const int *cluster, int count)
+{
+    bool diagnostics = getenv("FPS_AMR_BODY_DIAGNOSTICS") != NULL;
+    if (!cluster || count < 2 || amrBodyCount >= MAX_AMR_BODIES) {
+        if (diagnostics) fprintf(stderr, "amr-body reject preflight count=%d bodies=%d\n",
+                                 count, amrBodyCount);
+        return false;
+    }
+    int min_cell[3] = {INT_MAX, INT_MAX, INT_MAX};
+    int max_cell[3] = {INT_MIN, INT_MIN, INT_MIN};
+    for (int i = 0; i < count; ++i) {
+        Voxel *v = &voxels[cluster[i]];
+        if (fabsf(v->rest_edge - pbdSolidVoxelSize) > 1e-4f) {
+            if (diagnostics) fprintf(stderr, "amr-body reject edge world=%d edge=%g expected=%g\n",
+                                     cluster[i], v->rest_edge, pbdSolidVoxelSize);
+            return false;
+        }
+        int cell[3] = {INT_MAX, INT_MAX, INT_MAX};
+        for (int c = 0; c < 8; ++c) {
+            cell[0] = cell[0] < v->particles[c]->rest_cell_x
+                ? cell[0] : v->particles[c]->rest_cell_x;
+            cell[1] = cell[1] < v->particles[c]->rest_cell_y
+                ? cell[1] : v->particles[c]->rest_cell_y;
+            cell[2] = cell[2] < v->particles[c]->rest_cell_z
+                ? cell[2] : v->particles[c]->rest_cell_z;
+        }
+        // Corners live on the half-edge rest grid, so every leaf origin is even.
+        if ((cell[0] & 1) || (cell[1] & 1) || (cell[2] & 1)) {
+            if (diagnostics) fprintf(stderr, "amr-body reject rest-grid world=%d cell=%d,%d,%d\n",
+                                     cluster[i], cell[0], cell[1], cell[2]);
+            return false;
+        }
+        for (int a = 0; a < 3; ++a) {
+            cell[a] /= 2;
+            if (cell[a] < min_cell[a]) min_cell[a] = cell[a];
+            if (cell[a] > max_cell[a]) max_cell[a] = cell[a];
+        }
+    }
+    int extent = 1;
+    for (int a = 0; a < 3; ++a) {
+        int span = max_cell[a] - min_cell[a] + 1;
+        if (span > extent) extent = span;
+    }
+    int side = 1;
+    while (side < extent && side <= AMR_GAMEPLAY_GRID_SIDE) side <<= 1;
+    if (side < 2 || side > AMR_GAMEPLAY_GRID_SIDE || count > AMR_MAX_BODY_LEAVES) {
+        if (diagnostics) fprintf(stderr, "amr-body fixed fallback extent=%d side=%d count=%d\n",
+                                 extent, side, count);
+        return false;
+    }
+    size_t capacity = (size_t)side * side * side;
+    int *lattice = malloc(capacity * sizeof(*lattice));
+    if (!lattice) return false;
+    for (size_t i = 0; i < capacity; ++i) lattice[i] = -1;
+    bool okay = true;
+    for (int i = 0; i < count && okay; ++i) {
+        Voxel *v = &voxels[cluster[i]];
+        int x = INT_MAX, y = INT_MAX, z = INT_MAX;
+        for (int c = 0; c < 8; ++c) {
+            if (v->particles[c]->rest_cell_x < x) x = v->particles[c]->rest_cell_x;
+            if (v->particles[c]->rest_cell_y < y) y = v->particles[c]->rest_cell_y;
+            if (v->particles[c]->rest_cell_z < z) z = v->particles[c]->rest_cell_z;
+        }
+        x = x / 2 - min_cell[0]; y = y / 2 - min_cell[1]; z = z / 2 - min_cell[2];
+        size_t slot = (size_t)x + (size_t)side * ((size_t)z + (size_t)side * (size_t)y);
+        if (x < 0 || y < 0 || z < 0 || x >= side || y >= side || z >= side ||
+            lattice[slot] >= 0) {
+            if (diagnostics) fprintf(stderr,
+                "amr-body reject slot world=%d xyz=%d,%d,%d side=%d previous=%d\n",
+                cluster[i], x, y, z, side,
+                (x >= 0 && y >= 0 && z >= 0 && x < side && y < side && z < side)
+                    ? lattice[slot] : -1);
+            okay = false;
+        }
+        else lattice[slot] = cluster[i];
+    }
+    int old_body_count = amrBodyCount;
+    if (okay) okay = vgs_append_hierarchy_from_occupancy(lattice, side, pbdSolidVoxelSize);
+    free(lattice);
+    if (!okay || amrBodyCount != old_body_count + 1) {
+        if (diagnostics) fprintf(stderr, "amr-body reject lattice/build side=%d count=%d okay=%d bodies=%d/%d\n",
+                                 side, count, okay, amrBodyCount, old_body_count + 1);
+        return false;
+    }
+    if (!amr_initialize_new_body(old_body_count)) {
+        amr_retire_body(old_body_count);
+        return false;
+    }
+    return true;
+}
+
+// Reclaim retired body slots and their node ranges at the frame boundary.
+// Build the complete replacement forest before touching any live ownership so
+// allocation or validation failure leaves the old forest usable.
+static bool amr_compact_retired_bodies(void)
+{
+    bool next_tethered[MAX_AMR_BODIES] = { false };
+    int retired_count = 0, live_body_count = 0, live_node_count = 0;
+    for (int body_id = 0; body_id < amrBodyCount; ++body_id) {
+        const AmrBody *body = &amrBodies[body_id];
+        if (!body->valid || body->lifecycle == AMR_BODY_RETIRED) {
+            ++retired_count;
+            continue;
+        }
+        if (body->node_start < 0 || body->node_count <= 0 ||
+            body->node_start > vgsHierarchy.node_count - body->node_count)
+            return false;
+        ++live_body_count;
+        live_node_count += body->node_count;
+    }
+    if (retired_count == 0) return true;
+
+    int *body_map = malloc((size_t)(amrBodyCount > 0 ? amrBodyCount : 1) *
+                           sizeof(*body_map));
+    int *node_map = malloc((size_t)(vgsHierarchy.node_count > 0 ?
+                           vgsHierarchy.node_count : 1) * sizeof(*node_map));
+    AmrBody *next_bodies = calloc((size_t)(live_body_count > 0 ? live_body_count : 1),
+                                  sizeof(*next_bodies));
+    VgsHierarchyNode *next_nodes = live_node_count > 0
+        ? calloc((size_t)live_node_count, sizeof(*next_nodes)) : NULL;
+    VgsCurvatureHistory *next_history = live_node_count > 0
+        ? calloc((size_t)live_node_count, sizeof(*next_history)) : NULL;
+    if (!body_map || !node_map || !next_bodies ||
+        (live_node_count > 0 && (!next_nodes || !next_history))) {
+        free(body_map); free(node_map); free(next_bodies);
+        free(next_nodes); free(next_history);
+        return false;
+    }
+    for (int i = 0; i < amrBodyCount; ++i) body_map[i] = -1;
+    for (int i = 0; i < vgsHierarchy.node_count; ++i) node_map[i] = -1;
+
+    bool valid = true;
+    int next_body_id = 0, next_node_id = 0;
+    for (int body_id = 0; body_id < amrBodyCount && valid; ++body_id) {
+        const AmrBody *old = &amrBodies[body_id];
+        if (!old->valid || old->lifecycle == AMR_BODY_RETIRED) continue;
+        int new_start = next_node_id;
+        body_map[body_id] = next_body_id;
+        next_tethered[next_body_id] = amrBodyTethered[body_id];
+        next_bodies[next_body_id] = *old;
+        next_bodies[next_body_id].node_start = new_start;
+        next_bodies[next_body_id].root_node = new_start +
+            (old->root_node - old->node_start);
+        if (old->root_node < old->node_start ||
+            old->root_node >= old->node_start + old->node_count) {
+            valid = false;
+            break;
+        }
+        for (int level = 0; level < old->levels; ++level) {
+            int relative = old->level_start[level] - old->node_start;
+            if (relative < 0 || relative > old->node_count - old->level_count[level]) {
+                valid = false;
+                break;
+            }
+            next_bodies[next_body_id].level_start[level] = new_start + relative;
+        }
+        for (int offset = 0; valid && offset < old->node_count; ++offset) {
+            int old_node = old->node_start + offset;
+            int new_node = new_start + offset;
+            node_map[old_node] = new_node;
+            next_nodes[new_node] = vgsHierarchy.nodes[old_node];
+            next_history[new_node] = vgsHierarchy.node_history[old_node];
+        }
+        next_node_id += old->node_count;
+        ++next_body_id;
+    }
+
+    for (int old_node = 0; old_node < vgsHierarchy.node_count && valid; ++old_node) {
+        int new_node = node_map[old_node];
+        if (new_node < 0) continue;
+        VgsHierarchyNode *node = &next_nodes[new_node];
+        if (node->body_id < 0 || node->body_id >= amrBodyCount ||
+            body_map[node->body_id] < 0) {
+            valid = false;
+            break;
+        }
+        node->body_id = body_map[node->body_id];
+        if (node->parent >= 0) {
+            if (node->parent >= vgsHierarchy.node_count || node_map[node->parent] < 0) {
+                valid = false;
+                break;
+            }
+            node->parent = node_map[node->parent];
+        }
+        for (int c = 0; c < 8; ++c) {
+            int child = node->children[c];
+            if (child >= 0) {
+                if (child >= vgsHierarchy.node_count || node_map[child] < 0) {
+                    valid = false;
+                    break;
+                }
+                node->children[c] = node_map[child];
+            } else if (child != VGS_CHILD_EMPTY) {
+                int world = -child - 1;
+                if (world < 0 || world >= voxel_count) {
+                    valid = false;
+                    break;
+                }
+            }
+        }
+    }
+
+    for (int new_body = 0; new_body < live_body_count && valid; ++new_body) {
+        const AmrBody *body = &next_bodies[new_body];
+        for (int slot = 0; slot < body->leaf_capacity; ++slot) {
+            int world = body->leaf_voxel_ids ? body->leaf_voxel_ids[slot] : -1;
+            if (world < 0) continue;
+            if (world >= voxel_count || voxels[world].amr_body_id < 0 ||
+                voxels[world].amr_body_id >= amrBodyCount ||
+                body_map[voxels[world].amr_body_id] != new_body ||
+                voxels[world].amr_leaf_slot != slot) {
+                valid = false;
+                break;
+            }
+        }
+    }
+    // Embedding rows contain particle pointers. Retired rows must leave the
+    // forest before those particle slots can be recycled into another body.
+    int relation_count = 0;
+    for (int i = 0; valid && i < live_node_count; ++i) {
+        VgsHierarchyNode *node = &next_nodes[i];
+        if (node->embedding_count < 0 || node->embedding_begin < 0 ||
+            node->embedding_count > vgsHierarchy.embedding_relation_count - node->embedding_begin) {
+            valid = false;
+            break;
+        }
+        relation_count += node->embedding_count;
+    }
+    VgsEmbeddingRelation *relations = NULL;
+    if (valid && relation_count) {
+        relations = malloc((size_t)relation_count * sizeof(*relations));
+        if (!relations) valid = false;
+    }
+    if (!valid) {
+        free(body_map); free(node_map); free(next_bodies);
+        free(next_nodes); free(next_history);
+        return false;
+    }
+
+    int next_relation = 0;
+    for (int i = 0; i < live_node_count; ++i) {
+        VgsHierarchyNode *node = &next_nodes[i];
+        if (node->embedding_count) {
+            memcpy(relations + next_relation, vgsHierarchy.embedding_relations + node->embedding_begin,
+                   (size_t)node->embedding_count * sizeof(*relations));
+        }
+        node->embedding_begin = next_relation;
+        next_relation += node->embedding_count;
+    }
+    free(vgsHierarchy.embedding_relations);
+    vgsHierarchy.embedding_relations = relations;
+    vgsHierarchy.embedding_relation_count = vgsHierarchy.embedding_relation_capacity = relation_count;
+    if (!live_body_count) vgsHierarchy.adaptive = false;
+    for (int world = 0; world < voxel_count; ++world) {
+        int old_body = voxels[world].amr_body_id;
+        if (old_body >= 0 && old_body < amrBodyCount && body_map[old_body] >= 0)
+            voxels[world].amr_body_id = body_map[old_body];
+    }
+    for (int body_id = 0; body_id < amrBodyCount; ++body_id)
+        if (!amrBodies[body_id].valid ||
+            amrBodies[body_id].lifecycle == AMR_BODY_RETIRED)
+            free(amrBodies[body_id].leaf_voxel_ids);
+
+    free(vgsHierarchy.nodes);
+    free(vgsHierarchy.node_history);
+    vgsHierarchy.nodes = next_nodes;
+    vgsHierarchy.node_history = next_history;
+    vgsHierarchy.node_count = live_node_count;
+    vgsHierarchy.leaf_count = 0;
+    vgsHierarchy.leaf_capacity = 0;
+    vgsHierarchy.full_node_count = 0;
+    vgsHierarchy.partial_node_count = 0;
+    vgsHierarchy.empty_node_count = 0;
+    vgsHierarchy.forced_refined_node_count = 0;
+    vgsHierarchy.real_corner_refs = 0;
+    vgsHierarchy.virtual_corner_refs = 0;
+    vgsHierarchy.partial_terminal_count = 0;
+    memset(vgsHierarchy.embedding_rank_histogram,0,sizeof(vgsHierarchy.embedding_rank_histogram));
+    memset(vgsHierarchy.level_start, 0, sizeof(vgsHierarchy.level_start));
+    memset(vgsHierarchy.level_count, 0, sizeof(vgsHierarchy.level_count));
+    vgsHierarchy.levels = live_body_count > 0 ? next_bodies[0].levels : 0;
+    if (live_body_count > 0) {
+        memcpy(vgsHierarchy.level_start, next_bodies[0].level_start,
+               sizeof(vgsHierarchy.level_start));
+        memcpy(vgsHierarchy.level_count, next_bodies[0].level_count,
+               sizeof(vgsHierarchy.level_count));
+    }
+    for (int body_id = 0; body_id < live_body_count; ++body_id) {
+        vgsHierarchy.leaf_count += next_bodies[body_id].leaf_count;
+        vgsHierarchy.leaf_capacity += next_bodies[body_id].leaf_capacity;
+    }
+    for (int i = 0; i < live_node_count; ++i) {
+        VgsHierarchyNode *node = &next_nodes[i];
+        if (node->occupancy == VGS_OCCUPANCY_FULL) ++vgsHierarchy.full_node_count;
+        else if (node->occupancy == VGS_OCCUPANCY_PARTIAL) ++vgsHierarchy.partial_node_count;
+        else ++vgsHierarchy.empty_node_count;
+        vgsHierarchy.forced_refined_node_count += node->force_refined ? 1 : 0;
+        int real = vgs_real_corner_count(node->real_corner_mask);
+        vgsHierarchy.real_corner_refs += real;
+        vgsHierarchy.virtual_corner_refs += 8 - real;
+        if(node->partial_coarsenable){++vgsHierarchy.partial_terminal_count;
+            if(node->embedding_rank<=8)++vgsHierarchy.embedding_rank_histogram[node->embedding_rank];}
+    }
+    memset(amrBodies, 0, sizeof(amrBodies));
+    memset(amrBodyTethered, 0, sizeof(amrBodyTethered));
+    if (live_body_count > 0)
+        memcpy(amrBodies, next_bodies, (size_t)live_body_count * sizeof(*next_bodies));
+    if (live_body_count > 0)
+        memcpy(amrBodyTethered, next_tethered,
+               (size_t)live_body_count * sizeof(*next_tethered));
+    amrBodyCount = live_body_count;
+    ++vgsHierarchy.compaction_count;
+    ++vgsHierarchy.topology_generation;
+    collisionTopologyDirty = true;
+
+    free(body_map); free(node_map); free(next_bodies);
+    return true;
+}
+
+// Frame-boundary registry maintenance.  Glue connectivity is already rebuilt
+// here, so a body whose leaves now have different collision groups is split
+// without any extra GPU synchronization.
+static bool amr_reconcile_body_registry(void)
+{
+    bool mass_changed = false;
+    if (vgsHierarchy.leaf_history && vgsHierarchy.leaf_history_capacity < voxel_count) {
+        VgsCurvatureHistory *history = realloc(vgsHierarchy.leaf_history,
+            (size_t)voxel_count * sizeof(*history));
+        if (!history) return false;
+        memset(history + vgsHierarchy.leaf_history_capacity, 0,
+               (size_t)(voxel_count - vgsHierarchy.leaf_history_capacity) * sizeof(*history));
+        vgsHierarchy.leaf_history = history;
+        vgsHierarchy.leaf_history_capacity = voxel_count;
+    }
+    for (int body_id = 0; body_id < amrBodyCount; ++body_id) {
+        AmrBody *body = &amrBodies[body_id];
+        if (!body->valid || body->lifecycle == AMR_BODY_RETIRED) continue;
+        bool split = false, any_awake = false, any_leaf = false;
+        int first_leaf = -1, valid_leaf_count = 0;
+        for (int slot = 0; slot < body->leaf_capacity; ++slot) {
+            int world = body->leaf_voxel_ids[slot];
+            if (world < 0 || world >= voxel_count || voxels[world].amr_body_id != body_id)
+                continue;
+            any_leaf = true;
+            if (first_leaf < 0) first_leaf = world;
+            ++valid_leaf_count;
+            any_awake |= !voxels[world].sleeping;
+        }
+        if (first_leaf >= 0 && valid_leaf_count > 1) {
+            memset(sleepClusterVisited, 0, (size_t)voxel_count);
+            int head = 0, tail = 0;
+            glueClusterIndices[tail++] = first_leaf;
+            sleepClusterVisited[first_leaf] = 1;
+            while (head < tail) {
+                int world = glueClusterIndices[head++];
+                int neighbors[MAX_FACE_NEIGHBORS];
+                int neighbor_count = gather_glued_neighbors_symmetric(
+                    world, neighbors, MAX_FACE_NEIGHBORS);
+                for (int n = 0; n < neighbor_count; ++n) {
+                    int next = neighbors[n];
+                    if (next < 0 || next >= voxel_count || sleepClusterVisited[next] ||
+                        voxels[next].amr_body_id != body_id) continue;
+                    sleepClusterVisited[next] = 1;
+                    glueClusterIndices[tail++] = next;
+                }
+            }
+            split = tail != valid_leaf_count;
+            // Existing adaptive diagnostics intentionally keep one persistent
+            // hierarchy so their per-level assertions remain comparable.
+            // Gameplay performs the frame-boundary island split below.
+            if (debug_run_requested() && debugAdaptiveOctree) split = false;
+        }
+        if (!any_leaf || split) {
+            amr_retire_body(body_id);
+            mass_changed = true;
+            continue;
+        }
+        AmrBodyLifecycle next = any_awake ? AMR_BODY_ACTIVE : AMR_BODY_SLEEPING;
+        if (next != body->lifecycle) {
+            body->lifecycle = next;
+            ++vgsHierarchy.topology_generation;
+            mass_changed = true;
+        }
+    }
+
+    if (!amr_compact_retired_bodies()) return false;
+
+    ensure_dynamic_voxels();
+    if (!amrBodyCount && dynamic_voxel_count < amrMinGroup) return true;
+    uint8_t *visited = calloc((size_t)voxel_count, 1);
+    int *cluster = malloc((size_t)voxel_count * sizeof(*cluster));
+    if (!visited || !cluster) { free(visited); free(cluster); return false; }
+    for (int i = 0; i < dynamic_voxel_count; ++i) {
+        int seed = dynamic_voxels[i];
+        if (visited[seed] || !amr_voxel_is_body_candidate(seed)) continue;
+        int head = 0, tail = 0;
+        cluster[tail++] = seed; visited[seed] = 1;
+        while (head < tail) {
+            int world = cluster[head++];
+            int neighbors[MAX_FACE_NEIGHBORS];
+            int neighbor_count = gather_glued_neighbors_symmetric(
+                world, neighbors, MAX_FACE_NEIGHBORS);
+            for (int n = 0; n < neighbor_count; ++n) {
+                int next = neighbors[n];
+                if (next < 0 || next >= voxel_count || visited[next] ||
+                    !amr_voxel_is_body_candidate(next)) continue;
+                visited[next] = 1;
+                cluster[tail++] = next;
+            }
+        }
+        if (tail < amrMinGroup || !amr_build_body_from_cluster(cluster, tail)) {
+            // -2 is a stable fixed-scale fallback.  A later topology split or
+            // activation may clear this marker when it forms a new component.
+            for (int i = 0; i < tail; ++i) {
+                voxels[cluster[i]].amr_body_id = -2;
+                voxels[cluster[i]].amr_leaf_slot = (int)collisionMetadataGeneration;
+            }
+        } else {
+            mass_changed = true;
+        }
+    }
+    free(visited); free(cluster);
+    if (mass_changed && vgsHierarchy.adaptive) {
+        if (!vgs_hierarchy_rebuild_active_masses()) return false;
+        collisionTopologyDirty = true;
+    }
+    return true;
+}
+
+static void gather_vgs_hierarchy_range(int start, int end, int worker_id, void *user) {
+    (void)worker_id;
+    int base = *(int *)user;
+    for (int i = start; i < end; ++i) {
+        VgsHierarchyNode *node = &vgsHierarchy.nodes[base + i];
+        if (!vgs_node_constraints_enabled(node)) continue;
+        if(node->occupancy==VGS_OCCUPANCY_PARTIAL)
+            gather_partial_shape_constraints(node);
+        else gather_shape_constraints(node->particles, node->rest_edge, node->rest_volume, true, NULL);
+        uint8_t mask = vgsHierarchy.adaptive ? vgs_terminal_child_mask(node) :
+            vgs_enabled_child_mask(node);
+        if (node->occupancy == VGS_OCCUPANCY_PARTIAL && node->partial_coarsenable &&
+            !vgs_node_has_active_children(node))
+            gather_hierarchy_weld_constraints(node, 0xffu, false);
+        else if (mask) gather_hierarchy_weld_constraints(node, mask,
+                                                    !vgsHierarchy.adaptive && mask == 0xffu);
+    }
+}
+
+typedef struct CpuAabbProxy {
+    Particle *particle[8];
+    float previous_min[3], previous_max[3];
+    float predicted_min[3], predicted_max[3];
+    float rest_edge;
+    int body;
+    bool valid;
+    bool amr_owned;
+    bool query;
+} CpuAabbProxy;
+static const VgsEmbeddingRelation *cpu_partial_relation_for_particle(
+    const Particle *particle, const VgsHierarchyNode **owner);
+
+static CpuAabbProxy *cpuAabbProxies;
+static CpuAabbProxy *cpuAabbNodeBounds;
+static int cpuAabbProxyCount;
+static int cpuAabbProxyCapacity;
+static int cpuAabbNodeCapacity;
+static int cpuAabbLeafParent[MAX_VOXELS];
+static uint64_t cpuAabbCandidates;
+static uint64_t cpuAabbContacts;
+static uint64_t cpuAabbNodeVisits;
+static uint64_t cpuAabbBoundsRejects;
+static uint64_t cpuAabbEmptyRejects;
+static uint32_t cpuAabbMaxStack;
+static uint32_t cpuAabbOverflow;
+static uint64_t cpuPartialCollisionRedirections;
+
+static bool cpu_aabb_collisions_enabled(void) {
+    return vgsHierarchy.adaptive && vgsHierarchy.node_count > 0 &&
+           getenv("FPS_AMR_COLLISION_PARTICLES") == NULL;
+}
+
+static bool cpu_aabb_hash_enabled(void) {
+    return cpu_aabb_collisions_enabled() && getenv("FPS_AMR_COLLISION_HASH") != NULL;
+}
+
+static bool cpu_sphere_tree_enabled(void) {
+    return cpu_aabb_collisions_enabled() && !cpu_aabb_hash_enabled() &&
+           getenv("FPS_AMR_COLLISION_AABB") == NULL;
+}
+
+static bool cpu_particle_is_aabb_covered(const Particle *particle) {
+    ptrdiff_t id = particle ? particle - particles_pool : -1;
+    return id >= 0 && id < particle_pool_count && cpu_aabb_covered[id] != 0;
+}
+
+static bool cpu_aabb_reserve(int count) {
+    if (count <= cpuAabbProxyCapacity) return true;
+    int capacity = cpuAabbProxyCapacity ? cpuAabbProxyCapacity : 256;
+    while (capacity < count) capacity *= 2;
+    CpuAabbProxy *next = realloc(cpuAabbProxies, (size_t)capacity * sizeof(*next));
+    if (!next) return false;
+    cpuAabbProxies = next;
+    cpuAabbProxyCapacity = capacity;
+    return true;
+}
+
+static bool cpu_aabb_reserve_nodes(int count) {
+    if (count <= cpuAabbNodeCapacity) return true;
+    CpuAabbProxy *next = realloc(cpuAabbNodeBounds, (size_t)count * sizeof(*next));
+    if (!next) return false;
+    cpuAabbNodeBounds = next;
+    cpuAabbNodeCapacity = count;
+    return true;
+}
+
+static bool cpu_aabb_fill(CpuAabbProxy *proxy, Particle *const particles[8],
+                          float rest_edge, int fallback_body, bool cover) {
+    memset(proxy, 0, sizeof(*proxy));
+    proxy->rest_edge = rest_edge;
+    proxy->body = fallback_body;
+    for (int axis = 0; axis < 3; ++axis) {
+        proxy->previous_min[axis] = proxy->predicted_min[axis] = FLT_MAX;
+        proxy->previous_max[axis] = proxy->predicted_max[axis] = -FLT_MAX;
+    }
+    for (int corner = 0; corner < 8; ++corner) {
+        Particle *particle = particles[corner];
+        if (!particle) return false;
+        proxy->particle[corner] = particle;
+        if (corner == 0 && particle->collision_group >= 0)
+            proxy->body = particle->collision_group;
+        ptrdiff_t id = particle - particles_pool;
+        if (cover && id >= 0 && id < particle_pool_count) cpu_aabb_covered[id] = 1;
+        const float previous[3] = { particle->prev_pos.x, particle->prev_pos.y,
+                                    particle->prev_pos.z };
+        const float predicted[3] = { particle->predicted_pos.x, particle->predicted_pos.y,
+                                     particle->predicted_pos.z };
+        for (int axis = 0; axis < 3; ++axis) {
+            proxy->previous_min[axis] = fminf(proxy->previous_min[axis], previous[axis]);
+            proxy->previous_max[axis] = fmaxf(proxy->previous_max[axis], previous[axis]);
+            proxy->predicted_min[axis] = fminf(proxy->predicted_min[axis], predicted[axis]);
+            proxy->predicted_max[axis] = fmaxf(proxy->predicted_max[axis], predicted[axis]);
+        }
+    }
+    proxy->valid = true;
+    return true;
+}
+
+static bool cpu_aabb_append(Particle *const particles[8], float rest_edge,
+                            int fallback_body, bool amr_owned, bool query,
+                            bool cover) {
+    if (!cpu_aabb_reserve(cpuAabbProxyCount + 1)) return false;
+    CpuAabbProxy *proxy = &cpuAabbProxies[cpuAabbProxyCount];
+    if (!cpu_aabb_fill(proxy, particles, rest_edge, fallback_body, cover)) return true;
+    proxy->amr_owned = amr_owned;
+    proxy->query = query;
+    ++cpuAabbProxyCount;
+    return true;
+}
+
+static void cpu_aabb_union(CpuAabbProxy *dst, const CpuAabbProxy *src) {
+    if (!src || !src->valid) return;
+    if (!dst->valid) {
+        float edge = dst->rest_edge;
+        *dst = *src;
+        dst->rest_edge = edge;
+        dst->amr_owned = true;
+        dst->query = false;
+        return;
+    }
+    for (int axis = 0; axis < 3; ++axis) {
+        dst->previous_min[axis] = fminf(dst->previous_min[axis], src->previous_min[axis]);
+        dst->previous_max[axis] = fmaxf(dst->previous_max[axis], src->previous_max[axis]);
+        dst->predicted_min[axis] = fminf(dst->predicted_min[axis], src->predicted_min[axis]);
+        dst->predicted_max[axis] = fmaxf(dst->predicted_max[axis], src->predicted_max[axis]);
+    }
+}
+
+static bool cpu_rebuild_aabb_proxies(void) {
+    cpuAabbProxyCount = 0;
+    if (particle_pool_count > 0)
+        memset(cpu_aabb_covered, 0, (size_t)particle_pool_count);
+    if (!cpu_aabb_collisions_enabled()) return true;
+    if (!cpu_aabb_reserve(vgsHierarchy.node_count + active_voxel_count + 1) ||
+        !cpu_aabb_reserve_nodes(vgsHierarchy.node_count)) return false;
+    for (int i = 0; i < voxel_count; ++i) cpuAabbLeafParent[i] = -1;
+    for (int i = 0; i < vgsHierarchy.node_count; ++i)
+        for (int c = 0; c < 8; ++c) {
+            int child = vgsHierarchy.nodes[i].children[c];
+            if (child < 0 && child != VGS_CHILD_EMPTY) {
+                int world = -child - 1;
+                if (world >= 0 && world < voxel_count) cpuAabbLeafParent[world] = i;
+            }
+        }
+    memset(cpuAabbNodeBounds, 0,
+           (size_t)vgsHierarchy.node_count * sizeof(*cpuAabbNodeBounds));
+    for (int i = vgsHierarchy.node_count - 1; i >= 0; --i) {
+        VgsHierarchyNode *node = &vgsHierarchy.nodes[i];
+        CpuAabbProxy *bounds = &cpuAabbNodeBounds[i];
+        bounds->rest_edge = node->rest_edge;
+        bounds->body = 0;
+        bounds->amr_owned = true;
+        if (node->occupancy == VGS_OCCUPANCY_EMPTY) continue;
+        if (node->occupancy == VGS_OCCUPANCY_FULL && node->real_corner_mask == 0xffu)
+            cpu_aabb_fill(bounds, node->particles, node->rest_edge, 0, false);
+        for (int c = 0; c < 8; ++c) {
+            int child = node->children[c];
+            if (child == VGS_CHILD_EMPTY) continue;
+            if (child >= 0) {
+                cpu_aabb_union(bounds, &cpuAabbNodeBounds[child]);
+            } else {
+                int world = -child - 1;
+                if (world < 0 || world >= voxel_count) continue;
+                CpuAabbProxy leaf = {0};
+                if (cpu_aabb_fill(&leaf, voxels[world].particles,
+                                  voxels[world].rest_edge, world + 1, false))
+                    cpu_aabb_union(bounds, &leaf);
+            }
+        }
+    }
+    bool hash_mode = cpu_aabb_hash_enabled();
+    for (int i = 0; i < vgsHierarchy.node_count; ++i) {
+        VgsHierarchyNode *node = &vgsHierarchy.nodes[i];
+        if (!vgs_node_constraints_enabled(node) ||
+            node->occupancy != VGS_OCCUPANCY_FULL || node->real_corner_mask != 0xffu ||
+            vgs_node_has_active_children(node)) continue;
+        int slot = cpuAabbProxyCount;
+        if (!cpu_aabb_append(node->particles, node->rest_edge, 0,
+                             true, false, true)) return false;
+        if (cpuAabbProxyCount > slot && cpuAabbNodeBounds[i].valid) {
+            CpuAabbProxy saved = cpuAabbProxies[slot];
+            cpuAabbProxies[slot] = cpuAabbNodeBounds[i];
+            memcpy(cpuAabbProxies[slot].particle, saved.particle,
+                   sizeof(saved.particle));
+            cpuAabbProxies[slot].body = saved.body;
+            cpuAabbProxies[slot].amr_owned = true;
+        }
+    }
+    for (int slot = 0; slot < active_voxel_count; ++slot) {
+        int id = active_voxels[slot];
+        Voxel *voxel = &voxels[id];
+        bool embedded=cpu_partial_relation_for_particle(voxel->particles[0],NULL)!=NULL;
+        if ((!voxel->simulate_dofs&&!embedded) || !voxel->vgs_active || voxel->isBullet || voxel->type != 0)
+            continue;
+        bool amr_owned = cpuAabbLeafParent[id] >= 0;
+        if (!cpu_aabb_append(voxel->particles, voxel->rest_edge, id + 1,
+                             amr_owned, !amr_owned,
+                             amr_owned || hash_mode)) return false;
+    }
+    return true;
+}
+
+static float cpu_aabb_weight(int corner, const float uvw[3]) {
+    return ((corner & 1) ? uvw[0] : 1.0f - uvw[0]) *
+           ((corner & 2) ? uvw[1] : 1.0f - uvw[1]) *
+           ((corner & 4) ? uvw[2] : 1.0f - uvw[2]);
+}
+
+static bool cpu_aabb_contact(const CpuAabbProxy *a, const CpuAabbProxy *b,
+                             float normal[3], float *depth, float *toi,
+                             float amin[3], float amax[3],
+                             float bmin[3], float bmax[3]) {
+    const float skin = fmaxf(1e-4f, 0.002f * VOXEL_SIZE);
+    float overlap[3], ac[3], bc[3];
+    bool current = true;
+    for (int axis = 0; axis < 3; ++axis) {
+        overlap[axis] = fminf(a->predicted_max[axis], b->predicted_max[axis]) -
+                        fmaxf(a->predicted_min[axis], b->predicted_min[axis]);
+        ac[axis] = 0.5f * (a->predicted_min[axis] + a->predicted_max[axis]);
+        bc[axis] = 0.5f * (b->predicted_min[axis] + b->predicted_max[axis]);
+        if (overlap[axis] < -skin) current = false;
+    }
+    memset(normal, 0, 3 * sizeof(*normal));
+    if (current) {
+        int axis = overlap[1] < overlap[0] ? 1 : 0;
+        if (overlap[2] < overlap[axis]) axis = 2;
+        normal[axis] = ac[axis] < bc[axis] ? -1.0f : 1.0f;
+        *depth = fmaxf(overlap[axis] + skin, skin);
+        *toi = 1.0f;
+        memcpy(amin, a->predicted_min, 3 * sizeof(float));
+        memcpy(amax, a->predicted_max, 3 * sizeof(float));
+        memcpy(bmin, b->predicted_min, 3 * sizeof(float));
+        memcpy(bmax, b->predicted_max, 3 * sizeof(float));
+        return true;
+    }
+    float start[3], travel[3], extent[3];
+    float entry = 0.0f, exit = 1.0f;
+    int hit_axis = -1;
+    for (int axis = 0; axis < 3; ++axis) {
+        float a0 = 0.5f * (a->previous_min[axis] + a->previous_max[axis]);
+        float b0 = 0.5f * (b->previous_min[axis] + b->previous_max[axis]);
+        start[axis] = a0 - b0;
+        travel[axis] = (ac[axis] - a0) - (bc[axis] - b0);
+        extent[axis] = fmaxf(0.5f * (a->previous_max[axis] - a->previous_min[axis]),
+                             0.5f * (a->predicted_max[axis] - a->predicted_min[axis])) +
+                       fmaxf(0.5f * (b->previous_max[axis] - b->previous_min[axis]),
+                             0.5f * (b->predicted_max[axis] - b->predicted_min[axis])) + skin;
+        if (fabsf(travel[axis]) < 1e-8f) {
+            if (fabsf(start[axis]) > extent[axis]) return false;
+            continue;
+        }
+        float t0 = (-extent[axis] - start[axis]) / travel[axis];
+        float t1 = ( extent[axis] - start[axis]) / travel[axis];
+        if (t0 > t1) { float swap = t0; t0 = t1; t1 = swap; }
+        if (t0 > entry) { entry = t0; hit_axis = axis; }
+        exit = fminf(exit, t1);
+        if (entry > exit) return false;
+    }
+    if (hit_axis < 0 || entry < 0.0f || entry > 1.0f) return false;
+    normal[hit_axis] = travel[hit_axis] > 0.0f ? -1.0f : 1.0f;
+    *depth = fmaxf(skin, fabsf(travel[hit_axis]) * (1.0f - entry) + skin);
+    *toi = entry;
+    for (int axis = 0; axis < 3; ++axis) {
+        amin[axis] = mixf(a->previous_min[axis], a->predicted_min[axis], entry);
+        amax[axis] = mixf(a->previous_max[axis], a->predicted_max[axis], entry);
+        bmin[axis] = mixf(b->previous_min[axis], b->predicted_min[axis], entry);
+        bmax[axis] = mixf(b->previous_max[axis], b->predicted_max[axis], entry);
+    }
+    return true;
+}
+
+static void cpu_scatter_aabb_point(CpuAabbProxy *a, CpuAabbProxy *b, bool dynamic_b,
+                                   const float point[3], const float normal[3], float depth) {
+    float auvw[3], buvw[3], aw[8], bw[8];
+    float denominator = 0.0f;
+    for (int axis = 0; axis < 3; ++axis) {
+        float span = fmaxf(a->predicted_max[axis] - a->predicted_min[axis], VGS_EPS);
+        auvw[axis] = clampf((point[axis] - a->predicted_min[axis]) / span, 0.0f, 1.0f);
+        if (dynamic_b) {
+            span = fmaxf(b->predicted_max[axis] - b->predicted_min[axis], VGS_EPS);
+            buvw[axis] = clampf((point[axis] - b->predicted_min[axis]) / span, 0.0f, 1.0f);
+        }
+    }
+    for (int c = 0; c < 8; ++c) {
+        aw[c] = cpu_aabb_weight(c, auvw);
+        denominator += a->particle[c]->inv_mass * aw[c] * aw[c];
+        if (dynamic_b) {
+            bw[c] = cpu_aabb_weight(c, buvw);
+            denominator += b->particle[c]->inv_mass * bw[c] * bw[c];
+        }
+    }
+    if (denominator <= VGS_EPS) return;
+    float lambda = COLLISION_RELAXATION * depth / denominator;
+    Vector3 n = { normal[0], normal[1], normal[2] };
+    for (int c = 0; c < 8; ++c) {
+        float inv_mass = a->particle[c]->inv_mass;
+        if (inv_mass > 0.0f && aw[c] > 0.0f)
+            accumulate_particle_correction(a->particle[c],
+                v_mul(n, lambda * inv_mass * aw[c]), 1.0f);
+        if (dynamic_b) {
+            inv_mass = b->particle[c]->inv_mass;
+            if (inv_mass > 0.0f && bw[c] > 0.0f)
+                accumulate_particle_correction(b->particle[c],
+                    v_mul(n, -lambda * inv_mass * bw[c]), 1.0f);
+        }
+    }
+}
+
+static void cpu_scatter_aabb_manifold(CpuAabbProxy *a, CpuAabbProxy *b, bool dynamic_b,
+                                      const float normal[3], float depth,
+                                      const float amin[3], const float amax[3],
+                                      const float bmin[3], const float bmax[3]) {
+    int axis = fabsf(normal[0]) > 0.5f ? 0 : (fabsf(normal[1]) > 0.5f ? 1 : 2);
+    int t0 = axis == 0 ? 1 : 0;
+    int t1 = axis == 2 ? 1 : 2;
+    float low[3], high[3], point[3];
+    for (int d = 0; d < 3; ++d) {
+        low[d] = fmaxf(amin[d], bmin[d]);
+        high[d] = fminf(amax[d], bmax[d]);
+        if (low[d] > high[d]) low[d] = high[d] = 0.5f * (low[d] + high[d]);
+        point[d] = 0.5f * (low[d] + high[d]);
+    }
+    point[axis] = normal[axis] < 0.0f ? 0.5f * (amax[axis] + bmin[axis])
+                                             : 0.5f * (amin[axis] + bmax[axis]);
+    for (int corner = 0; corner < 4; ++corner) {
+        float q[3] = { point[0], point[1], point[2] };
+        q[t0] = (corner & 1) ? high[t0] : low[t0];
+        q[t1] = (corner & 2) ? high[t1] : low[t1];
+        cpu_scatter_aabb_point(a, b, dynamic_b, q, normal, depth);
+    }
+}
+
+static bool cpu_aabb_swept_overlap(const CpuAabbProxy *a, const CpuAabbProxy *b) {
+    const float skin = fmaxf(1e-4f, 0.002f * VOXEL_SIZE);
+    if (!a || !b || !a->valid || !b->valid) return false;
+    for (int axis = 0; axis < 3; ++axis) {
+        float amin = fminf(a->previous_min[axis], a->predicted_min[axis]) - skin;
+        float amax = fmaxf(a->previous_max[axis], a->predicted_max[axis]) + skin;
+        float bmin = fminf(b->previous_min[axis], b->predicted_min[axis]);
+        float bmax = fmaxf(b->previous_max[axis], b->predicted_max[axis]);
+        if (amax < bmin || bmax < amin) return false;
+    }
+    return true;
+}
+
+static bool cpu_aabb_leaf_proxy(int world, CpuAabbProxy *out) {
+    if (world < 0 || world >= voxel_count || !out) return false;
+    Voxel *voxel = &voxels[world];
+    if (!cpu_aabb_fill(out, voxel->particles, voxel->rest_edge, world + 1, false))
+        return false;
+    out->amr_owned = true;
+    return true;
+}
+
+static void cpu_solve_tree_query(CpuAabbProxy *query) {
+    if (!query || !query->query || vgsHierarchy.node_count <= 0) return;
+    int stack[64]; int stack_count = 1; stack[0] = 0;
+    if (cpuAabbMaxStack < 1u) cpuAabbMaxStack = 1u;
+    while (stack_count > 0) {
+        int entry = stack[--stack_count];
+        ++cpuAabbNodeVisits;
+        CpuAabbProxy leaf = {0};
+        CpuAabbProxy *target = NULL;
+        VgsOccupancy occupancy = VGS_OCCUPANCY_EMPTY;
+        bool descend = false;
+        bool enabled = false;
+        if (entry >= 0) {
+            if (entry >= vgsHierarchy.node_count) { ++cpuAabbEmptyRejects; continue; }
+            VgsHierarchyNode *node = &vgsHierarchy.nodes[entry];
+            occupancy = (VgsOccupancy)node->occupancy;
+            if (occupancy == VGS_OCCUPANCY_EMPTY) {
+                ++cpuAabbEmptyRejects; continue;
+            }
+            target = &cpuAabbNodeBounds[entry];
+            descend = occupancy == VGS_OCCUPANCY_PARTIAL ||
+                      vgs_node_has_active_children(node);
+            enabled = node->active && node->vgs_enabled &&
+                      node->real_corner_mask == 0xffu;
+            if (!cpu_aabb_swept_overlap(query, target)) {
+                ++cpuAabbBoundsRejects; continue;
+            }
+            if (descend) {
+                for (int c = 7; c >= 0; --c) {
+                    int child = node->children[c];
+                    if (child == VGS_CHILD_EMPTY) { ++cpuAabbEmptyRejects; continue; }
+                    if (occupancy != VGS_OCCUPANCY_PARTIAL) {
+                        bool active = child >= 0 ? vgsHierarchy.nodes[child].active
+                                                 : voxels[-child - 1].simulate_dofs;
+                        if (!active) continue;
+                    }
+                    if (stack_count >= 64) { cpuAabbOverflow = 1u; return; }
+                    stack[stack_count++] = child;
+                }
+                if (cpuAabbMaxStack < (uint32_t)stack_count)
+                    cpuAabbMaxStack = (uint32_t)stack_count;
+                continue;
+            }
+        } else {
+            int world = -entry - 1;
+            if (!cpu_aabb_leaf_proxy(world, &leaf)) { ++cpuAabbEmptyRejects; continue; }
+            target = &leaf;
+            occupancy = VGS_OCCUPANCY_FULL;
+            enabled = (voxels[world].simulate_dofs ||
+                       cpu_partial_relation_for_particle(voxels[world].particles[0],NULL)) &&
+                      voxels[world].vgs_active;
+            if (!cpu_aabb_swept_overlap(query, target)) {
+                ++cpuAabbBoundsRejects; continue;
+            }
+        }
+        if (occupancy != VGS_OCCUPANCY_FULL || !enabled || !target ||
+            target->body == query->body) continue;
+        ++cpuAabbCandidates;
+        float normal[3], depth, toi, amin[3], amax[3], bmin[3], bmax[3];
+        if (!cpu_aabb_contact(query, target, normal, &depth, &toi,
+                              amin, amax, bmin, bmax)) continue;
+        cpu_scatter_aabb_manifold(query, target, true, normal, depth,
+                                  amin, amax, bmin, bmax);
+        ++cpuAabbContacts;
+    }
+}
+
+static void cpu_solve_dynamic_aabb_collisions(void) {
+    if (cpuAabbProxyCount <= 0) return;
+    reset_particle_accumulators();
+    if (!cpu_aabb_hash_enabled()) {
+        for (int i = 0; i < cpuAabbProxyCount; ++i)
+            if (cpuAabbProxies[i].query) cpu_solve_tree_query(&cpuAabbProxies[i]);
+    } else for (int i = 0; i < cpuAabbProxyCount; ++i) {
+        for (int j = i + 1; j < cpuAabbProxyCount; ++j) {
+            CpuAabbProxy *a = &cpuAabbProxies[i], *b = &cpuAabbProxies[j];
+            if (a->body == b->body) continue;
+            ++cpuAabbCandidates;
+            float normal[3], depth, toi, amin[3], amax[3], bmin[3], bmax[3];
+            if (!cpu_aabb_contact(a, b, normal, &depth, &toi,
+                                  amin, amax, bmin, bmax)) continue;
+            cpu_scatter_aabb_manifold(a, b, true, normal, depth,
+                                      amin, amax, bmin, bmax);
+            ++cpuAabbContacts;
+        }
+    }
+    apply_particle_accumulators();
+}
+
+static void cpu_solve_static_aabb_collisions(void) {
+    if (cpuAabbProxyCount <= 0) return;
+    reset_particle_accumulators();
+    for (int i = 0; i < cpuAabbProxyCount; ++i) {
+        CpuAabbProxy *a = &cpuAabbProxies[i];
+        if (!cpu_aabb_hash_enabled() && !a->amr_owned) continue;
+        float normal[3] = {0.0f, 1.0f, 0.0f};
+        float depth = fmaxf(1e-4f, 0.002f * VOXEL_SIZE) - a->predicted_min[1];
+        if (depth > 0.0f) {
+            float amin[3], amax[3], bmin[3], bmax[3];
+            memcpy(amin, a->predicted_min, sizeof(amin));
+            memcpy(amax, a->predicted_max, sizeof(amax));
+            memcpy(bmin, amin, sizeof(bmin)); memcpy(bmax, amax, sizeof(bmax));
+            bmin[1] = -FLOOR_SIZE; bmax[1] = 0.0f;
+            cpu_scatter_aabb_manifold(a, NULL, false, normal, depth,
+                                      amin, amax, bmin, bmax);
+            ++cpuAabbContacts;
+        }
+        Vector3 center = {
+            0.5f * (a->predicted_min[0] + a->predicted_max[0]),
+            0.5f * (a->predicted_min[1] + a->predicted_max[1]),
+            0.5f * (a->predicted_min[2] + a->predicted_max[2])
+        };
+        float radius = 0.5f * sqrtf(
+            (a->predicted_max[0]-a->predicted_min[0])*(a->predicted_max[0]-a->predicted_min[0])+
+            (a->predicted_max[1]-a->predicted_min[1])*(a->predicted_max[1]-a->predicted_min[1])+
+            (a->predicted_max[2]-a->predicted_min[2])*(a->predicted_max[2]-a->predicted_min[2]));
+        int nearby[MAX_STATIC_COLLISION_NEIGHBORS];
+        int count = gather_static_voxels_near_point(center, radius, nearby,
+                                                     MAX_STATIC_COLLISION_NEIGHBORS);
+        for (int n = 0; n < count; ++n) {
+            int voxel_id = nearby[n];
+            if (voxel_id < 0 || voxel_id >= voxel_count || voxels[voxel_id].simulate) continue;
+            VoxelWorldBounds bounds; voxel_world_bounds(&voxels[voxel_id], &bounds);
+            CpuAabbProxy b = {0};
+            b.previous_min[0]=b.predicted_min[0]=bounds.minx;
+            b.previous_min[1]=b.predicted_min[1]=bounds.miny;
+            b.previous_min[2]=b.predicted_min[2]=bounds.minz;
+            b.previous_max[0]=b.predicted_max[0]=bounds.maxx;
+            b.previous_max[1]=b.predicted_max[1]=bounds.maxy;
+            b.previous_max[2]=b.predicted_max[2]=bounds.maxz;
+            float contact_normal[3], toi, amin[3], amax[3], bmin[3], bmax[3];
+            if (!cpu_aabb_contact(a, &b, contact_normal, &depth, &toi,
+                                  amin, amax, bmin, bmax)) continue;
+            cpu_scatter_aabb_manifold(a, NULL, false, contact_normal, depth,
+                                      amin, amax, bmin, bmax);
+            ++cpuAabbContacts;
+        }
+    }
+    apply_particle_accumulators();
+}
+
+typedef struct CpuSphereShape {
+    Particle *particle[8];
+    float edge;
+    int body;
+} CpuSphereShape;
+
+typedef struct CpuSphereContact {
+    uint8_t a_proxy;
+    uint8_t b_proxy;
+    Vector3 normal;
+    float depth;
+} CpuSphereContact;
+
+static Vector3 cpu_sphere_proxy_position(const CpuSphereShape *shape, int proxy)
+{
+    if (proxy < 8) return shape->particle[proxy]->predicted_pos;
+    Vector3 center = {0};
+    for (int c = 0; c < 8; ++c)
+        center = v_add(center, v_mul(shape->particle[c]->predicted_pos, 0.125f));
+    return center;
+}
+
+static float cpu_sphere_proxy_radius(const CpuSphereShape *shape, int proxy)
+{
+    return proxy < 8 ? shape->particle[proxy]->radius : 0.5f * shape->edge;
+}
+
+static bool cpu_sphere_shape_from_node(const VgsHierarchyNode *node,
+                                       CpuSphereShape *shape)
+{
+    if (!node || !shape || node->occupancy != VGS_OCCUPANCY_FULL ||
+        node->real_corner_mask != 0xffu) return false;
+    memset(shape, 0, sizeof(*shape));
+    shape->edge = node->rest_edge;
+    shape->body = node->body_id >= 0 ? INT_MIN + node->body_id : 0;
+    for (int c = 0; c < 8; ++c) {
+        if (!node->particles[c]) return false;
+        shape->particle[c] = node->particles[c];
+    }
+    if (node->body_id < 0 && shape->particle[0]->collision_group >= 0)
+        shape->body = shape->particle[0]->collision_group;
+    return true;
+}
+
+static bool cpu_sphere_shape_from_voxel(int world, CpuSphereShape *shape)
+{
+    if (!shape || world < 0 || world >= voxel_count) return false;
+    Voxel *voxel = &voxels[world];
+    memset(shape, 0, sizeof(*shape));
+    shape->edge = voxel->rest_edge;
+    shape->body = voxel->amr_body_id >= 0 ? INT_MIN + voxel->amr_body_id : world + 1;
+    for (int c = 0; c < 8; ++c) {
+        if (!voxel->particles[c]) return false;
+        shape->particle[c] = voxel->particles[c];
+    }
+    if (voxel->amr_body_id < 0 && shape->particle[0]->collision_group >= 0)
+        shape->body = shape->particle[0]->collision_group;
+    return true;
+}
+
+static Vector3 cpu_hexa_face_normal(const CpuSphereShape *shape, int face)
+{
+    static const uint8_t corners[6][4] = {
+        {0,4,6,2}, {1,3,7,5}, {0,1,5,4},
+        {2,6,7,3}, {0,2,3,1}, {4,5,7,6}
+    };
+    Vector3 p0 = shape->particle[corners[face][0]]->predicted_pos;
+    Vector3 p1 = shape->particle[corners[face][1]]->predicted_pos;
+    Vector3 p2 = shape->particle[corners[face][2]]->predicted_pos;
+    Vector3 p3 = shape->particle[corners[face][3]]->predicted_pos;
+    Vector3 n = v_add(v_cross(v_sub(p1, p0), v_sub(p2, p0)),
+                      v_cross(v_sub(p2, p0), v_sub(p3, p0)));
+    float length = v_length(n);
+    return length > VGS_EPS ? v_mul(n, 1.0f / length) : (Vector3){0};
+}
+
+static bool cpu_sphere_intersects_hexahedron(const CpuSphereShape *query,
+                                             const CpuSphereShape *node)
+{
+    float query_radius = 0.5f * query->edge;
+    float node_margin = 0.5f * node->edge;
+    for (int q = 0; q < 9; ++q) {
+        Vector3 center = cpu_sphere_proxy_position(query, q);
+        bool separated = false;
+        for (int face = 0; face < 6; ++face) {
+            Vector3 axis = cpu_hexa_face_normal(node, face);
+            if (v_dot(axis, axis) <= VGS_EPS * VGS_EPS) continue;
+            float lo = FLT_MAX, hi = -FLT_MAX;
+            for (int c = 0; c < 8; ++c) {
+                float projection = v_dot(node->particle[c]->predicted_pos, axis);
+                lo = fminf(lo, projection);
+                hi = fmaxf(hi, projection);
+            }
+            float projection = v_dot(center, axis);
+            if (projection + query_radius < lo - node_margin ||
+                projection - query_radius > hi + node_margin) {
+                separated = true;
+                break;
+            }
+        }
+        if (!separated) return true;
+    }
+    return false;
+}
+
+static void cpu_insert_sphere_contact(CpuSphereContact contacts[4], int *count,
+                                      CpuSphereContact candidate)
+{
+    int slot;
+    if (*count < 4) slot = (*count)++;
+    else {
+        slot = 3;
+        if (candidate.depth <= contacts[slot].depth) return;
+    }
+    contacts[slot] = candidate;
+    while (slot > 0 && contacts[slot].depth > contacts[slot - 1].depth) {
+        CpuSphereContact swap = contacts[slot - 1];
+        contacts[slot - 1] = contacts[slot];
+        contacts[slot] = swap;
+        --slot;
+    }
+}
+
+static int cpu_sphere_contacts(const CpuSphereShape *a, const CpuSphereShape *b,
+                               CpuSphereContact contacts[4])
+{
+    int count = 0;
+    Vector3 fallback = v_sub(cpu_sphere_proxy_position(a, 8),
+                             cpu_sphere_proxy_position(b, 8));
+    float fallback_length = v_length(fallback);
+    if (fallback_length <= VGS_EPS) fallback = (Vector3){1,0,0};
+    else fallback = v_mul(fallback, 1.0f / fallback_length);
+    for (int ap = 0; ap < 9; ++ap) {
+        Vector3 pa = cpu_sphere_proxy_position(a, ap);
+        for (int bp = 0; bp < 9; ++bp) {
+            float target = cpu_sphere_proxy_radius(a, ap) +
+                           cpu_sphere_proxy_radius(b, bp);
+            float target_sq = target * target;
+            Vector3 delta = v_sub(pa, cpu_sphere_proxy_position(b, bp));
+            float distance_sq = v_dot(delta, delta);
+            if (distance_sq >= target_sq) continue;
+            float distance = sqrtf(fmaxf(distance_sq, 0.0f));
+            CpuSphereContact contact = {
+                .a_proxy = (uint8_t)ap,
+                .b_proxy = (uint8_t)bp,
+                .normal = distance > VGS_EPS ? v_mul(delta, 1.0f / distance) : fallback,
+                .depth = target - distance
+            };
+            cpu_insert_sphere_contact(contacts, &count, contact);
+        }
+    }
+    return count;
+}
+
+static float cpu_sphere_proxy_weight(int proxy, int corner)
+{
+    return proxy == 8 ? 0.125f : (proxy == corner ? 1.0f : 0.0f);
+}
+
+static const VgsEmbeddingRelation *cpu_partial_relation_for_particle(
+    const Particle *particle, const VgsHierarchyNode **owner)
+{
+    ptrdiff_t id=particle?particle-particles_pool:-1;if(id<0||id>=particle_pool_count||
+        id>=vgsEmbeddedCapacity||vgsEmbeddedNode[id]<0||vgsEmbeddedRelation[id]<0)return NULL;
+    VgsHierarchyNode *node=&vgsHierarchy.nodes[vgsEmbeddedNode[id]];
+    if(!node->active||!node->partial_coarsenable||!node->vgs_enabled||vgs_node_has_active_children(node))return NULL;
+    if(owner)*owner=node;return &vgsHierarchy.embedding_relations[vgsEmbeddedRelation[id]];
+}
+
+static void cpu_sphere_add_dof(const CpuSphereShape *shape,int proxy,int corner,
+                               float sign,Vector3 normal,float lambda,bool scatter,
+                               float *denominator)
+{
+    float proxy_weight=cpu_sphere_proxy_weight(proxy,corner);if(proxy_weight<=0)return;
+    Particle *p=shape->particle[corner];
+    if(p->inv_mass>0){if(denominator)*denominator+=p->inv_mass*proxy_weight*proxy_weight;
+        if(scatter)accumulate_particle_correction(p,v_mul(normal,sign*lambda*p->inv_mass*proxy_weight),1);return;}
+    const VgsHierarchyNode *node=NULL;const VgsEmbeddingRelation *rel=cpu_partial_relation_for_particle(p,&node);
+    if(!rel||!node)return;
+    for(int a=0;a<node->embedding_rank;++a){float w=proxy_weight*rel->refine[a];float inv=node->particles[a]->inv_mass;
+        if(denominator)*denominator+=inv*w*w;
+        if(scatter&&inv>0&&fabsf(w)>VGS_EPS)accumulate_particle_correction(node->particles[a],v_mul(normal,sign*lambda*inv*w),1);}
+    if(scatter)++cpuPartialCollisionRedirections;
+}
+
+static void cpu_scatter_sphere_contact(const CpuSphereShape *a,
+                                       const CpuSphereShape *b, bool dynamic_b,
+                                       const CpuSphereContact *contact)
+{
+    float denominator = 0.0f;
+    for (int c = 0; c < 8; ++c) {
+        cpu_sphere_add_dof(a,contact->a_proxy,c,1,(Vector3){0},0,false,&denominator);
+        if(dynamic_b)cpu_sphere_add_dof(b,contact->b_proxy,c,-1,(Vector3){0},0,false,&denominator);
+    }
+    if (denominator <= VGS_EPS) return;
+    float lambda = COLLISION_RELAXATION * contact->depth / denominator;
+    for (int c = 0; c < 8; ++c) {
+        cpu_sphere_add_dof(a,contact->a_proxy,c,1,contact->normal,lambda,true,NULL);
+        if(dynamic_b)cpu_sphere_add_dof(b,contact->b_proxy,c,-1,contact->normal,lambda,true,NULL);
+    }
+}
+
+static bool cpu_rebuild_sphere_proxies(void)
+{
+    cpuAabbProxyCount = 0;
+    if (particle_pool_count > 0)
+        memset(cpu_aabb_covered, 0, (size_t)particle_pool_count);
+    if (!cpu_sphere_tree_enabled()) return true;
+    if (!cpu_aabb_reserve(active_voxel_count * 2 + vgsHierarchy.node_count + 1)) return false;
+    for (int i = 0; i < voxel_count; ++i) cpuAabbLeafParent[i] = -1;
+    for (int i = 0; i < vgsHierarchy.node_count; ++i) {
+        VgsHierarchyNode *node = &vgsHierarchy.nodes[i];
+        for (int c = 0; c < 8; ++c) {
+            int child = node->children[c];
+            if (child < 0 && child != VGS_CHILD_EMPTY)
+                cpuAabbLeafParent[-child - 1] = i;
+            /* Every hierarchy particle belongs to the same AMR body.  Keep
+             * dormant and internal particles out of the ordinary particle
+             * collision hash; only terminal cells provide collision shapes. */
+            Particle *particle = node->particles[c];
+            if (!particle) continue;
+            ptrdiff_t id = particle - particles_pool;
+            if (id >= 0 && id < particle_pool_count) cpu_aabb_covered[id] = 1;
+        }
+    }
+    for (int slot = 0; slot < active_voxel_count; ++slot) {
+        int world = active_voxels[slot];
+        Voxel *voxel = &voxels[world];
+        bool owned = cpuAabbLeafParent[world] >= 0;
+        if (owned) {
+            for (int c = 0; c < 8; ++c) {
+                ptrdiff_t id = voxel->particles[c] - particles_pool;
+                if (id >= 0 && id < particle_pool_count) cpu_aabb_covered[id] = 1;
+            }
+        }
+        if (!voxel->simulate_dofs || !voxel->vgs_active || voxel->isBullet || voxel->type != 0)
+            continue;
+        if (!owned && !cpu_aabb_append(voxel->particles, voxel->rest_edge, world + 1,
+                                    false, true, false)) return false;
+    }
+    // Terminal cells also act as queries, allowing independent AMR bodies to
+    // collide while the body key suppresses every self pair.
+    for (int i = 0; i < vgsHierarchy.node_count; ++i) {
+        VgsHierarchyNode *node = &vgsHierarchy.nodes[i];
+        if (!vgs_node_constraints_enabled(node) || vgs_node_has_active_children(node)) continue;
+        int body = INT_MIN + node->body_id;
+        if (!cpu_aabb_append(node->particles, node->rest_edge, body,
+                             true, true, true)) return false;
+    }
+    for (int slot = 0; slot < active_voxel_count; ++slot) {
+        int world = active_voxels[slot];
+        Voxel *voxel = &voxels[world];
+        bool embedded=cpu_partial_relation_for_particle(voxel->particles[0],NULL)!=NULL;
+        if (voxel->amr_body_id < 0 || (!voxel->simulate_dofs&&!embedded) || !voxel->vgs_active)
+            continue;
+        int body = INT_MIN + voxel->amr_body_id;
+        if (!cpu_aabb_append(voxel->particles, voxel->rest_edge, body,
+                             true, true, true)) return false;
+    }
+    return true;
+}
+
+static bool cpu_rebuild_amr_collision_proxies(void)
+{
+    return cpu_sphere_tree_enabled() ? cpu_rebuild_sphere_proxies()
+                                     : cpu_rebuild_aabb_proxies();
+}
+
+static void cpu_solve_sphere_tree_query(const CpuSphereShape *query)
+{
+    int stack[64];
+    uint32_t encoded_body = (uint32_t)query->body - (uint32_t)INT_MIN;
+    int query_body_id = encoded_body < (uint32_t)amrBodyCount
+        ? (int)encoded_body : -1;
+    for (int body_id = 0; body_id < amrBodyCount; ++body_id) {
+      AmrBody *body = &amrBodies[body_id];
+      if (!body->valid || body->lifecycle != AMR_BODY_ACTIVE ||
+          query->body == INT_MIN + body_id ||
+          (query_body_id >= 0 && query_body_id >= body_id)) continue;
+      int stack_count = 1;
+      stack[0] = body->root_node;
+      cpuAabbMaxStack = cpuAabbMaxStack < 1u ? 1u : cpuAabbMaxStack;
+      while (stack_count > 0) {
+        int entry = stack[--stack_count];
+        ++cpuAabbNodeVisits;
+        CpuSphereShape target;
+        bool descend = false, enabled = false;
+        VgsOccupancy occupancy;
+        if (entry >= 0) {
+            if (entry >= vgsHierarchy.node_count) { ++cpuAabbEmptyRejects; continue; }
+            VgsHierarchyNode *node = &vgsHierarchy.nodes[entry];
+            occupancy = (VgsOccupancy)node->occupancy;
+            if (occupancy == VGS_OCCUPANCY_EMPTY) { ++cpuAabbEmptyRejects; continue; }
+            // A coarse partial cell embeds fine material in its occupied children.
+            // Descend through dormant full branches to reach those collision shapes.
+            descend = occupancy == VGS_OCCUPANCY_PARTIAL || !node->active ||
+                      vgs_node_has_active_children(node);
+            if (occupancy == VGS_OCCUPANCY_FULL) {
+                if (!cpu_sphere_shape_from_node(node, &target) ||
+                    !cpu_sphere_intersects_hexahedron(query, &target)) {
+                    ++cpuAabbBoundsRejects;
+                    continue;
+                }
+            }
+            if (descend) {
+                for (int c = 7; c >= 0; --c) {
+                    int child = node->children[c];
+                    if (child == VGS_CHILD_EMPTY) { ++cpuAabbEmptyRejects; continue; }
+                    if (occupancy != VGS_OCCUPANCY_PARTIAL && node->active) {
+                        bool active = child >= 0 ? vgsHierarchy.nodes[child].active
+                                                 : voxels[-child - 1].simulate_dofs;
+                        if (!active) continue;
+                    }
+                    if (stack_count >= 64) { cpuAabbOverflow = 1u; return; }
+                    stack[stack_count++] = child;
+                }
+                if (cpuAabbMaxStack < (uint32_t)stack_count)
+                    cpuAabbMaxStack = (uint32_t)stack_count;
+                continue;
+            }
+            enabled = node->active && node->vgs_enabled;
+        } else {
+            int world = -entry - 1;
+            if (!cpu_sphere_shape_from_voxel(world, &target)) {
+                ++cpuAabbEmptyRejects;
+                continue;
+            }
+            occupancy = VGS_OCCUPANCY_FULL;
+            enabled = voxels[world].vgs_active && (voxels[world].simulate_dofs ||
+                cpu_partial_relation_for_particle(voxels[world].particles[0], NULL));
+            if (!cpu_sphere_intersects_hexahedron(query, &target)) {
+                ++cpuAabbBoundsRejects;
+                continue;
+            }
+        }
+        if (occupancy != VGS_OCCUPANCY_FULL || !enabled || target.body == query->body)
+            continue;
+        ++cpuAabbCandidates;
+        CpuSphereContact contacts[4];
+        int count = cpu_sphere_contacts(query, &target, contacts);
+        for (int c = 0; c < count; ++c)
+            cpu_scatter_sphere_contact(query, &target, true, &contacts[c]);
+        cpuAabbContacts += (uint64_t)count;
+      }
+    }
+}
+
+static void cpu_solve_dynamic_sphere_collisions(void)
+{
+    if (cpuAabbProxyCount <= 0) return;
+    reset_particle_accumulators();
+    for (int i = 0; i < cpuAabbProxyCount; ++i) {
+        CpuAabbProxy *proxy = &cpuAabbProxies[i];
+        if (!proxy->query) continue;
+        CpuSphereShape query = {.edge = proxy->rest_edge, .body = proxy->body};
+        memcpy(query.particle, proxy->particle, sizeof(query.particle));
+        cpu_solve_sphere_tree_query(&query);
+    }
+    apply_particle_accumulators();
+}
+
+static void cpu_collect_plane_contact(const CpuSphereShape *shape, int proxy,
+                                      Vector3 normal, float depth,
+                                      CpuSphereContact contacts[4], int *count)
+{
+    if (depth <= 0.0f) return;
+    cpu_insert_sphere_contact(contacts, count, (CpuSphereContact){
+        .a_proxy = (uint8_t)proxy, .b_proxy = 0,
+        .normal = normal, .depth = depth
+    });
+}
+
+static void cpu_solve_static_sphere_shape(const CpuSphereShape *shape, int proxy_count)
+{
+    CpuSphereContact contacts[4];
+    int count = 0;
+    for (int p = 0; p < proxy_count; ++p) {
+        float radius = cpu_sphere_proxy_radius(shape, p);
+        Vector3 center = cpu_sphere_proxy_position(shape, p);
+        cpu_collect_plane_contact(shape, p, (Vector3){0,1,0}, radius - center.y,
+                                  contacts, &count);
+        cpu_collect_plane_contact(shape, p, (Vector3){1,0,0},
+                                  -FLOOR_SIZE + radius - center.x, contacts, &count);
+        cpu_collect_plane_contact(shape, p, (Vector3){-1,0,0},
+                                  center.x + radius - FLOOR_SIZE, contacts, &count);
+        cpu_collect_plane_contact(shape, p, (Vector3){0,0,1},
+                                  -FLOOR_SIZE + radius - center.z, contacts, &count);
+        cpu_collect_plane_contact(shape, p, (Vector3){0,0,-1},
+                                  center.z + radius - FLOOR_SIZE, contacts, &count);
+    }
+    for (int c = 0; c < count; ++c)
+        cpu_scatter_sphere_contact(shape, NULL, false, &contacts[c]);
+    cpuAabbContacts += (uint64_t)count;
+
+    Vector3 center = cpu_sphere_proxy_position(shape, 8);
+    int nearby[MAX_STATIC_COLLISION_NEIGHBORS];
+    float search_radius = 1.5f * shape->edge;
+    int nearby_count = gather_static_voxels_near_point(center, search_radius, nearby,
+                                                        MAX_STATIC_COLLISION_NEIGHBORS);
+    for (int n = 0; n < nearby_count; ++n) {
+        int world = nearby[n];
+        if (world < 0 || world >= voxel_count || voxels[world].simulate) continue;
+        VoxelWorldBounds bounds;
+        voxel_world_bounds(&voxels[world], &bounds);
+        count = 0;
+        for (int p = 0; p < proxy_count; ++p) {
+            float radius = cpu_sphere_proxy_radius(shape, p);
+            Vector3 q = cpu_sphere_proxy_position(shape, p);
+            Vector3 nearest = { clampf(q.x, bounds.minx, bounds.maxx),
+                                clampf(q.y, bounds.miny, bounds.maxy),
+                                clampf(q.z, bounds.minz, bounds.maxz) };
+            Vector3 delta = v_sub(q, nearest);
+            float distance_sq = v_dot(delta, delta);
+            if (distance_sq >= radius * radius) continue;
+            float distance = sqrtf(fmaxf(distance_sq, 0.0f));
+            Vector3 normal;
+            float depth;
+            if (distance > VGS_EPS) {
+                normal = v_mul(delta, 1.0f / distance);
+                depth = radius - distance;
+            } else {
+                float d[6] = {q.x-bounds.minx, bounds.maxx-q.x,
+                              q.y-bounds.miny, bounds.maxy-q.y,
+                              q.z-bounds.minz, bounds.maxz-q.z};
+                int face = 0;
+                for (int f = 1; f < 6; ++f) if (d[f] < d[face]) face = f;
+                static const Vector3 normals[6] = {
+                    {-1,0,0},{1,0,0},{0,-1,0},{0,1,0},{0,0,-1},{0,0,1}
+                };
+                normal = normals[face];
+                depth = radius + d[face];
+            }
+            cpu_insert_sphere_contact(contacts, &count, (CpuSphereContact){
+                .a_proxy=(uint8_t)p, .normal=normal, .depth=depth
+            });
+        }
+        for (int c = 0; c < count; ++c)
+            cpu_scatter_sphere_contact(shape, NULL, false, &contacts[c]);
+        cpuAabbContacts += (uint64_t)count;
+    }
+}
+
+static void cpu_solve_static_sphere_collisions(void)
+{
+    reset_particle_accumulators();
+    for (int i = 0; i < vgsHierarchy.node_count; ++i) {
+        VgsHierarchyNode *node = &vgsHierarchy.nodes[i];
+        if (!vgs_node_constraints_enabled(node) ||
+            vgs_node_has_active_children(node)) continue;
+        CpuSphereShape shape;
+        if (cpu_sphere_shape_from_node(node, &shape)) cpu_solve_static_sphere_shape(&shape, 9);
+    }
+    for (int i = 0; i < active_voxel_count; ++i) {
+        int world = active_voxels[i];
+        bool embedded=cpu_partial_relation_for_particle(voxels[world].particles[0],NULL)!=NULL;
+        if (cpuAabbLeafParent[world] < 0 || (!voxels[world].simulate_dofs&&!embedded) ||
+            (voxels[world].amr_body_id >= 0 &&
+             amrBodies[voxels[world].amr_body_id].lifecycle != AMR_BODY_ACTIVE)) continue;
+        CpuSphereShape shape;
+        // A fractured leaf has live corners but no reliable center volume.
+        if (cpu_sphere_shape_from_voxel(world, &shape))
+            cpu_solve_static_sphere_shape(&shape, voxels[world].vgs_active ? 9 : 8);
+    }
+    apply_particle_accumulators();
+}
+
+static void cpu_solve_dynamic_amr_collisions(void)
+{
+    if (cpu_sphere_tree_enabled()) cpu_solve_dynamic_sphere_collisions();
+    else cpu_solve_dynamic_aabb_collisions();
+}
+
+static void cpu_solve_static_amr_collisions(void)
+{
+    if (cpu_sphere_tree_enabled()) cpu_solve_static_sphere_collisions();
+    else cpu_solve_static_aabb_collisions();
 }
 
 typedef struct {
@@ -11540,7 +15242,7 @@ static bool particles_are_local_structural_neighbors(const Particle *a, const Pa
     if (a->collision_group < 0 || a->collision_group != b->collision_group) {
         return false;
     }
-    const float step = VOXEL_SIZE * 0.5f;
+    const float step = pbdSolidVoxelSize * 0.5f;
     float dx = (float)(a->rest_cell_x - b->rest_cell_x) * step;
     float dy = (float)(a->rest_cell_y - b->rest_cell_y) * step;
     float dz = (float)(a->rest_cell_z - b->rest_cell_z) * step;
@@ -11563,6 +15265,7 @@ static void gather_particle_pair_collisions_range(int start, int end, int worker
         if (!pa) {
             continue;
         }
+        if (cpu_particle_is_aabb_covered(pa)) continue;
         float wa = pa->inv_mass;
         if (wa <= 0.0f) {
             continue;
@@ -11622,6 +15325,7 @@ static void gather_particle_pair_collisions_range(int start, int end, int worker
                         if (!pb) {
                             continue;
                         }
+                        if (cpu_particle_is_aabb_covered(pb)) continue;
                         if (pb == pa) {
                             continue;
                         }
@@ -12556,25 +16260,16 @@ static bool restore_glue_cluster_to_static(const int *cluster, int cluster_count
         sorted[i] = idx;
     }
 
-    for (int i = 0; i < cluster_count - 1; ++i) {
-        for (int j = i + 1; j < cluster_count; ++j) {
-            if (sorted[i] < sorted[j]) {
-                int tmp = sorted[i];
-                sorted[i] = sorted[j];
-                sorted[j] = tmp;
-            }
-        }
-    }
+    qsort(sorted, (size_t)cluster_count, sizeof(*sorted), compare_int_descending);
 
     for (int i = 0; i < cluster_count; ++i) {
         remove_voxel_index(sorted[i]);
     }
     int voxel_count_after_removal = voxel_count;
     int static_success = 0;
-    bool converted = false;
+    bool converted = true;
     for (int i = 0; i < cluster_count; ++i) {
         if (spawn_static_covering_voxel(&snapshots[i])) {
-            converted = true;
             ++static_success;
         } else {
             if (debugLogRestoreFailures) {
@@ -12585,8 +16280,19 @@ static bool restore_glue_cluster_to_static(const int *cluster, int cluster_count
                          snapshots[i].rest_min_gy, snapshots[i].rest_max_gy,
                          snapshots[i].rest_min_gz, snapshots[i].rest_max_gz);
             }
+            converted = false;
+            break;
+        }
+    }
+
+    if (!converted) {
+        while (voxel_count > voxel_count_after_removal) {
+            remove_voxel_index(voxel_count - 1);
+        }
+        for (int i = 0; i < cluster_count; ++i) {
             restore_dynamic_snapshot(&snapshots[i]);
         }
+        static_success = 0;
     }
 
     if (debugLogRestoreClusters) {
@@ -12940,9 +16646,10 @@ static void collide_particle_with_static_surface(Particle *particle, float radiu
     int gy = (int)floorf(position.y / VOXEL_SIZE);
     int gz = (int)floorf(position.z / VOXEL_SIZE);
 
-    for (int dz = -1; dz <= 1; ++dz) {
-        for (int dy = -1; dy <= 1; ++dy) {
-            for (int dx = -1; dx <= 1; ++dx) {
+    int reach = radius > VOXEL_SIZE ? (int)ceilf(radius / VOXEL_SIZE) + 1 : 1;
+    for (int dz = -reach; dz <= reach; ++dz) {
+        for (int dy = -reach; dy <= reach; ++dy) {
+            for (int dx = -reach; dx <= reach; ++dx) {
                 const StaticSurfaceCell *cell = find_static_surface_cell(world_grid(gx + dx), gy + dy, world_grid(gz + dz));
                 if (!cell) continue;
                 for (int item = 0; item < cell->count; ++item) {
@@ -13125,14 +16832,14 @@ static void solve_static_collisions_range(int start, int end, int worker_id, voi
     StaticCollisionJob *job = (StaticCollisionJob *)user;
     float half_player = job->half_player;
     const float eps = 1e-6f;
-    const float static_collision_radius = 0.25f * VOXEL_SIZE;
 
     for (int i = start; i < end; ++i) {
         Particle *p = collision_particles[i];
-        if (!p || p->inv_mass == 0.0f) continue;
+        if (!p || p->inv_mass == 0.0f || cpu_particle_is_aabb_covered(p)) continue;
 
         // p->radius holds the voxel radius (0.25)
         float voxel_radius = p->radius;
+        const float static_collision_radius = 0.5f * voxel_radius;
         float terrain_limit = FLOOR_SIZE - voxel_radius;
 
         // Floor collision
@@ -13884,6 +17591,7 @@ static int capture_tether_throw_ccd_snapshots(TetherThrowCcdSnapshot *snapshots,
         TetherThrowCcdSnapshot *snapshot = &snapshots[count];
         snapshot->identity = identity;
         bool valid = true;
+        Vector3 center = {0};
         for (int corner = 0; corner < VOXEL_CORNER_COUNT; ++corner) {
             Particle *particle = voxel_particle_at(voxel, corner); //pointer
             if (!particle || !v_isfinite(particle->pos)) {
@@ -13891,7 +17599,9 @@ static int capture_tether_throw_ccd_snapshots(TetherThrowCcdSnapshot *snapshots,
                 break;
             }
             snapshot->particle_start[corner] = particle->pos;
+            center = v_add(center, v_mul(particle->pos, 0.125f));
         }
+        snapshot->particle_start[VOXEL_CORNER_COUNT] = center;
         if (valid) ++count;
     }
     tetherThrowCcdActiveCount = retained;
@@ -13925,14 +17635,21 @@ static bool resolve_tether_throw_ccd_snapshot(const TetherThrowCcdSnapshot *snap
     int own_count=build_glue_cluster_indices(voxel_index,glueClusterIndices);
     for(int n=0;n<own_count;n++)tetherCcdIgnore[glueClusterIndices[n]]=tetherCcdStamp;
     tetherCcdTracing=true;
+    Vector3 current[VOXEL_CORNER_COUNT + 1];
+    current[VOXEL_CORNER_COUNT] = (Vector3){0};
     for (int corner = 0; corner < VOXEL_CORNER_COUNT; ++corner) {
         Particle *particle = voxel_particle_at(voxel, corner); //pointer
-        if (!particle || !v_isfinite(particle->pos)) continue;
-        Vector3 path = v_sub(particle->pos, snapshot->particle_start[corner]);
+        if (!particle || !v_isfinite(particle->pos)) return false;
+        current[corner] = particle->pos;
+        current[VOXEL_CORNER_COUNT] = v_add(current[VOXEL_CORNER_COUNT],
+                                             v_mul(particle->pos, 0.125f));
+    }
+    for (int proxy = 0; proxy < VOXEL_CORNER_COUNT + 1; ++proxy) {
+        Vector3 path = v_sub(current[proxy], snapshot->particle_start[proxy]);
         float path_length = v_length(path);
         if (path_length <= 1e-6f) continue;
         VoxelHit hit;
-        Ray ray = { snapshot->particle_start[corner], v_mul(path, 1.0f / path_length) };
+        Ray ray = { snapshot->particle_start[proxy], v_mul(path, 1.0f / path_length) };
         if (!first_swept_voxel_hit(ray, path_length, voxel_index, &hit)) continue;
         float fraction = clampf(hit.t / path_length, 0.0f, 1.0f);
         if (fraction < earliest_fraction) {
@@ -14049,10 +17766,30 @@ static void simulate_voxel_pbd_cpu_steps(float sub_dt, int substeps) {
         return;
     }
     const int constraint_iterations = PBD_CONSTRAINT_ITERS;
+    cpuAabbCandidates = 0;
+    cpuAabbContacts = 0;
+    cpuAabbNodeVisits = 0;
+    cpuAabbBoundsRejects = 0;
+    cpuAabbEmptyRejects = 0;
+    cpuAabbMaxStack = 0;
+    cpuAabbOverflow = 0;
+    cpuPartialCollisionRedirections = 0;
 
     for (int step = 0; step < substeps; ++step) {
         if (debugLogVoxelBlowup) {
             debugBlowupLogBudget = 32;
+        }
+        // Fracture the state committed by the previous substep. In adaptive
+        // runs this occurs after the intervening AMR pass, so a newly refined
+        // child is tested before integration and constraint projection.
+        if (active_voxel_count > 0 && !PBD_DISABLE_VGS_DEACTIVATION) {
+            double tb = pbdProfileEnabled ? pbd_time_now_ms() : 0.0;
+            ++vgsFractureEvaluationSerial;
+            pbd_parallel_for(0, active_voxel_count, evaluate_voxel_fracture_range, NULL);
+            if (vgsHierarchy.node_count)
+                pbd_parallel_for(0, vgsHierarchy.node_count,
+                                 evaluate_hierarchy_fracture_range, NULL);
+            if (pbdProfileEnabled) pbdCpuProfile.t_break_masks_ms += pbd_time_now_ms() - tb;
         }
         double t0 = pbdProfileEnabled ? pbd_time_now_ms() : 0.0;
         golem_physics_tick(sub_dt);
@@ -14060,6 +17797,10 @@ static void simulate_voxel_pbd_cpu_steps(float sub_dt, int substeps) {
         integrate_particles(sub_dt);
         if (pbdProfileEnabled) pbdCpuProfile.t_integrate_ms += pbd_time_now_ms() - t0;
         rebuild_fluid_dynamic_voxel_list();
+        if (!cpu_rebuild_amr_collision_proxies()) {
+            cpuAabbProxyCount = 0;
+            memset(cpu_aabb_covered, 0, (size_t)particle_pool_count);
+        }
 
         for (int it = 0; it < 1; ++it) {
             if (collisionTopologyDirty) {
@@ -14093,15 +17834,16 @@ static void simulate_voxel_pbd_cpu_steps(float sub_dt, int substeps) {
             solve_pbf_density_constraints(particle_snapshot, snapshot_count);
             solve_fluid_dynamic_collisions(true);
         }
+        cpu_solve_dynamic_amr_collisions();
 
         if (active_voxel_count > 0) {
-            double tb = pbdProfileEnabled ? pbd_time_now_ms() : 0.0;
-            pbd_parallel_for(0, active_voxel_count, evaluate_voxel_fracture_range, NULL);
-            if (pbdProfileEnabled) pbdCpuProfile.t_break_masks_ms += pbd_time_now_ms() - tb;
-
             double tv = pbdProfileEnabled ? pbd_time_now_ms() : 0.0;
             reset_particle_accumulators();
             for (int it = 0; it < (skeletonConstraintCount ? 12 : constraint_iterations); ++it) {
+                if (it < constraint_iterations && vgsHierarchy.node_count) {
+                    int base = 0;
+                    pbd_parallel_for(0, vgsHierarchy.node_count, gather_vgs_hierarchy_range, &base);
+                }
                 if(it<constraint_iterations) pbd_parallel_for(0, active_voxel_count, gather_voxel_shape_constraints_range, NULL);
                 else for(int n=0;n<active_voxel_count;n++) {
                     Voxel *v=&voxels[active_voxels[n]];
@@ -14113,8 +17855,13 @@ static void simulate_voxel_pbd_cpu_steps(float sub_dt, int substeps) {
             if (pbdProfileEnabled) pbdCpuProfile.t_vgs_shape_ms += pbd_time_now_ms() - tv;
         }
 
+        if (!cpu_rebuild_amr_collision_proxies()) {
+            cpuAabbProxyCount = 0;
+            memset(cpu_aabb_covered, 0, (size_t)particle_pool_count);
+        }
         double ts = pbdProfileEnabled ? pbd_time_now_ms() : 0.0;
         solve_static_collisions(sub_dt);
+        cpu_solve_static_amr_collisions();
         if (pbdProfileEnabled) pbdCpuProfile.t_static_collisions_ms += pbd_time_now_ms() - ts;
 
         // Shape matching and the world/static collision pass can both move a
@@ -14167,9 +17914,21 @@ static void advance_gold_release_grace(int fixed_steps) {
     }
 }
 
-static void simulate_voxel_pbd_steps(float dt, int fixed_steps) {
+static bool simulate_voxel_pbd_cpu_adaptive_steps(float sub_dt, int substeps)
+{
+    for (int step = 0; step < substeps; ++step) {
+        simulate_voxel_pbd_cpu_steps(sub_dt, 1);
+        if (!vgsHierarchy.adaptive) continue;
+        vgs_hierarchy_sample_curvature(sub_dt);
+        if (!vgs_hierarchy_adapt(step == substeps - 1)) return false;
+        if (!vgs_hierarchy_sync_dormant_particles()) return false;
+    }
+    return true;
+}
+
+static void simulate_voxel_pbd_steps_counted(float dt, int fixed_steps, int substeps) {
     /* Animated constraints need a committed body between fixed ticks. */
-    if((trapLabCase||goActive||weak_tether_any())&&fixed_steps>1){for(int i=0;i<fixed_steps;i++)simulate_voxel_pbd_steps(dt,1);return;}
+    if((trapLabCase||goActive||weak_tether_any())&&fixed_steps>1){for(int i=0;i<fixed_steps;i++)simulate_voxel_pbd_steps_counted(dt,1,substeps);return;}
     if(fixed_steps>0 && trapLabCase)trap_lab_tick(dt);
     if (fixed_steps > 0) { go_combat_prepare(dt);foundry_traps_prepare();golem_physics_prepare(); }
     if(fixed_steps<=0)return;
@@ -14181,21 +17940,34 @@ static void simulate_voxel_pbd_steps(float dt, int fixed_steps) {
     int tether_ccd_snapshot_count = capture_tether_throw_ccd_snapshots(
         tether_ccd_snapshots, TETHER_THROW_CCD_SNAPSHOT_CAPACITY);
     double t_meta = pbdProfileEnabled ? pbd_time_now_ms() : 0.0;
+    bool reconcile_amr = amrRegistryDirty || collisionTopologyDirty;
     rebuild_particle_collision_metadata();
+    if (reconcile_amr) {
+        if (!amr_reconcile_body_registry()) {
+            TraceLog(LOG_WARNING, "AMR body registry reconciliation failed; retaining fixed-scale fallback");
+        } else {
+            amrRegistryDirty = false;
+        }
+    }
     if (pbdProfileEnabled) pbdCpuProfile.t_metadata_ms += pbd_time_now_ms() - t_meta;
     /* Prepare the paired impulse once, outside the GPU attempt/fallback. The
      * same immutable force is integrated on either backend; recoil cannot replay. */
     weak_tether_prepare(dt);
 
     double started = pbdProfileEnabled ? pbd_time_now_ms() : GetTime();
-    const float sub_dt = dt / (float)PBD_SUBSTEPS;
+    const float sub_dt = dt / (float)substeps;
     if (!physics_backend_is_gpu(physicsBackend.active)) physics_try_gpu_recovery();
     static bool hybrid_prefers_gpu = false;
     bool run_gpu = physics_backend_is_gpu(physicsBackend.active) && gpuPhysics.ready;
     if (physicsBackend.requested == PHYSICS_BACKEND_AUTO && !debug_run_requested() && run_gpu) {
-        if (!hybrid_prefers_gpu && sim_particle_count >= 1800) {
+        // A coarse terminal can move thousands of embedded voxels with only eight
+        // active particles. Include that resident hierarchy work in backend selection.
+        int workload = sim_particle_count;
+        if (vgsHierarchy.adaptive && vgsHierarchy.leaf_count > workload)
+            workload = vgsHierarchy.leaf_count;
+        if (!hybrid_prefers_gpu && workload >= 1800) {
             hybrid_prefers_gpu = true;
-        } else if (hybrid_prefers_gpu && sim_particle_count < 1200) {
+        } else if (hybrid_prefers_gpu && workload < 1200) {
             hybrid_prefers_gpu = false;
         }
         if (!hybrid_prefers_gpu) {
@@ -14204,7 +17976,7 @@ static void simulate_voxel_pbd_steps(float dt, int fixed_steps) {
     }
     if(run_gpu&&!golem_checkpoint_save())run_gpu=false;
     if (run_gpu) {
-        int completed_steps = gpu_physics_steps(dt, fixed_steps);
+        int completed_steps = gpu_physics_steps(dt, fixed_steps, substeps);
         if (completed_steps >= fixed_steps) {
             physics_mark_gpu_recovered();
             resolve_tether_throw_ccd_snapshots(tether_ccd_snapshots,
@@ -14221,7 +17993,12 @@ static void simulate_voxel_pbd_steps(float dt, int fixed_steps) {
             double tm2 = pbdProfileEnabled ? pbd_time_now_ms() : 0.0;
             rebuild_particle_collision_metadata();
             if (pbdProfileEnabled) pbdCpuProfile.t_metadata_ms += pbd_time_now_ms() - tm2;
-            simulate_voxel_pbd_cpu_steps(sub_dt, PBD_SUBSTEPS);
+            if (vgsHierarchy.adaptive) {
+                if (!simulate_voxel_pbd_cpu_adaptive_steps(sub_dt, substeps))
+                    TraceLog(LOG_WARNING, "CPU AMR fallback transition failed");
+            } else {
+                simulate_voxel_pbd_cpu_steps(sub_dt, substeps);
+            }
         }
         resolve_tether_throw_ccd_snapshots(tether_ccd_snapshots,
                                            tether_ccd_snapshot_count, fixed_steps);
@@ -14239,7 +18016,12 @@ static void simulate_voxel_pbd_steps(float dt, int fixed_steps) {
         double tm3 = pbdProfileEnabled ? pbd_time_now_ms() : 0.0;
         rebuild_particle_collision_metadata();
         if (pbdProfileEnabled) pbdCpuProfile.t_metadata_ms += pbd_time_now_ms() - tm3;
-        simulate_voxel_pbd_cpu_steps(sub_dt, PBD_SUBSTEPS);
+        if (vgsHierarchy.adaptive) {
+            if (!simulate_voxel_pbd_cpu_adaptive_steps(sub_dt, substeps))
+                TraceLog(LOG_WARNING, "CPU AMR transition failed");
+        } else {
+            simulate_voxel_pbd_cpu_steps(sub_dt, substeps);
+        }
     }
     resolve_tether_throw_ccd_snapshots(tether_ccd_snapshots,
                                        tether_ccd_snapshot_count, fixed_steps);
@@ -14249,6 +18031,10 @@ static void simulate_voxel_pbd_steps(float dt, int fixed_steps) {
     double step_ms = pbdProfileEnabled ? (pbd_time_now_ms() - started) : (GetTime() - started) * 1000.0;
     physicsBackend.last_step_ms = step_ms;
     if (pbdProfileEnabled) { pbdCpuProfile.step_count += fixed_steps; pbdCpuProfile.t_total_ms += step_ms; }
+}
+
+static void simulate_voxel_pbd_steps(float dt, int fixed_steps) {
+    simulate_voxel_pbd_steps_counted(dt, fixed_steps, PBD_SUBSTEPS);
 }
 
 void simulate_voxel_pbd(float dt) { simulate_voxel_pbd_steps(dt, 1); }
@@ -16207,6 +19993,7 @@ static void measure_tether_cluster(int player_idx, const int *cluster, int clust
 
 static void prepare_tether_forces(void) {
     memset(tetherTag, 0, sizeof(tetherTag));
+    memset(amrBodyTethered, 0, sizeof(amrBodyTethered));
     memset(tetherHoldClusterTag, 0, sizeof(tetherHoldClusterTag));
     for (int i = 0; i < MAX_COMBATANTS; ++i) {
         tetherScaleByPlayer[i] = 1.0f;
@@ -16270,12 +20057,14 @@ static void prepare_tether_forces(void) {
                 member->activationBelief = 1.0f;
                 member->activationCooldownFrames = 0;
                 tetherTag[member_idx] = i + 1;
+                if (member->amr_body_id >= 0) amrBodyTethered[member->amr_body_id] = true;
                 tetherHoldClusterTag[member_idx] = i + 1;
             }
         } else {
             tetherComByPlayer[i] = v->pos;
             tetherScaleByPlayer[i] = 1.0f;
             tetherTag[p->tetherVoxel] = i + 1;
+            if (v->amr_body_id >= 0) amrBodyTethered[v->amr_body_id] = true;
             v->activationBelief = 1.0f;
             v->activationCooldownFrames = 0;
             int group_count = build_glue_cluster_indices(p->tetherVoxel, glueClusterIndices);
@@ -16745,7 +20534,7 @@ static bool first_voxel_hit_filtered_owner(Ray ray, float t_max, int ignore_id,
             } else if (!v->simulate) {
                 valid = true;
             } else {
-                valid = (v->vgs_active && !v->isBullet && v->type == 0 && !voxel_is_fluid(v));
+                valid = (voxel_is_visible_gameplay_leaf(v) && !v->isBullet && v->type == 0 && !voxel_is_fluid(v));
             }
             if(v->golemOwned || (sight && spawn_glass(id)))valid=false;
             for(int n=0;valid && n<ignore_count;n++)if(v->identity==ignored[n])valid=false;
@@ -18040,8 +21829,19 @@ static void prepare_dynamic_voxel_transforms(void) {
     for (int d = 0; d < dynamic_voxel_count; ++d) {
         int i = dynamic_voxels[d];
         Voxel *v = &voxels[i];
-        if (!v->simulate || voxel_is_fluid(v)) {
+        bool amr_leaf = vgsHierarchy.adaptive &&
+            (!debugAdaptiveOctree || debugUseGameplayAmrRendering) &&
+            v->simulate && !voxel_is_fluid(v);
+        if (!voxel_is_visible_gameplay_leaf(v)) {
             continue;
+        }
+        if (!amr_leaf) {
+            bool embedded_partial = vgsHierarchy.adaptive &&
+                vgsHierarchy.partial_node_count > 0 && !v->simulate_dofs &&
+                cpu_partial_relation_for_particle(v->particles[0], NULL) != NULL;
+            if (debugRefinementCoarse || (debugAdaptiveOctree &&
+                                         !debugUseGameplayAmrRendering && !v->simulate_dofs &&
+                                         !embedded_partial)) continue;
         }
 
         if(clarity_shield_voxel(i))continue;
@@ -18050,10 +21850,6 @@ static void prepare_dynamic_voxel_transforms(void) {
             if (bullet_voxel_count < MAX_VOXELS) {
                 bullet_voxel_indices[bullet_voxel_count++] = i;
             }
-            continue;
-        }
-
-        if (!v->vgs_active) {
             continue;
         }
 
@@ -18235,6 +22031,8 @@ static void DrawVoxels(Camera3D cam) {
             (shardParticleStamp && shardParticleStamp[p - particles_pool] == (uint32_t)voxel_render_frame)) {
             continue;
         }
+        if (vgsHierarchy.adaptive && p->sim_index < 0 && p->base_inv_mass <= 0.0f)
+            continue;
         float radius = (p->radius > 0.0f) ? p->radius : (VOXEL_SIZE * 0.25f);
         if (particlePosRadius && particlePosRadiusCount < particlePosRadiusCapacity) {
             particlePosRadius[particlePosRadiusCount++] = (Vector4){ p->pos.x, p->pos.y, p->pos.z, radius };
@@ -19532,7 +23330,7 @@ static int find_nearest_dynamic_voxel(const Vector3 *pos, float max_dist_sq, flo
     float minDistSq = max_dist_sq;
     for (int i = 0; i < voxel_count; ++i) {
         Voxel *v = &voxels[i];
-        if (!v->simulate || v->isBullet || voxel_is_fluid(v)) {
+        if (!voxel_is_visible_gameplay_leaf(v) || v->isBullet) {
             continue;
         }
         float dx = v->pos.x - pos->x;
@@ -20099,6 +23897,55 @@ static void UpdateBot(int playerIdx, float dt) {
 }
 
 #include "creative_net.inc"
+static bool net_voxel_has_dynamic_pose(const Voxel *voxel) {
+    if (!voxel || !voxel->simulate || !voxel->particles[0] ||
+        !voxel->particles[1] || !voxel->particles[2] || !voxel->particles[4])
+        return false;
+    return voxel->amr_body_id < 0 || voxel_is_visible_gameplay_leaf(voxel);
+}
+
+static bool net_write_dynamic_pose(NetWriter *writer, const Voxel *voxel) {
+    if (!writer || !net_voxel_has_dynamic_pose(voxel)) return false;
+    Vector3 center = { 0 };
+    for (int k = 0; k < 8; ++k) center = v_add(center, voxel->particles[k]->pos);
+    center = v_mul(center, 0.125f);
+    Vector3 x_axis = v_sub(voxel->particles[1]->pos, voxel->particles[0]->pos);
+    Vector3 y_axis = v_sub(voxel->particles[2]->pos, voxel->particles[0]->pos);
+    Vector3 z_axis = v_sub(voxel->particles[4]->pos, voxel->particles[0]->pos);
+    Color color = voxel_display_color(voxel);
+    net_write_u64(writer, voxel->identity);
+    net_write_f32(writer, center.x); net_write_f32(writer, center.y); net_write_f32(writer, center.z);
+    net_write_f32(writer, x_axis.x); net_write_f32(writer, x_axis.y); net_write_f32(writer, x_axis.z);
+    net_write_f32(writer, y_axis.x); net_write_f32(writer, y_axis.y); net_write_f32(writer, y_axis.z);
+    net_write_f32(writer, z_axis.x); net_write_f32(writer, z_axis.y); net_write_f32(writer, z_axis.z);
+    net_write_u8(writer, color.r); net_write_u8(writer, color.g); net_write_u8(writer, color.b);
+    net_write_u8(writer, voxel->isBullet ? 1 : 0);
+    return !writer->failed;
+}
+
+static void net_send_dynamic_bootstrap_to(int slot) {
+    uint8_t packet[FPS_NET_MAX_PACKET];
+    int cursor = 0;
+    while (cursor < voxel_count) {
+        NetWriter writer; net_writer_init(&writer, packet, sizeof(packet));
+        net_write_header(&writer, NET_MSG_DYNAMIC_POSES, 0,
+                         netTransport.session_id, netServerTick);
+        size_t count_offset = writer.length; net_write_u16(&writer, 0);
+        uint16_t count = 0;
+        while (cursor < voxel_count && writer.length + 60 <= writer.capacity) {
+            Voxel *voxel = &voxels[cursor++];
+            if (!net_voxel_has_dynamic_pose(voxel)) continue;
+            if (!net_write_dynamic_pose(&writer, voxel)) break;
+            ++count;
+        }
+        packet[count_offset] = (uint8_t)(count >> 8);
+        packet[count_offset + 1] = (uint8_t)count;
+        if (count)
+            net_transport_send(&netTransport, slot, FPS_NET_CHANNEL_WORLD,
+                               packet, writer.length, true);
+    }
+}
+
 static void net_send_world_to(int slot) {
     uint8_t packet[FPS_NET_MAX_PACKET];
     NetWriter writer;
@@ -20148,6 +23995,7 @@ static void net_send_world_to(int slot) {
     net_write_header(&writer, NET_MSG_WORLD_END, 0, netTransport.session_id, netServerTick);
     net_transport_send(&netTransport, slot, FPS_NET_CHANNEL_WORLD, packet, writer.length, true);
     regeneration_net_send(slot, true);
+    net_send_dynamic_bootstrap_to(slot);
 }
 
 static void net_send_hello(void) {
@@ -20623,7 +24471,33 @@ static void net_on_receive(NetTransport *transport, int peer_slot, uint8_t chann
             proxy.last_tick = header.server_tick;
             if (!reader.failed) net_proxy_upsert(proxy);
         }
+    } else if (header.type == NET_MSG_DYNAMIC_DELETE) {
+        uint16_t count = net_read_u16(&reader);
+        for (uint16_t i = 0; i < count && !reader.failed; ++i)
+            net_proxy_remove(net_read_u64(&reader));
     }
+}
+
+static void net_host_send_dynamic_deletes(void) {
+    if (netDynamicDeleteCount <= 0) return;
+    uint8_t packet[FPS_NET_MAX_PACKET];
+    int cursor = 0;
+    while (cursor < netDynamicDeleteCount) {
+        NetWriter writer; net_writer_init(&writer, packet, sizeof(packet));
+        net_write_header(&writer, NET_MSG_DYNAMIC_DELETE, 0,
+                         netTransport.session_id, netServerTick);
+        size_t count_offset = writer.length; net_write_u16(&writer, 0);
+        uint16_t count = 0;
+        while (cursor < netDynamicDeleteCount && writer.length + 8 <= writer.capacity) {
+            net_write_u64(&writer, netDynamicDeleteQueue[cursor++]);
+            ++count;
+        }
+        packet[count_offset] = (uint8_t)(count >> 8);
+        packet[count_offset + 1] = (uint8_t)count;
+        net_transport_broadcast(&netTransport, FPS_NET_CHANNEL_SNAPSHOT,
+                                packet, writer.length, true);
+    }
+    netDynamicDeleteCount = 0;
 }
 
 static void net_host_send_dynamic_poses(void) {
@@ -20640,21 +24514,8 @@ static void net_host_send_dynamic_poses(void) {
             if (netDynamicSendCursor >= voxel_count) netDynamicSendCursor = 0;
             Voxel *v = &voxels[netDynamicSendCursor++];
             ++visited;
-            if (!v->simulate || !v->particles[0] || !v->particles[1] || !v->particles[2] || !v->particles[4]) continue;
-            Vector3 center = { 0 };
-            for (int k = 0; k < 8; ++k) center = v_add(center, v->particles[k]->pos);
-            center = v_mul(center, 0.125f);
-            Vector3 x_axis = v_sub(v->particles[1]->pos, v->particles[0]->pos);
-            Vector3 y_axis = v_sub(v->particles[2]->pos, v->particles[0]->pos);
-            Vector3 z_axis = v_sub(v->particles[4]->pos, v->particles[0]->pos);
-            Color color = voxel_display_color(v);
-            net_write_u64(&writer, v->identity);
-            net_write_f32(&writer, center.x); net_write_f32(&writer, center.y); net_write_f32(&writer, center.z);
-            net_write_f32(&writer, x_axis.x); net_write_f32(&writer, x_axis.y); net_write_f32(&writer, x_axis.z);
-            net_write_f32(&writer, y_axis.x); net_write_f32(&writer, y_axis.y); net_write_f32(&writer, y_axis.z);
-            net_write_f32(&writer, z_axis.x); net_write_f32(&writer, z_axis.y); net_write_f32(&writer, z_axis.z);
-            net_write_u8(&writer, color.r); net_write_u8(&writer, color.g); net_write_u8(&writer, color.b);
-            net_write_u8(&writer, v->isBullet ? 1 : 0);
+            if (!net_voxel_has_dynamic_pose(v)) continue;
+            if (!net_write_dynamic_pose(&writer, v)) break;
             ++count; ++sent;
         }
         packet[count_offset] = (uint8_t)(count >> 8); packet[count_offset + 1] = (uint8_t)count;
@@ -20718,6 +24579,7 @@ static void net_host_tick(void) {
     net_write_u8(&writer, count);
     for (int i = 0; i < MAX_PLAYERS; ++i) if (netPlayerPresent[i]) net_write_player_state(&writer, i);
     net_transport_broadcast(&netTransport, FPS_NET_CHANNEL_SNAPSHOT, packet, writer.length, false);
+    net_host_send_dynamic_deletes();
     net_host_send_dynamic_poses();
     if(netServerTick%3u==0){clarity_net_snapshot(-1);hologram_net_snapshot(-1);combat_ui_snapshot(-1);eq_snapshot(-1);ex_snapshot(-1);fp_snapshot(-1);ducks_snapshot(-1);}
     if ((netServerTick % 6u) == 0u) {
@@ -21888,7 +25750,7 @@ static void update_enemy_contact_damage(float dt) {
 }
 
 int main(int argc, char **argv) {
-    if (!parse_physics_arguments(argc, argv)) return 2;
+    if (!configure_amr() || !parse_physics_arguments(argc, argv)) return 2;
     bool automatedRun = physicsSmokeSteps > 0 || debug_run_requested() || aiSmokeTestRequested || enemySmokeRequested;
     int countFrame = 0;
     SetLoggingEnabled(getenv("FPS_SHADER_LOG") != NULL);
@@ -23390,6 +27252,12 @@ int main(int argc, char **argv) {
     character_renderer_shutdown();
     weapon_renderer_shutdown();
     shutdown_world_visuals();
+    free(cpuAabbProxies);
+    free(cpuAabbNodeBounds);
+    cpuAabbProxies = NULL;
+    cpuAabbNodeBounds = NULL;
+    cpuAabbProxyCount = cpuAabbProxyCapacity = 0;
+    cpuAabbNodeCapacity = 0;
     free(netVoxelProxies);
     free(netVoxelProxyMap);
     netVoxelProxies = NULL;

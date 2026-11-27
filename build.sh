@@ -36,7 +36,7 @@ else
     opt_flags="-O2 -DNDEBUG"
 fi
 
-common_flags="-std=c11 $opt_flags -I$project_root -lGL -lm -lpthread -ldl -lrt -lX11"
+common_flags="-std=c11 ${CPPFLAGS:-} $opt_flags -I$project_root -lGL -lm -lpthread -ldl -lrt -lX11"
 enet_sources="$project_root/net_protocol.c $project_root/net_transport.c $project_root/third_party/enet/callbacks.c $project_root/third_party/enet/compress.c $project_root/third_party/enet/host.c $project_root/third_party/enet/list.c $project_root/third_party/enet/packet.c $project_root/third_party/enet/peer.c $project_root/third_party/enet/protocol.c $project_root/third_party/enet/unix.c"
 common_flags="$common_flags -I$project_root/third_party/enet/include"
 # shellcheck disable=SC2086

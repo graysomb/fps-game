@@ -33,13 +33,17 @@ typedef struct FpsGpuUniforms {
     float tether_spring;
     float tether_damping;
     float rest_grid_step;
-    float padding;
+    float particle_hash_step;
+    float vgs_volume;
+    float fracture_probability;
+    uint32_t fracture_evaluation_serial;
+    float float_padding;
     float players[28][4];
     float player_extents[28][4];
     float tether_targets[28][4];
 } FpsGpuUniforms;
 
-_Static_assert(sizeof(FpsGpuUniforms) == 1456, "Metal uniform layout mismatch");
+_Static_assert(sizeof(FpsGpuUniforms) == 1472, "Metal uniform layout mismatch");
 
 typedef struct FpsMetalProfileInfo {
     double last_gpu_exec_ms;
@@ -59,6 +63,9 @@ bool fps_metal_buffer_read(void *buffer, void *data, size_t size, size_t offset)
 void fps_metal_bind_buffer(int slot, void *buffer);
 void fps_metal_set_uniforms(const FpsGpuUniforms *uniforms);
 void fps_metal_set_vgs_color(int color);
+void fps_metal_set_vgs_layer(int begin, int count);
+bool fps_metal_supports_vgs_hierarchy(void);
+bool fps_metal_supports_resident_amr(void);
 bool fps_metal_begin_batch(void);
 bool fps_metal_dispatch(int mode, int count);
 bool fps_metal_dispatch_indirect(int mode, void *buffer, size_t offset);

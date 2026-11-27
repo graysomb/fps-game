@@ -18,7 +18,7 @@ static void candidates(void){
  assert(!activation_candidate_rejected(c,0,3,0,0,100,0,4));
  assert(!activation_candidate_rejected(c,0,3,0,0,100,100,VOXEL_ACTIVATION_UNIT_BUDGET));
  static UnitVoxelBuffer b;unit_voxel_buffer_clear(&b);
- int n=collect_static_activation_cluster(0,0,3,0,0,100,&b);assert(n==8);
+ int n=collect_static_activation_cluster(0,0,3,0,0,100,100,true,&b,activationQueues[0]);assert(n==8);
  float belief=compute_cluster_freeze_belief(&b,0);rollback_activation_buffer(&b,0);
  assert(fabsf(belief-c->resistance[0])<.00001f);
  for(int v=0;v<8;v++)for(int f=0;f<10;f++){

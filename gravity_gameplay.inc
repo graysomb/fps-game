@@ -13,7 +13,7 @@ static void ex_gravity_activate(GravityField *f,int *budget){
         if(voxel_count+units.count+count>=MAX_VOXELS || particle_pool_count-free_particle_count+8*(units.count+count)>=MAX_PARTICLES || recycleQueueCount+32>=MAX_VOXELS)break;
         bool inside=true;for(int z=z0;z<=z1&&inside;z++)for(int yy=y0;yy<=y1&&inside;yy++)for(int xx=x0;xx<=x1;xx++)if(v_length(world_delta((Vector3){(xx+.5f)*VOXEL_SIZE,(yy+.5f)*VOXEL_SIZE,(z+.5f)*VOXEL_SIZE},f->pos))>6)inside=false;
         if(!inside)continue;
-        for(int z=z0;z<=z1;z++)for(int yy=y0;yy<=y1;yy++)for(int xx=x0;xx<=x1;xx++)unit_voxel_buffer_push(&units,xx,yy,z,cell->color,cell->type,false,v,cell->debugClusterTag,f->owner);
+        for(int z=z0;z<=z1;z++)for(int yy=y0;yy<=y1;yy++)for(int xx=x0;xx<=x1;xx++)unit_voxel_buffer_push_payload(&units,xx,yy,z,cell->color,cell->type,false,v,cell->debugClusterTag,f->owner);
         cell->pendingActivation=true;f->activated+=count;*budget-=count;
     }
     if(units.count){remove_buffered_static_voxels(&units);int start=voxel_count;emit_unit_voxels_from_units(&units,false,true,-1);for(int v=start;v<voxel_count;v++){voxels[v].owner=f->owner;voxels[v].explosionUntil=clarityClock+5;voxels[v].activationCooldownFrames=120;}rebuild_voxel_hash();refresh_activation_surfaces(&units);glue_dynamic_voxel_to_static_neighbors();}

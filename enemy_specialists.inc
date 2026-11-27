@@ -247,7 +247,7 @@ static void enemy_blast_terrain_with_cover(EnemyCharge c,const RocketBlastCover 
     for(int v=0;v<voxel_count && shell.count<VOXEL_ACTIVATION_UNIT_BUDGET;v++) {
         Voxel *x=&voxels[v];float distance=v_length(world_delta(x->pos,c.pos));
         if(!x->simulate && !x->type && distance>=2 && distance<4 && !rocket_cover_blocks(cover,x->pos,x->identity,-1))
-            unit_voxel_buffer_push(&shell,x->gx,x->gy,x->gz,x->color,x->type,false,v,x->debugClusterTag,c.owner);
+            unit_voxel_buffer_push_payload(&shell,x->gx,x->gy,x->gz,x->color,x->type,false,v,x->debugClusterTag,c.owner);
     }
     remove_buffered_static_voxels(&shell);emit_unit_voxels_from_units(&shell,false,true,-1);
     init_static_hash();rebuild_voxel_hash();
@@ -333,7 +333,7 @@ static int enemy_extract_payload(int owner,int seed) {
         int v=table_get_static_only(x,y,z);
         if(v<0 || voxels[v].type || voxels[v].pendingActivation || voxels[v].rest_edge>VOXEL_SIZE+.001f)continue;
         Voxel *part=&voxels[v];
-        unit_voxel_buffer_push(&units,x,y,z,part->color,0,false,v,part->debugClusterTag,owner);
+        unit_voxel_buffer_push_payload(&units,x,y,z,part->color,0,false,v,part->debugClusterTag,owner);
         for(int d=0;d<6;d++){
             int nx=x+delta[d][0],ny=y+delta[d][1],nz=z+delta[d][2];
             int ix=nx-low[0],iy=ny-low[1],iz=nz-low[2];

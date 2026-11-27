@@ -98,6 +98,10 @@ try {
     if ($LASTEXITCODE -ne 0) { throw 'Night sky build failed' }
     & ".build/night_sky_$variant.exe"
     if ($LASTEXITCODE -ne 0) { throw 'Night sky regression failed' }
+    & gcc tests/amr_aperture_test.c @sources @flags -o ".build/amr_aperture_$variant.exe"
+    if ($LASTEXITCODE -ne 0) { throw 'AMR aperture build failed' }
+    & ".build/amr_aperture_$variant.exe" "--physics=$backend"
+    if ($LASTEXITCODE -ne 0) { throw 'AMR aperture collision regression failed' }
     & gcc tests/periodic_world_test.c @sources @flags -o ".build/periodic_world_$variant.exe"
     if ($LASTEXITCODE -ne 0) { throw 'Periodic world build failed' }
     & ".build/periodic_world_$variant.exe" "--physics=$backend"

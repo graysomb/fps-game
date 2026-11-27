@@ -55,7 +55,7 @@ else
 fi
 
 frameworks="-framework Foundation -framework AppKit -framework IOKit -framework CoreVideo -framework CoreGraphics -framework QuartzCore -framework OpenGL -framework GameController"
-common_flags="-std=c11 $opt_flags $arch_flags -mmacosx-version-min=$deployment_target -I$project_root -I$raylib_build/src -L$raylib_build/src -lraylib -pthread -lm $frameworks"
+common_flags="-std=c11 ${CPPFLAGS:-} $opt_flags $arch_flags -mmacosx-version-min=$deployment_target -I$project_root -I$raylib_build/src -L$raylib_build/src -lraylib -pthread -lm $frameworks"
 enet_sources="$project_root/net_protocol.c $project_root/net_transport.c $project_root/third_party/enet/callbacks.c $project_root/third_party/enet/compress.c $project_root/third_party/enet/host.c $project_root/third_party/enet/list.c $project_root/third_party/enet/packet.c $project_root/third_party/enet/peer.c $project_root/third_party/enet/protocol.c $project_root/third_party/enet/unix.c"
 macos_gamepad_o="$raylib_build/macos_gamepad.o"
 common_flags="$common_flags -I$project_root/third_party/enet/include"
@@ -73,16 +73,16 @@ clang "$project_root/fps_launcher.c" -std=c11 $opt_flags $arch_flags \
     -mmacosx-version-min="$deployment_target" -o "$bin_dir/fps_ray"
 
 mkdir -p "$bin_dir/shaders/pbd"
+cp -R "$project_root/shaders/." "$bin_dir/shaders/"
 if xcrun -sdk macosx metal -v >/dev/null 2>&1; then
     xcrun -sdk macosx metal -c "$project_root/shaders/pbd/pbd_pipeline.metal" \
         -o "$build_root/pbd_pipeline.air" -mmacosx-version-min="$deployment_target"
     xcrun -sdk macosx metallib "$build_root/pbd_pipeline.air" \
         -o "$bin_dir/shaders/pbd/pbd_pipeline.metallib"
-elif [ -f "$project_root/shaders/pbd/pbd_pipeline.metallib" ]; then
-    echo "Metal toolchain not installed; using precompiled shaders/pbd/pbd_pipeline.metallib"
-    cp "$project_root/shaders/pbd/pbd_pipeline.metallib" "$bin_dir/shaders/pbd/pbd_pipeline.metallib"
+else
+    echo "Using bundled Metal source for runtime compilation"
+    rm -f "$bin_dir/shaders/pbd/pbd_pipeline.metallib" "$app_dir/Contents/Resources/shaders/pbd/pbd_pipeline.metallib"
 fi
-cp -R "$project_root/shaders/." "$bin_dir/shaders/"
 mkdir -p "$bin_dir/assets"
 cp -R "$project_root/assets/." "$bin_dir/assets/"
 if [ -f "$project_root/game_song.mp3" ]; then

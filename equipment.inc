@@ -123,9 +123,9 @@ static void eq_shotgun_impacts(int owner,ShotgunImpact *hits,int count){
         if(voxels[v].pendingActivation || voxels[v].activationCooldownFrames>0)continue;
         int start=buffer.count;
         if(collect_static_activation_cluster(v,owner,h->hit.x,h->hit.y,h->hit.z,
-            (float)(VOXEL_ACTIVATION_RADIUS*VOXEL_ACTIVATION_RADIUS),&buffer)<=0)continue;
+            (float)(VOXEL_ACTIVATION_RADIUS*VOXEL_ACTIVATION_RADIUS),eqShotgunActivationBelief,true,&buffer,activationQueues[0])<=0)continue;
         if(!dynamic_belief_overcomes_static(eqShotgunActivationBelief,compute_cluster_freeze_belief(&buffer,start))){rollback_activation_buffer(&buffer,start);continue;}
-        expand_activation_cluster_unbounded(&buffer,start,eqShotgunActivationBelief,owner);
+        expand_activation_cluster_unbounded(&buffer,start,eqShotgunActivationBelief,owner,activationQueues[0]);
     }
     if(buffer.count && (voxel_count+buffer.count>=MAX_VOXELS || particle_pool_count-free_particle_count+8*buffer.count>=MAX_PARTICLES || recycleQueueCount+buffer.count>=MAX_VOXELS))rollback_activation_buffer(&buffer,0);
     if(buffer.count){

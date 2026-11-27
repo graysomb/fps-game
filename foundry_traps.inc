@@ -29,7 +29,7 @@ static void foundry_trap_release(int n) {
     for(int z=t->z0;z<=t->z1;z++)for(int y=t->fourPosts?t->ry+1:t->y0;y<=t->y1;y++)for(int x=t->x0;x<=t->x1;x++) {
         if(!foundry_trap_contains(t,x,y,z))continue;
         int id=table_get_static_only(x,y,z);
-        if(id>=0)unit_voxel_buffer_push(&buffer,x,y,z,voxels[id].color,0,false,id,0,t->owner);
+        if(id>=0)unit_voxel_buffer_push_payload(&buffer,x,y,z,voxels[id].color,0,false,id,0,t->owner);
     }
     for(int k=0;k<t->originalCount;k++){const Voxel *v=&t->original[k];if(t->explicitCells ? !(foundry_explicit_flags(t,v->gx,v->gy,v->gz)&2) : (!foundry_trap_trigger(t,v->gx,v->gy,v->gz) && !(t->fourPosts && v->gy>=t->ry && v->gy<t->y0)))continue;
         int release=table_get_static_only(v->gx,v->gy,v->gz);
