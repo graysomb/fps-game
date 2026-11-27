@@ -125,6 +125,7 @@ typedef struct DebugRunState {
     bool amr_gameplay_reset_succeeded;
     uint64_t amr_gameplay_original_body_identity;
     bool arbitrary_shape_drop;
+    bool corner_drop;
     bool crossed_tunnel_drop;
     bool crossed_skeleton_drop;
     bool edge_frame_drop;
@@ -941,7 +942,7 @@ static void debug_transform_tagged_cluster_off_grid(int tag)
     rebuild_voxel_hash();
 }
 
-static bool debug_tilt_tagged_cube_for_corner_drop(int tag)
+static bool debug_tilt_tagged_cube_for_corner_drop(DebugRunState *state, int tag)
 {
     Vector3 pivot = {0};
     int count = 0;
@@ -991,6 +992,7 @@ static bool debug_tilt_tagged_cube_for_corner_drop(int tag)
     rebuild_voxel_hash();
     collisionTopologyDirty = true;
     meshDirty = true;
+    state->corner_drop = true;
     return true;
 }
 
@@ -2591,7 +2593,7 @@ static bool debug_setup_adaptive_cube_drop(DebugRunState *state)
     state->adaptive_cube_drop = true;
     if (!debug_setup_active_cube_drop(state)) return false;
     if (getenv("FPS_AMR_CORNER_DROP") &&
-        !debug_tilt_tagged_cube_for_corner_drop(DEBUG_TEST_TAG)) {
+        !debug_tilt_tagged_cube_for_corner_drop(state, DEBUG_TEST_TAG)) {
         debug_add_failure(state, "unable to tilt adaptive cube");
         return false;
     }
@@ -2708,7 +2710,7 @@ static bool debug_setup_adaptive_power_of_two_corner_drop(DebugRunState *state, 
                                       : (Vector3){0.0f, 36.0f, 0.0f};
     state->camera.fovy = 65.0f;
     debug_set_initial_centroid(state);
-    if (!debug_tilt_tagged_cube_for_corner_drop(DEBUG_TEST_TAG) ||
+    if (!debug_tilt_tagged_cube_for_corner_drop(state, DEBUG_TEST_TAG) ||
         !debug_init_vgs_temporal_curvature() ||
         !vgs_hierarchy_initialize_adaptive()) {
         debug_add_failure(state, "unable to initialize %d^3 adaptive corner drop", side);
@@ -2809,7 +2811,7 @@ static bool debug_setup_adaptive_partial_drop(DebugRunState *state, int shape)
         debug_add_failure(state, "unable to write occupancy-by-level diagnostics");
         return false;
     }
-    if (!debug_tilt_tagged_cube_for_corner_drop(DEBUG_TEST_TAG)) {
+    if (!debug_tilt_tagged_cube_for_corner_drop(state, DEBUG_TEST_TAG)) {
         debug_add_failure(state, "unable to tilt adaptive L shape");
         return false;
     }
@@ -8077,8 +8079,7 @@ static bool debug_write_report(DebugRunState *state)
                     (double)VGS_FRACTURE_PROBABILITY,
                     (double)vgsAdaptiveDeformationCoarseFraction,
                     (double)vgsAdaptiveDeformationFineFraction,
-                    (getenv("FPS_AMR_CORNER_DROP") || state->arbitrary_shape_drop)
-                        ? "true" : "false",
+                    state->corner_drop ? "true" : "false",
                     vgsHierarchy.refine_count, vgsHierarchy.coarsen_count,
                     terminal_nodes + terminal_leaves, visible_terminal_cells,
                     terminal_nodes, terminal_leaves,

@@ -10,7 +10,7 @@ typedef struct FpsMetalState {
     id<MTLDevice> device;
     id<MTLCommandQueue> queue;
     id<MTLLibrary> library;
-    id<MTLComputePipelineState> pipeline;
+    id<MTLComputePipelineState> pipeline[2];
     id<MTLCommandBuffer> command_buffer;
     id<MTLComputeCommandEncoder> encoder;
     id<MTLBuffer> bound[FPS_GPU_BUFFER_COUNT];
@@ -82,26 +82,31 @@ bool fps_metal_initialize(const char *library_path, long long *max_buffer_size,
         id<MTLFunction> amr_marker = [metal_state.library newFunctionWithName:@"pbd_resident_amr_marker"];
         metal_state.resident_amr_supported = amr_marker != nil;
         [amr_marker release];
-        id<MTLFunction> function = [metal_state.library newFunctionWithName:@"pbd_pipeline_amr_coupled_tether"];
-        if (!function) {
-            fps_metal_error(error, error_capacity, @"pbd_pipeline_amr_coupled_tether is missing; rebuild the Metal library");
-            fps_metal_shutdown();
-            return false;
-        }
-        NSError *pipeline_error = nil;
-        metal_state.pipeline = [metal_state.device newComputePipelineStateWithFunction:function
-                                                                                   error:&pipeline_error];
-        [function release];
-        if (!metal_state.pipeline) {
-            fps_metal_error(error, error_capacity, [pipeline_error localizedDescription]);
-            fps_metal_shutdown();
-            return false;
-        }
-        if (metal_state.pipeline.maxTotalThreadsPerThreadgroup < 128) {
-            fps_metal_error(error, error_capacity,
-                            @"Metal device does not support the solver's 128-thread workgroup");
-            fps_metal_shutdown();
-            return false;
+        for (int i = 0; i < 2; ++i) {
+            bool has_hierarchy = i != 0;
+            MTLFunctionConstantValues *constants = [[MTLFunctionConstantValues alloc] init];
+            [constants setConstantValue:&has_hierarchy type:MTLDataTypeBool atIndex:0];
+            NSError *error_detail = nil;
+            id<MTLFunction> function = [metal_state.library
+                newFunctionWithName:@"pbd_pipeline_amr_coupled_tether"
+                constantValues:constants error:&error_detail];
+            [constants release];
+            if (function) {
+                metal_state.pipeline[i] = [metal_state.device newComputePipelineStateWithFunction:function
+                                                                                           error:&error_detail];
+                [function release];
+            }
+            if (!metal_state.pipeline[i]) {
+                fps_metal_error(error, error_capacity, [error_detail localizedDescription]);
+                fps_metal_shutdown();
+                return false;
+            }
+            if (metal_state.pipeline[i].maxTotalThreadsPerThreadgroup < 128) {
+                fps_metal_error(error, error_capacity,
+                                @"Metal device does not support the solver's 128-thread workgroup");
+                fps_metal_shutdown();
+                return false;
+            }
         }
         if (max_buffer_size) {
             if ([metal_state.device respondsToSelector:@selector(maxBufferLength)])
@@ -125,7 +130,8 @@ void fps_metal_shutdown(void) {
             [metal_state.command_buffer release];
             metal_state.command_buffer = nil;
         }
-        [metal_state.pipeline release];
+        [metal_state.pipeline[0] release];
+        [metal_state.pipeline[1] release];
         [metal_state.library release];
         [metal_state.queue release];
         [metal_state.device release];
@@ -211,7 +217,7 @@ void fps_metal_get_profile_info(FpsMetalProfileInfo *out) {
     if (out) *out = metal_profile;
 }
 
-bool fps_metal_begin_batch(void) {
+bool fps_metal_begin_batch(bool has_hierarchy) {
     @autoreleasepool {
         if (!metal_state.queue || metal_state.command_buffer || metal_state.encoder) return false;
         metal_profile.last_encode_ms = 0.0;
@@ -224,7 +230,7 @@ bool fps_metal_begin_batch(void) {
             metal_state.command_buffer = nil;
             return false;
         }
-        [metal_state.encoder setComputePipelineState:metal_state.pipeline];
+        [metal_state.encoder setComputePipelineState:metal_state.pipeline[has_hierarchy]];
         for (int i = 0; i < FPS_GPU_BUFFER_COUNT; ++i) {
             if (!metal_state.bound[i]) {
                 [metal_state.encoder endEncoding];
@@ -242,7 +248,7 @@ bool fps_metal_begin_batch(void) {
 
 static bool fps_metal_encode(int mode, int count, id<MTLBuffer> indirect, size_t offset) {
     @autoreleasepool {
-        if (!metal_state.command_buffer || !metal_state.encoder || !metal_state.pipeline || count < 0) return false;
+        if (!metal_state.command_buffer || !metal_state.encoder || count < 0) return false;
         double t0 = metal_time_now_ms();
         if (metal_profile.last_dispatch_count > 0) {
             [metal_state.encoder memoryBarrierWithScope:MTLBarrierScopeBuffers];

@@ -2427,7 +2427,7 @@ static int gpu_physics_steps(float dt, int fixed_steps, int substeps) {
             }
         }
     }
-    if (!fps_metal_begin_batch()) {
+    if (!fps_metal_begin_batch(gpuPhysics.hierarchy_node_count != 0)) {
         gpu_set_step_failure(PHYSICS_GPU_FAILURE_TRANSIENT, "Metal failed to begin a compute batch");
         return 0;
     }

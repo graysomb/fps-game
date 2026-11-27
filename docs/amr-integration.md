@@ -40,6 +40,24 @@ through sleep at frame 601 and recycled them at frame 900.
 
 ## Stress methodology
 
+The first nine-pair Metal comparison put the regular 24³ cube at 6.327 ms
+against 5.726 ms on the reference (+10.5%). Metal now specializes the regular
+solver at pipeline creation. Driver reflection showed the regular pipeline
+accesses zero AMR buffers. Hierarchy-free batches also skip the coarse-cell
+material calculations. The final measurements use the specialized build.
+
+| Backend | Workload | Pairs | Reference ms [range] | Integrated ms [range] | Change |
+| --- | --- | ---: | ---: | ---: | ---: |
+| Metal | cube-stress, 4,096 | 9 | 1.939 [1.881–2.371] | 1.946 [1.923–2.022] | +0.3% |
+| Metal | cube-stress, 13,824 | 9 | 5.912 [5.101–6.920] | 5.490 [5.144–6.530] | -7.1% |
+| Metal | pbf-scaling, 4,096 | 9 | 1.251 [1.195–1.304] | 0.985 [0.948–1.146] | -21.3% |
+| Metal | pbf-scaling, 13,824 | 9 | 7.871 [7.731–7.914] | 7.928 [7.872–7.981] | +0.7% |
+| CPU-ST | pbf-scaling, 4,096 | 5 | 16.946 [16.424–17.173] | 16.913 [16.329–16.974] | -0.2% |
+| CPU-ST | pbf-scaling, 13,824 | 5 | 61.686 [60.117–62.548] | 62.854 [62.531–65.214] | +1.9% |
+
+All six fixtures met the 10% median physics-time budget. Timings are from one
+Apple M2 Pro, macOS 26.7.3, native ARM64 release builds.
+
 Use the same release flags and raylib archive for both builds. Run from each
 build's source directory so the executable loads its matching shaders.
 `tools/compare_debug_scenarios.py stress` alternates build order between

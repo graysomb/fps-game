@@ -26,7 +26,7 @@ static bool count_gpu_contacts(const CpuSphereShape *probe, uint64_t *count)
     GpuAabbControl counters = gpuPhysics.aabb_control_stage;
     gpu_buffer_update(&gpuPhysics.aabb_control_buffer, &counters, sizeof(counters), 0);
 #if defined(__APPLE__) && defined(FPS_GPU_METAL)
-    if (!fps_metal_begin_batch()) return false;
+    if (!fps_metal_begin_batch(gpuPhysics.hierarchy_node_count != 0)) return false;
 #else
     rlEnableShader(gpuPhysics.program);
 #endif

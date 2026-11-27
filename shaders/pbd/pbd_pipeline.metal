@@ -1,6 +1,8 @@
 #include <metal_stdlib>
 using namespace metal;
 
+constant bool hasHierarchy [[function_constant(0)]];
+
 struct ParticleState {
     float4 pos_radius;
     float4 prev_inv_mass;
@@ -289,7 +291,7 @@ inline void buildHash(uint gid, device ParticleState *particle, device int4 *cel
     if (gid >= atomic_load_explicit(&collisionControl[0], memory_order_relaxed)) return;
     uint id = collisionId[gid];
     if (refcount[id] <= 0) return;
-    if (aabb->enabled != 0u &&
+    if (hasHierarchy && aabb->enabled != 0u &&
         atomic_load_explicit(aabbOwner + id, memory_order_relaxed) != 0u) return;
     int3 c = int3(floor(particle[id].predicted_base_inv_mass.xyz / u.particle_hash_step));
     c=periodicCell(c,u.particle_hash_step,u);cell[id].xyz = c;
@@ -337,7 +339,7 @@ inline void pairCollisions(uint gid, device ParticleState *particle,
         }
     }
     accumulate(correction, control, aid, scenePos - a.predicted_base_inv_mass.xyz, 1.0f);
-    if (aabb->enabled != 0u &&
+    if (hasHierarchy && aabb->enabled != 0u &&
         atomic_load_explicit(aabbOwner + aid, memory_order_relaxed) != 0u) return;
 
     int3 ac = cell[aid].xyz;
@@ -495,11 +497,11 @@ inline void scatterHierarchyWeld(uint voxelId, device ParticleState *particle,
     }
 }
 
-inline void solveVgs(uint gid, device ParticleState *particle,
+inline void solveVgs(uint stage, bool hierarchyNode, device ParticleState *particle,
                      device atomic_uint *correction, device VoxelState *voxel,
                      device const uint *partial, device const int *control,
                      constant GpuUniforms &u) {
-    VoxelState v = voxel[uint(u.integer_padding_1) + gid];
+    VoxelState v = voxel[stage];
     if (v.flags.x == 0 || v.flags.y != 0 || v.flags.z != 0 || v.flags.w == 0) return;
     float3 p[8], original[8];
     float applyWeight[8];
@@ -514,22 +516,27 @@ inline void solveVgs(uint gid, device ParticleState *particle,
         dynamicParticle = dynamicParticle || w > 0.0f;
     }
     if (!dynamicParticle) return;
-    bool embedded = amrPartial(v);
-    uint nodeBase = embedded ? partialNodeBase(uint(u.integer_padding_1)+gid,u) : 0u;
+    bool embedded = hierarchyNode && amrPartial(v);
+    uint nodeBase = embedded ? partialNodeBase(stage,u) : 0u;
     if (embedded) {
-        amrLoadCorners(uint(u.integer_padding_1)+gid,particle,v,partial,control,u,true,p);
+        amrLoadCorners(stage,particle,v,partial,control,u,true,p);
         for (int c=0;c<8;++c) original[c]=p[c];
     }
-    float restEdge = v.pos_rest_edge.w, restVolume = v.velocity_rest_volume.w;
-    float shapeBeta=v.rest_shape.w>0?v.rest_shape.w:u.vgs_beta;
-    float sizeRatio = clamp(u.particle_hash_step / restEdge, 0.0f, 1.0f);
-    float strengthScale = sizeRatio * sizeRatio;
-    int level = clamp(int(round(log2(max(restEdge / max(u.particle_hash_step, u.vgs_epsilon), 1.0f)))), 0, 5);
-    constexpr float shearFit[6] = {1.0f, 0.167465888f, 0.147586011f, 0.143609412f, 0.142652311f, 0.142450549f};
-    constexpr float compressionFit[6] = {1.0f, 0.332471773f, 0.285779610f, 0.276316121f, 0.274034485f, 0.274624392f};
-    float vgsAlpha = u.vgs_alpha * strengthScale * shearFit[level];
-    float vgsBeta = 1.0f - (1.0f - shapeBeta) * strengthScale * compressionFit[level];
-    float vgsVolume = u.vgs_volume * strengthScale * compressionFit[level];
+    float restVolume = v.velocity_rest_volume.w;
+    float vgsAlpha = u.vgs_alpha;
+    float vgsBeta = v.rest_shape.w > 0.0 ? v.rest_shape.w : u.vgs_beta;
+    float vgsVolume = u.vgs_volume;
+    if (hierarchyNode) {
+        float restEdge = v.pos_rest_edge.w;
+        float sizeRatio = clamp(u.particle_hash_step / restEdge, 0.0f, 1.0f);
+        float strengthScale = sizeRatio * sizeRatio;
+        int level = clamp(int(round(log2(max(restEdge / max(u.particle_hash_step, u.vgs_epsilon), 1.0f)))), 0, 5);
+        constexpr float shearFit[6] = {1.0f, 0.167465888f, 0.147586011f, 0.143609412f, 0.142652311f, 0.142450549f};
+        constexpr float compressionFit[6] = {1.0f, 0.332471773f, 0.285779610f, 0.276316121f, 0.274034485f, 0.274624392f};
+        vgsAlpha *= strengthScale * shearFit[level];
+        vgsBeta = 1.0f - (1.0f - vgsBeta) * strengthScale * compressionFit[level];
+        vgsVolume *= strengthScale * compressionFit[level];
+    }
     for (int iteration = 0; iteration < 3; ++iteration) {
         float3 centerPos(0.0f);
         for (int i = 0; i < 8; ++i) centerPos += p[i];
@@ -2234,7 +2241,7 @@ inline float3 pushOutOfBox(float3 pos,float radius,StaticCollider box,constant G
 inline float3 pushOutOfPatch(float3 pos,float radius,StaticCollider patch,bool edges){float3 closest=clamp(pos,patch.bounds_min.xyz,patch.bounds_max.xyz),normal=patch.center.xyz,delta=pos-closest;float signedDistance=dot(delta,normal);bool projectedInside;if(normal.x!=0.0f)projectedInside=pos.y>=patch.bounds_min.y&&pos.y<=patch.bounds_max.y&&pos.z>=patch.bounds_min.z&&pos.z<=patch.bounds_max.z;else if(normal.y!=0.0f)projectedInside=pos.x>=patch.bounds_min.x&&pos.x<=patch.bounds_max.x&&pos.z>=patch.bounds_min.z&&pos.z<=patch.bounds_max.z;else projectedInside=pos.x>=patch.bounds_min.x&&pos.x<=patch.bounds_max.x&&pos.y>=patch.bounds_min.y&&pos.y<=patch.bounds_max.y;if(projectedInside==edges)return pos;if(projectedInside&&signedDistance<0.0f&&signedDistance>=-radius)return pos+normal*(radius-signedDistance);if(signedDistance<0.0f)return pos;float distanceSq=dot(delta,delta);if(distanceSq>=radius*radius)return pos;float distance=sqrt(max(distanceSq,1e-6f));float3 direction=distance>1e-6f?delta/distance:normal;return pos+direction*(radius-distance);}
 
 inline void staticCollisions(uint gid,device ParticleState *particle,device uint *collisionId,device atomic_uint *collisionControl,device int4 *staticCell,device StaticCollider *staticCollider,device const atomic_uint *aabbOwner,device const AabbControl *aabb,device const int *refcount,device const int *control,device const int *collisionMeta,constant GpuUniforms &u){
-    if(gid>=atomic_load_explicit(&collisionControl[0], memory_order_relaxed))return;uint id=collisionId[gid];if(refcount[id]<=0||(aabb->enabled!=0u&&atomic_load_explicit(aabbOwner+id,memory_order_relaxed)!=0u))return;ParticleState p=particle[id];if(p.prev_inv_mass.w<=0.0f)return;float radius=p.pos_radius.w;float contactRadius=collisionMeta[id*4]>500000000?0.25f*u.voxel_size:0.5f*radius;float3 pos=p.predicted_base_inv_mass.xyz;float terrainLimit=abs(u.floor_size)-radius,floorLimit=collisionMeta[id*4]>500000000?radius:max(0.0f,0.5f*u.voxel_size-radius);bool floorContact=pos.y<floorLimit;pos.y=max(pos.y,floorLimit);if(floorContact){p.prev_inv_mass.xz=pos.xz-(pos.xz-p.prev_inv_mass.xz)*0.05f;p.prev_inv_mass.y=pos.y;}if(u.floor_size>=0)pos.xz=clamp(pos.xz,float2(-terrainLimit),float2(terrainLimit));constexpr float eps=1e-6f;
+    if(gid>=atomic_load_explicit(&collisionControl[0], memory_order_relaxed))return;uint id=collisionId[gid];if(refcount[id]<=0||(hasHierarchy&&aabb->enabled!=0u&&atomic_load_explicit(aabbOwner+id,memory_order_relaxed)!=0u))return;ParticleState p=particle[id];if(p.prev_inv_mass.w<=0.0f)return;float radius=p.pos_radius.w;float contactRadius=collisionMeta[id*4]>500000000?0.25f*u.voxel_size:0.5f*radius;float3 pos=p.predicted_base_inv_mass.xyz;float terrainLimit=abs(u.floor_size)-radius,floorLimit=collisionMeta[id*4]>500000000?radius:max(0.0f,0.5f*u.voxel_size-radius);bool floorContact=pos.y<floorLimit;pos.y=max(pos.y,floorLimit);if(floorContact){p.prev_inv_mass.xz=pos.xz-(pos.xz-p.prev_inv_mass.xz)*0.05f;p.prev_inv_mass.y=pos.y;}if(u.floor_size>=0)pos.xz=clamp(pos.xz,float2(-terrainLimit),float2(terrainLimit));constexpr float eps=1e-6f;
     for(int i=0;i<u.active_players&&i<28;++i){if(u.players[i].w<0.0f)continue;float3 halfSize=u.player_extents[i].xyz;float3 playerImage=pos+periodicDelta(u.players[i].xyz-pos,u);float3 nearest=clamp(pos,playerImage-halfSize,playerImage+halfSize);float3 delta=pos-nearest;float distSq=dot(delta,delta);if(distSq<radius*radius){float dist=sqrt(max(distSq,eps));float3 normal=dist>eps?delta/dist:float3(0,1,0);pos+=normal*(radius-dist);}}
     bool surfaceMode=atomic_load_explicit(&collisionControl[4], memory_order_relaxed)!=0u;int3 center=int3(floor(pos/u.voxel_size));int reach=0.5f*radius>u.voxel_size?int(ceil(0.5f*radius/u.voxel_size))+1:1;for(int pass=0;pass<(surfaceMode?2:1);++pass){int seen[128];int seenCount=0;for(int z= -reach;z<=reach;++z)for(int y= -reach;y<=reach;++y)for(int x= -reach;x<=reach;++x){int item=findStaticCell(center+int3(x,y,z),staticCell,u);if(!surfaceMode&&item<=-2){int colliderId=-item-2;if(colliderId>=0&&colliderId<u.static_collider_count)pos=pushOutOfBox(pos,contactRadius,staticCollider[colliderId],u);continue;}while(item>=0&&item<u.static_collider_count){StaticCollider patch=periodicCollider(staticCollider[item],pos,u);int patchId=as_type<int>(patch.bounds_min.w);bool duplicate=false;for(int s=0;s<seenCount;++s)duplicate=duplicate||seen[s]==patchId;if(!duplicate&&seenCount<128){seen[seenCount++]=patchId;pos=pushOutOfPatch(pos,contactRadius,patch,pass!=0);}item=as_type<int>(patch.center.w);}}}center=int3(floor(pos/u.voxel_size));int recovery=findStaticCell(center,staticCell,u);if(recovery<=-2){int colliderId=-recovery-2;if(colliderId>=0&&colliderId<u.static_collider_count)pos=pushOutOfBox(pos,contactRadius,staticCollider[colliderId],u);}p.predicted_base_inv_mass.xyz=pos;particle[id]=p;
 }
@@ -2291,7 +2298,7 @@ inline void gatherBreakMask(uint gid, device ParticleState *particle,
         if (id >= uint(controlLoad(control, 0))) return;
         p[i] = particle[id].predicted_base_inv_mass.xyz;
     }
-    if(amrPartial(v))amrLoadCorners(id,particle,v,partial,control,u,true,p);
+    if(hasHierarchy && amrPartial(v))amrLoadCorners(id,particle,v,partial,control,u,true,p);
     float3 axis0 = ((p[1]-p[0])+(p[3]-p[2])+(p[5]-p[4])+(p[7]-p[6]))*0.25f;
     float3 axis1 = ((p[2]-p[0])+(p[3]-p[1])+(p[6]-p[4])+(p[7]-p[5]))*0.25f;
     float3 axis2 = ((p[4]-p[0])+(p[5]-p[1])+(p[6]-p[2])+(p[7]-p[3]))*0.25f;
@@ -2338,7 +2345,7 @@ inline void gatherBreakMask(uint gid, device ParticleState *particle,
             mask |= 1u << face;
         }
     }
-    if (exceeded && ((v.lifecycle.w & AMR_BODY_MEMBER) == 0u || fractureProbabilityAccepts(id, u))) {
+    if (exceeded && (!hasHierarchy || (v.lifecycle.w & AMR_BODY_MEMBER) == 0u || fractureProbabilityAccepts(id, u))) {
         v.flags.x = 0; // Deactivate VGS constraint
         v.lifecycle.y = 1u; // wake_source = true
         v.lifecycle.z = 0u; // Clear glued faces
@@ -2425,36 +2432,39 @@ kernel void pbd_pipeline_amr_coupled_tether(
         return;
     }
     switch(u.mode){
-        case MODE_RESET:resetCorrections(gid,correction,simId,refcount,control);break;
-        case MODE_SKELETON:solveSkeleton(gid,particle,correction,control,u);break;
-        case MODE_INTEGRATE:integrateParticle(gid,particle,tetherOwner,simId,refcount,control,u);break;
-        case MODE_HASH_CLEAR:clearHash(gid,hashHead,u);break;
-        case MODE_HASH_BUILD:buildHash(gid,particle,cell,collisionId,collisionControl,hashHead,hashNext,refcount,aabbOwner,aabbControl,control,u);break;
-        case MODE_PAIR_COLLISIONS:pairCollisions(gid,particle,correction,cell,collisionId,collisionControl,hashHead,hashNext,collisionMeta,aabbOwner,aabbControl,refcount,control,u);break;
-        case MODE_APPLY:applyCorrections(gid,particle,correction,simId,refcount,control,u);break;
-        case MODE_SKELETON_SHAPE:if(gid<uint(u.voxel_count) && voxel[gid].rest_shape.w<0.1f)solveVgs(gid,particle,correction,voxel,partial,control,u);break;
+        case MODE_RESET:resetCorrections(gid,correction,simId,refcount,control);return;
+        case MODE_SKELETON:solveSkeleton(gid,particle,correction,control,u);return;
+        case MODE_INTEGRATE:integrateParticle(gid,particle,tetherOwner,simId,refcount,control,u);return;
+        case MODE_HASH_CLEAR:clearHash(gid,hashHead,u);return;
+        case MODE_HASH_BUILD:buildHash(gid,particle,cell,collisionId,collisionControl,hashHead,hashNext,refcount,aabbOwner,aabbControl,control,u);return;
+        case MODE_PAIR_COLLISIONS:pairCollisions(gid,particle,correction,cell,collisionId,collisionControl,hashHead,hashNext,collisionMeta,aabbOwner,aabbControl,refcount,control,u);return;
+        case MODE_APPLY:applyCorrections(gid,particle,correction,simId,refcount,control,u);return;
+        case MODE_SKELETON_SHAPE:if(gid<uint(u.voxel_count) && voxel[gid].rest_shape.w<0.1f)solveVgs(gid,false,particle,correction,voxel,partial,control,u);return;
         case MODE_VGS:
-            if (amrControl->hierarchy_count == 0u) { if (gid < uint(u.voxel_count)) solveVgs(gid,particle,correction,voxel,partial,control,u); }
+            if (!hasHierarchy) { if (gid < uint(u.voxel_count)) solveVgs(gid,false,particle,correction,voxel,partial,control,u); }
             else if (gid < uint(u.integer_padding_2) && gid < amrControl->constraint_count) {
                 uint base = 16u + gid * 4u;
                 uint kind = dispatchArgs[base], voxelId = dispatchArgs[base + 1u];
-                if (kind == 0u) solveVgs(voxelId,particle,correction,voxel,partial,control,u);
+                if (kind == 0u) solveVgs(voxelId,voxelId >= uint(u.voxel_count),particle,correction,voxel,partial,control,u);
                 else if(kind==3u) scatterPartialWeld(voxelId,dispatchArgs[base+2u],
                     particle,correction,voxel,partial,amrControl,control,u);
                 else scatterHierarchyWeld(voxelId,particle,correction,voxel,control,
                                           dispatchArgs[base + 2u],kind == 2u);
             }
-            break;
-        case MODE_STATIC_COLLISIONS:staticCollisions(gid,particle,collisionId,collisionControl,staticCell,staticCollider,aabbOwner,aabbControl,refcount,control,collisionMeta,u);break;
-        case MODE_BREAK_MASK:gatherBreakMask(gid,particle,voxel,topology,partial,tetherOwner,refcount,control,dispatchArgs,amrControl,false,u);break;
+            return;
+        case MODE_STATIC_COLLISIONS:staticCollisions(gid,particle,collisionId,collisionControl,staticCell,staticCollider,aabbOwner,aabbControl,refcount,control,collisionMeta,u);return;
+        case MODE_BREAK_MASK:gatherBreakMask(gid,particle,voxel,topology,partial,tetherOwner,refcount,control,dispatchArgs,amrControl,false,u);return;
+        case MODE_FINALIZE_PARTICLES:finalizeParticle(gid,particle,cell,simId,refcount,control,u);return;
+        case MODE_FINALIZE_VOXELS:finalizeVoxel(gid,particle,voxel,control,u);return;
+        case MODE_SPLIT_BREAKS:splitBrokenFaces(gid,particle,correction,cell,simId,collisionId,collisionMember,collisionControl,voxel,tetherOwner,collisionMeta,refcount,control,cloneParent,u);return;
+        case MODE_PREPARE_INDIRECT:prepareIndirect(gid,control,collisionControl,dispatchArgs);return;
+        case MODE_WAKE_GATHER:wakeGather(gid,voxel,topology,u);return;
+        case MODE_WAKE_APPLY:wakeApply(gid,voxel,u);return;
+        case MODE_TOPOLOGY_REBUILD_SERIAL:return;
+    }
+    if (!hasHierarchy) return;
+    switch(u.mode){
         case MODE_AMR_BREAK_MASK:gatherBreakMask(gid,particle,voxel,topology,partial,tetherOwner,refcount,control,dispatchArgs,amrControl,true,u);break;
-        case MODE_FINALIZE_PARTICLES:finalizeParticle(gid,particle,cell,simId,refcount,control,u);break;
-        case MODE_FINALIZE_VOXELS:finalizeVoxel(gid,particle,voxel,control,u);break;
-        case MODE_SPLIT_BREAKS:splitBrokenFaces(gid,particle,correction,cell,simId,collisionId,collisionMember,collisionControl,voxel,tetherOwner,collisionMeta,refcount,control,cloneParent,u);break;
-        case MODE_PREPARE_INDIRECT:prepareIndirect(gid,control,collisionControl,dispatchArgs);break;
-        case MODE_WAKE_GATHER:wakeGather(gid,voxel,topology,u);break;
-        case MODE_WAKE_APPLY:wakeApply(gid,voxel,u);break;
-        case MODE_TOPOLOGY_REBUILD_SERIAL:break;
         case MODE_HIERARCHY_MASK:propagateHierarchyMask(gid,voxel,u);break;
         case MODE_AMR_CLEAR:amrClear(gid,amrState,amrControl,control,dispatchArgs);break;
         case MODE_AMR_SAMPLE:amrSample(gid,particle,voxel,amrState,partial,dispatchArgs,control,amrControl,u);break;

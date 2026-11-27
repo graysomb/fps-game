@@ -477,8 +477,8 @@ void scatterHierarchyWeld(uint voxelId, uint terminalMask, bool includeCoarsenin
     }
 }
 
-void solveVgs(uint gid) {
-    VoxelState v = voxel[uint(uVgsBegin) + gid];
+void solveVgs(uint stage, bool hierarchyNode) {
+    VoxelState v = voxel[stage];
     if (v.flags.x == 0 || v.flags.y != 0 || v.flags.z != 0 || v.flags.w == 0) return;
     vec3 p[8];
     vec3 original[8];
@@ -494,22 +494,26 @@ void solveVgs(uint gid) {
         dynamicParticle = dynamicParticle || (w > 0.0);
     }
     if (!dynamicParticle) return;
-    bool embedded=amrPartial(v);
-    uint nodeBase=embedded?partialNodeBase(uint(uVgsBegin)+gid):0u;
-    if(embedded){amrLoadCorners(uint(uVgsBegin)+gid,v,true,p);
+    bool embedded=hierarchyNode && amrPartial(v);
+    uint nodeBase=embedded?partialNodeBase(stage):0u;
+    if(embedded){amrLoadCorners(stage,v,true,p);
         for(int c=0;c<8;++c)original[c]=p[c];}
 
-    float restEdge = v.pos_rest_edge.w;
-    float shapeBeta=v.rest_shape.w>0.0?v.rest_shape.w:uVgsBeta;
     float restVolume = v.velocity_rest_volume.w;
-    float sizeRatio = clamp(uParticleHashStep / restEdge, 0.0, 1.0);
-    float strengthScale = sizeRatio * sizeRatio;
-    int level = clamp(int(round(log2(max(restEdge / max(uParticleHashStep, uVgsEpsilon), 1.0)))), 0, 5);
-    const float shearFit[6] = float[6](1.0, 0.167465888, 0.147586011, 0.143609412, 0.142652311, 0.142450549);
-    const float compressionFit[6] = float[6](1.0, 0.332471773, 0.285779610, 0.276316121, 0.274034485, 0.274624392);
-    float vgsAlpha = uVgsAlpha * strengthScale * shearFit[level];
-    float vgsBeta = 1.0 - (1.0 - shapeBeta) * strengthScale * compressionFit[level];
-    float vgsVolume = uVgsVolume * strengthScale * compressionFit[level];
+    float vgsAlpha = uVgsAlpha;
+    float vgsBeta = v.rest_shape.w > 0.0 ? v.rest_shape.w : uVgsBeta;
+    float vgsVolume = uVgsVolume;
+    if (hierarchyNode) {
+        float restEdge = v.pos_rest_edge.w;
+        float sizeRatio = clamp(uParticleHashStep / restEdge, 0.0, 1.0);
+        float strengthScale = sizeRatio * sizeRatio;
+        int level = clamp(int(round(log2(max(restEdge / max(uParticleHashStep, uVgsEpsilon), 1.0)))), 0, 5);
+        const float shearFit[6] = float[6](1.0, 0.167465888, 0.147586011, 0.143609412, 0.142652311, 0.142450549);
+        const float compressionFit[6] = float[6](1.0, 0.332471773, 0.285779610, 0.276316121, 0.274034485, 0.274624392);
+        vgsAlpha *= strengthScale * shearFit[level];
+        vgsBeta = 1.0 - (1.0 - vgsBeta) * strengthScale * compressionFit[level];
+        vgsVolume *= strengthScale * compressionFit[level];
+    }
     for (int iteration = 0; iteration < 3; ++iteration) {
         vec3 centerPos = vec3(0.0);
         for (int i = 0; i < 8; ++i) centerPos += p[i];
@@ -1728,13 +1732,13 @@ void main() {
     else if (uMode==MODE_HASH_BUILD) buildHash(gid);
     else if (uMode==MODE_PAIR_COLLISIONS) pairCollisions(gid);
     else if (uMode==MODE_APPLY) applyCorrections(gid);
-    else if ((uMode==MODE_SKELETON_SHAPE && gid<uint(uVoxelCount) && voxel[gid].rest_shape.w<0.1)) solveVgs(gid);
+    else if ((uMode==MODE_SKELETON_SHAPE && gid<uint(uVoxelCount) && voxel[gid].rest_shape.w<0.1)) solveVgs(gid, false);
     else if (uMode==MODE_VGS) {
-        if (amrControl.hierarchy_count == 0u) { if (gid < uint(uVoxelCount)) solveVgs(gid); }
+        if (amrControl.hierarchy_count == 0u) { if (gid < uint(uVoxelCount)) solveVgs(gid, false); }
         else if (gid < uint(uVgsCount) && gid < amrControl.constraint_count) {
             uint base = 16u + gid * 4u;
             uint kind = dispatchArgs[base], voxelId = dispatchArgs[base + 1u];
-            if (kind == 0u) solveVgs(voxelId);
+            if (kind == 0u) solveVgs(voxelId, voxelId >= uint(uVoxelCount));
             else if(kind==3u)scatterPartialWeld(voxelId,dispatchArgs[base+2u]);
             else scatterHierarchyWeld(voxelId, dispatchArgs[base + 2u], kind == 2u);
         }
