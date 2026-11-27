@@ -2,18 +2,20 @@
 
 From the main menu, open **Creative editor**, choose **Walk a landmark**, and select a building. Walk through the entrance using your usual movement controls. Press **F10** or **Back + Start** to return to the picker. The bridge has a ground passage and stairs on both banks. Use jump to climb to the deck.
 
+[Watch all ten activation GIFs](animations/index.html). The first simulated second plays at one-third speed.
+
 | Landmark | Concept | Ten seconds after activation |
 |---|---|---|
-| Castle | [![Castle concept](concepts/castle.jpg)](concepts/castle.jpg) | [![Castle in the physics test](captures/castle.jpg)](captures/castle.jpg) |
-| Bridge | [![Bridge concept](concepts/bridge.jpg)](concepts/bridge.jpg) | [![Bridge in the physics test](captures/bridge.jpg)](captures/bridge.jpg) |
-| Skyscraper | [![Skyscraper concept](concepts/skyscraper.jpg)](concepts/skyscraper.jpg) | [![Skyscraper in the physics test](captures/skyscraper.jpg)](captures/skyscraper.jpg) |
-| House | [![House concept](concepts/house.jpg)](concepts/house.jpg) | [![House in the physics test](captures/house.jpg)](captures/house.jpg) |
-| Dome | [![Dome concept](concepts/dome.jpg)](concepts/dome.jpg) | [![Dome in the physics test](captures/dome.jpg)](captures/dome.jpg) |
-| Pantheon | [![Pantheon concept](concepts/pantheon.jpg)](concepts/pantheon.jpg) | [![Pantheon in the physics test](captures/pantheon.jpg)](captures/pantheon.jpg) |
-| Aqueduct | [![Aqueduct concept](concepts/aqueduct.jpg)](concepts/aqueduct.jpg) | [![Aqueduct in the physics test](captures/aqueduct.jpg)](captures/aqueduct.jpg) |
-| Spire | [![Spire concept](concepts/spire.jpg)](concepts/spire.jpg) | [![Spire in the physics test](captures/spire.jpg)](captures/spire.jpg) |
-| Colossus | [![Colossus concept](concepts/colossus.jpg)](concepts/colossus.jpg) | [![Colossus in the physics test](captures/colossus.jpg)](captures/colossus.jpg) |
-| Pyramid | [![Pyramid concept](concepts/pyramid.jpg)](concepts/pyramid.jpg) | [![Pyramid in the physics test](captures/pyramid.jpg)](captures/pyramid.jpg) |
+| [Castle GIF](animations/castle.gif) | [![Castle concept](concepts/castle.jpg)](concepts/castle.jpg) | [![Castle in the physics test](captures/castle.jpg)](captures/castle.jpg) |
+| [Bridge GIF](animations/bridge.gif) | [![Bridge concept](concepts/bridge.jpg)](concepts/bridge.jpg) | [![Bridge in the physics test](captures/bridge.jpg)](captures/bridge.jpg) |
+| [Skyscraper GIF](animations/skyscraper.gif) | [![Skyscraper concept](concepts/skyscraper.jpg)](concepts/skyscraper.jpg) | [![Skyscraper in the physics test](captures/skyscraper.jpg)](captures/skyscraper.jpg) |
+| [House GIF](animations/house.gif) | [![House concept](concepts/house.jpg)](concepts/house.jpg) | [![House in the physics test](captures/house.jpg)](captures/house.jpg) |
+| [Dome GIF](animations/dome.gif) | [![Dome concept](concepts/dome.jpg)](concepts/dome.jpg) | [![Dome in the physics test](captures/dome.jpg)](captures/dome.jpg) |
+| [Pantheon GIF](animations/pantheon.gif) | [![Pantheon concept](concepts/pantheon.jpg)](concepts/pantheon.jpg) | [![Pantheon in the physics test](captures/pantheon.jpg)](captures/pantheon.jpg) |
+| [Aqueduct GIF](animations/aqueduct.gif) | [![Aqueduct concept](concepts/aqueduct.jpg)](concepts/aqueduct.jpg) | [![Aqueduct in the physics test](captures/aqueduct.jpg)](captures/aqueduct.jpg) |
+| [Spire GIF](animations/spire.gif) | [![Spire concept](concepts/spire.jpg)](concepts/spire.jpg) | [![Spire in the physics test](captures/spire.jpg)](captures/spire.jpg) |
+| [Colossus GIF](animations/colossus.gif) | [![Colossus concept](concepts/colossus.jpg)](concepts/colossus.jpg) | [![Colossus in the physics test](captures/colossus.jpg)](captures/colossus.jpg) |
+| [Pyramid GIF](animations/pyramid.gif) | [![Pyramid concept](concepts/pyramid.jpg)](concepts/pyramid.jpg) | [![Pyramid in the physics test](captures/pyramid.jpg)](captures/pyramid.jpg) |
 
 ## What passed
 
