@@ -5843,11 +5843,16 @@ static void detach_face_particles(Voxel *voxel, int face_index) {
     }
 }
 
+// Accumulate accepted fractures before sleep, restoration, or hierarchy rebuild removes their evidence.
+static bool debugTrackFractures;
+static atomic_uint debugLeafBreaks, debugFaceBreaks, debugParentBreaks;
+
 static void break_face_link(Voxel *voxel, int face_index) {
     if (!voxel || !voxel->glued_faces[face_index]) {
         return;
     }
 
+    if (debugTrackFractures) ++debugFaceBreaks;
     detach_face_particles(voxel, face_index);
     int nidx = voxel->glued_neighbors[face_index];
     if (nidx >= 0 && nidx < voxel_count) {
@@ -12327,6 +12332,7 @@ static void evaluate_voxel_fracture(Voxel *voxel) {
             return;
         }
 
+        if (debugTrackFractures) ++debugLeafBreaks;
         bool is_tethered = (voxel_idx >= 0 && voxel_idx < voxel_count && tetherTag[voxel_idx] > 0);
 
         if (is_tethered) {
@@ -12379,8 +12385,10 @@ static void evaluate_hierarchy_fracture_range(int start, int end, int worker_id,
         if ((deformation.max_abs_strain > STRAIN_BREAK_THRESHOLD ||
             deformation.max_abs_shear > SHEAR_BREAK_THRESHOLD) &&
             vgs_fracture_probability_accepts(0x4e4f4445u ^ (uint32_t)i,
-                                             vgsFractureEvaluationSerial))
+                                             vgsFractureEvaluationSerial)) {
+            if (debugTrackFractures) ++debugParentBreaks;
             node->vgs_enabled = false;
+        }
     }
 }
 

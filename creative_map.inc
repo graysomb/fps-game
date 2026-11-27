@@ -71,4 +71,46 @@ static CmMap *cm_read(const char *path){
  if(fscanf(f,"%63s",key)==1)goto bad;fclose(f);if(!cm_validate(m)){cm_free(m);return NULL;}return m;
  bad:fclose(f);cm_free(m);cm_fail("Malformed or unsupported map; current map preserved");return NULL;
 }
-static bool cm_load_selected(void){CmMap *m=cmTesting?cm_clone(cmDocument):cm_read(cmSelectedPath);if(!m)return false;if(!cm_apply(m,false)){cm_free(m);return false;}cm_free(cmRuntime);cmRuntime=m;return true;}
+#include "landmark_geometry.h"
+
+static const char *const landmarkNames[] = {
+    "Castle", "Bridge", "Skyscraper", "House", "Dome",
+    "Pantheon", "Aqueduct", "Spire", "Colossus", "Pyramid"
+};
+enum { LANDMARK_COUNT = sizeof(landmarkNames) / sizeof(*landmarkNames) };
+
+static bool landmark_add_cell(void *context, int x, int y, int z, Color color)
+{
+    CmMap *m = context;
+    if (!cm_reserve(m, m->count + 1)) return false;
+    m->cells[m->count++] = (CmCell){.x=x, .y=y, .z=z, .color=color};
+    return true;
+}
+
+static CmMap *landmark_map(int kind)
+{
+    CmMap *m = cm_new();
+    if (!m || !landmark_emit(kind, m, landmark_add_cell)) {
+        cm_free(m);
+        cm_fail("Cannot allocate landmark map");
+        return NULL;
+    }
+    snprintf(m->name, CM_NAME, "%s", landmarkNames[kind]);
+    m->periodic = false;
+    float approach = (landmark_route_extent(kind) + 0.5f) * VOXEL_SIZE + 8.0f;
+    const float offsets[MAX_PLAYERS] = {0, -2, 2, 4};
+    for (int i = 0; i < MAX_PLAYERS; ++i) {
+        m->spawns[m->spawnCount++] = (CmSpawn){
+            {VOXEL_SIZE * 0.5f + offsets[i], BASE_EYE_HEIGHT, -approach},
+            180, CM_PLAYER, 0
+        };
+    }
+    if (!cm_validate(m)) {
+        cm_free(m);
+        return NULL;
+    }
+    return m;
+}
+
+static CmMap *cmTour;
+static bool cm_load_selected(void){CmMap *m=cmTesting?cm_clone(cmTour?cmTour:cmDocument):cm_read(cmSelectedPath);if(!m)return false;if(!cm_apply(m,false)){cm_free(m);return false;}cm_free(cmRuntime);cmRuntime=m;return true;}

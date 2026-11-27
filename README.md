@@ -550,7 +550,7 @@ The defaults listed below remain available through profile reset.
 
 ## Creative Mode
 
-Creative mode lets you fly around an empty world and build voxel maps that can be saved and loaded for multiplayer.
+Creative mode lets you fly around an empty world and build voxel maps that can be saved and loaded for multiplayer. Choose **Walk a landmark** in the Creative editor to explore ten buildings on foot. [Concept art, game captures and stability checks](docs/landmarks/README.md).
 
 ### Creative Controls
 *   **Move:** WASD

@@ -99,6 +99,10 @@ typedef struct DebugTrackedCell {
 } DebugTrackedCell;
 
 typedef struct DebugRunState {
+    bool landmark;
+    int landmark_kind, landmark_activated, landmark_faces, landmark_awake_frames;
+    int landmark_dynamic, landmark_sleeping, landmark_static, landmark_peak_bodies, landmark_frame;
+    float landmark_peak_drift, landmark_route_m, landmark_deck_m;
     RenderTexture2D target;
     Camera3D camera;
     int expected_voxels;
@@ -490,7 +494,19 @@ static bool debug_setup_rail_spin(DebugRunState *state);
 static bool debug_setup_standard_look(DebugRunState *state);
 static uint64_t debug_tagged_static_identity_signature(int tag);
 
+static bool debug_setup_landmark(DebugRunState *state);
+
 static const DebugScenarioDefinition debugScenarios[] = {
+    { "landmark-castle", "Activate the castle and check ten seconds of gameplay physics", debug_setup_landmark, 600, 600 },
+    { "landmark-bridge", "Activate the bridge and check ten seconds of gameplay physics", debug_setup_landmark, 600, 600 },
+    { "landmark-skyscraper", "Activate the skyscraper and check ten seconds of gameplay physics", debug_setup_landmark, 600, 600 },
+    { "landmark-house", "Activate the house and check ten seconds of gameplay physics", debug_setup_landmark, 600, 600 },
+    { "landmark-dome", "Activate the dome and check ten seconds of gameplay physics", debug_setup_landmark, 600, 600 },
+    { "landmark-pantheon", "Activate the pantheon and check ten seconds of gameplay physics", debug_setup_landmark, 600, 600 },
+    { "landmark-aqueduct", "Activate the aqueduct and check ten seconds of gameplay physics", debug_setup_landmark, 600, 600 },
+    { "landmark-spire", "Activate the spire and check ten seconds of gameplay physics", debug_setup_landmark, 600, 600 },
+    { "landmark-colossus", "Activate the colossus and check ten seconds of gameplay physics", debug_setup_landmark, 600, 600 },
+    { "landmark-pyramid", "Activate the pyramid and check ten seconds of gameplay physics", debug_setup_landmark, 600, 600 },
     { "rail-360-noscope", "First-person stationary and strafing rail trick shots", debug_setup_rail_spin, 300, 300 },
     { "goliath-armor-shots", "Default/glob shots versus intact armor at multiple angles and frame rates", debug_setup_goliath_armor_shots, 60, 60 },
     { "dynamic-freefall", "Dynamic cluster freefall control", debug_setup_dynamic_freefall, 60, 60 },
@@ -815,6 +831,7 @@ static void debug_add_failure(DebugRunState *state, const char *format, ...)
         if (strcmp(state->failures[i], message) == 0) return;
     }
     snprintf(state->failures[state->failure_count++], DEBUG_MESSAGE_CAPACITY, "%s", message);
+    if (state->landmark) fprintf(stderr, "%s: %s\n", debugRunConfig.scenario, message);
 }
 
 static int debug_add_cell(int gx, int gy, int gz, bool fixed, bool simulate,
@@ -1584,6 +1601,12 @@ static DebugSample *debug_record_sample(DebugRunState *state, const char *phase,
 static void debug_draw_overlay(const DebugRunState *state, const DebugSample *sample)
 {
     if (!state || !sample) return;
+    if (state->landmark) {
+        DrawText(TextFormat("%s  |  %.2f s  |  %u breaks", debugRunConfig.scenario,
+                            sample->step * PBD_MAX_STEP_DT,
+                            debugFaceBreaks + debugParentBreaks + debugLeafBreaks), 18, 18, 22, WHITE);
+        return;
+    }
     int box_height = 180;
     if (state->gpu_readback_performed) box_height += 30;
     if (state->overhang_impact) box_height += 30;
@@ -3617,6 +3640,8 @@ static bool debug_add_static_cube(int origin_x, int origin_y, int side, int tag,
                     return false;
     return true;
 }
+
+#include "debug_landmarks.inc"
 
 static bool debug_setup_amr_gameplay_cube(DebugRunState *state, int side)
 {
@@ -5891,6 +5916,7 @@ static void debug_physics_step(DebugRunState *state)
     // The production CPU and resident GPU paths each advance the AMR hierarchy
     // once per substep, including when a GPU frame falls back to the CPU.
     simulate_voxel_pbd(PBD_MAX_STEP_DT);
+    if (state && state->landmark) debug_check_landmark(state, ++state->landmark_frame, true);
     if (state && state->rip_test) debug_apply_rip_grips(state);
     if (state && ((state->refinement_demo && !state->refinement_complete) ||
                   (state->coarsening_demo && state->coarsening_complete)) &&
@@ -6186,6 +6212,7 @@ static void debug_validate_amr_gameplay_scale(DebugRunState *state, int step)
 
 static void debug_validate_step(DebugRunState *state, int step)
 {
+    if (state->landmark) { debug_check_landmark(state, step, false); return; }
     if(state->railTrial)return;
     if(strcmp(debugRunConfig.scenario,"goliath-armor-shots")==0)return;
     if (state->forerunner_collapse_test && step > 0 && step % 60 == 0 &&
@@ -7228,6 +7255,7 @@ static void debug_finalize_validation(DebugRunState *state)
                           physics_backend_name(physicsBackend.active),
                           physicsBackend.fallback_reason);
     }
+    if (state->landmark) { debug_finish_landmark(state); return; }
     if (state->falling_cube_player_test) {
         fprintf(stderr,
                 "[FallingCubePlayer] died=%d death_step=%d initial_matter=%.1f min_matter=%.1f max_cube_speed=%.3f contacts=%d max_contact_speed=%.3f max_actionable_contact_speed=%.3f supported_contacts=%d remaining_voxels=%d\n",
@@ -7991,6 +8019,7 @@ static bool debug_write_report(DebugRunState *state)
     debug_write_json_string(file, physics_backend_name(physicsBackend.active));
     fprintf(file, ",\n  \"passed\": %s,\n  \"steps\": %d,\n  \"fixedDt\": %.9g,\n",
             passed ? "true" : "false", debugRunConfig.steps, (double)PBD_MAX_STEP_DT);
+    if (state->landmark) debug_report_landmark(state, file);
     if (state->amr_gameplay_groups_test) {
         fputs("  \"amrGameplayGroups\": [", file);
         for (int group = 0; group < DEBUG_AMR_GROUP_COUNT; ++group)

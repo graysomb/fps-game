@@ -1916,6 +1916,7 @@ static bool gpu_validate_and_commit(void) {
                 g->flags[0] = 1;
                 continue;
             }
+            if (debugTrackFractures) ++debugLeafBreaks;
             if (is_tethered) {
                 v->vgs_active = true;
                 v->glueEligible = false;
@@ -1934,6 +1935,7 @@ static bool gpu_validate_and_commit(void) {
             }
             for (int f = 0; f < 6; ++f) {
                 if (!v->glued_faces[f]) continue;
+                if (debugTrackFractures) ++debugFaceBreaks;
                 int nidx = v->glued_neighbors[f];
                 if (nidx >= 0 && nidx < voxel_count) {
                     voxels[nidx].glued_faces[opposite_face[f]] = false;
@@ -2000,6 +2002,7 @@ static bool gpu_validate_and_commit(void) {
         v->break_mask = 0;
         for (int face = 0; face < 6; ++face) {
             bool glued = (g->lifecycle[2] & (1u << face)) != 0;
+            if (debugTrackFractures && v->glued_faces[face] && !glued) ++debugFaceBreaks;
             if (v->glued_faces[face] != glued) topology_changed = true;
             v->glued_faces[face] = glued;
         }
@@ -2009,6 +2012,7 @@ static bool gpu_validate_and_commit(void) {
         VgsHierarchyNode *node = &vgsHierarchy.nodes[i];
         GpuVoxelState *g = &gpuPhysics.voxel_stage[gpuPhysics.dynamic_voxel_count + i];
         if (node->vgs_enabled && g->flags[0] == 0) {
+            if (debugTrackFractures && !g->flags[2]) ++debugParentBreaks;
             node->vgs_enabled = false;
             hierarchy_broken = true;
         }
