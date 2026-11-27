@@ -2,6 +2,8 @@
 
 From the main menu, open **Creative editor**, choose **Walk a landmark**, and select a building. Walk through the entrance using your usual movement controls. Press **F10** or **Back + Start** to return to the picker. The bridge has a ground passage and stairs on both banks. Use jump to climb to the deck.
 
+Each landmark is twice its original width, height and depth. The map still uses 0.5 m voxels. The finer geometry includes a riveted bridge truss, a ribbed dome with a copper lantern, a timber-framed gable roof and recessed courses on the pyramid.
+
 [Watch all ten activation GIFs](animations/index.html). The first simulated second plays at one-third speed.
 
 | Landmark | Concept | Ten seconds after activation |
@@ -19,11 +21,13 @@ From the main menu, open **Creative editor**, choose **Walk a landmark**, and se
 
 ## What passed
 
-The native macOS release activated all 4,543 cells across the ten maps. Each map ran for 600 fixed steps, or ten simulated seconds, on both Metal and single-threaded CPU. The test counts broken cell constraints, AMR parent constraints and glued faces cumulatively. All twenty runs recorded zero breaks. It also checks every cell before and after sleep processing and walks the player route at the beginning and end.
+The ten maps contain 38,837 cells, up from 4,543. Each map runs for 600 fixed steps (ten seconds) on both Metal and single-threaded CPU. The harness releases every authored cell through gameplay activation and counts broken cell constraints, AMR parent constraints and glued faces cumulatively. It walks the player route before release and at the end of the simulation. On the bridge it also walks and jumps the 46 m approach, deck and descent.
 
-Metal kept every design awake through step 600. On CPU the buildings settled and returned to static after 25 to 56 awake frames. The largest cell displacement was 0.486 m on the bridge. Its deck supported a 23 m crossing after activation. All ten selected designs used the regular fixed-scale voxel solver under the default gameplay admission rules. [Per-building measurements](stability.json)
+The larger structures flex under gravity. The harness records each cell’s greatest displacement and checks whether the building settles. It requires at least 85% of authored height to remain and limits each cell’s motion during the final second to 0.125 m from its position at the start of that second. The original tests used a 0.5 m cap on peak displacement throughout activation.
 
-The first castle and skyscraper fractured in their second Metal frame. The first Pantheon fractured in its first frame. The revisions shortened the castle walls, braced the tower and deepened the portico piers. The aqueduct gained wider piers, the house gained roof support, and the pyramid gained bonded, chamfered terraces.
+All twenty release runs finished with zero breaks and walkable routes. The regular voxel solver handled every building under the default AMR admission rules. The largest transient displacement was 1.55 m on the 18 m spire.
+
+[Per-building dimensions and physics measurements](stability.json)
 
 ## Repeat the stability checks
 

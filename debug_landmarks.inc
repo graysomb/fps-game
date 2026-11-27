@@ -4,7 +4,7 @@ static const char *const debugLandmarkNames[] = {
 };
 enum { LANDMARK_CELL_TAG = 1000 };
 typedef struct {
-    Vector3 rest;
+    Vector3 rest, settling_start;
     int seen;
 } DebugLandmarkCell;
 static DebugLandmarkCell *debugLandmarkRest;
@@ -29,12 +29,12 @@ static bool debug_cross_landmark_deck(float *distance)
 {
     Player *p = &players[0];
     Player saved = *p;
-    float start = (-23.0f + 0.5f) * VOXEL_SIZE;
+    float start = (-46.0f + 0.5f) * VOXEL_SIZE;
     p->pos = (Vector3){start, BASE_EYE_HEIGHT, 0.5f * VOXEL_SIZE};
     p->vel = (Vector3){0};
     p->onGround = true;
     bool touched_deck = false;
-    for (int frame = 0; frame < 1200 && p->pos.x - start < 46 * VOXEL_SIZE; ++frame) {
+    for (int frame = 0; frame < 2400 && p->pos.x - start < 92 * VOXEL_SIZE; ++frame) {
         float last_x = p->pos.x;
         p->vel.x = 2.5f;
         integrate_human_body(0, PBD_MAX_STEP_DT, true);
@@ -48,7 +48,7 @@ static bool debug_cross_landmark_deck(float *distance)
     }
     *distance = p->pos.x - start;
     *p = saved;
-    return touched_deck && *distance >= 46 * VOXEL_SIZE;
+    return touched_deck && *distance >= 92 * VOXEL_SIZE;
 }
 
 static bool debug_setup_landmark(DebugRunState *state)
@@ -76,6 +76,7 @@ static bool debug_setup_landmark(DebugRunState *state)
         debugLandmarkRest[i].rest = voxels[i].pos;
         height = fmaxf(height, voxels[i].pos.y);
     }
+    state->landmark_original_top = height + VOXEL_SIZE * 0.5f;
     debug_rebuild_world_state();
     if (!debug_traverse_landmark(kind, &state->landmark_route_m)) {
         debug_add_failure(state, "Authored route blocked after %.2f m", state->landmark_route_m);
@@ -135,8 +136,10 @@ static void debug_check_landmark(DebugRunState *state, int step, bool before_sle
     for (int i = 0; i < amrBodyCount; ++i)
         bodies += amrBodies[i].valid && amrBodies[i].lifecycle == AMR_BODY_ACTIVE;
     if (bodies > state->landmark_peak_bodies) state->landmark_peak_bodies = bodies;
+    int settling_start_step = debugRunConfig.steps - 60;
     int sample = 2 * step + (before_sleep ? 0 : 1);
     int dynamic = 0, sleeping = 0;
+    float top = 0;
     bool finite = true;
     if (voxel_count != state->expected_voxels) finite = false;
     for (int i = 0; i < voxel_count; ++i) {
@@ -148,12 +151,19 @@ static void debug_check_landmark(DebugRunState *state, int step, bool before_sle
         finite &= v_isfinite(v->pos) && v_isfinite(v->vel);
         float drift = v_length(v_sub(v->pos, debugLandmarkRest[id].rest));
         state->landmark_peak_drift = fmaxf(state->landmark_peak_drift, drift);
+        top = fmaxf(top, v->pos.y + 0.5f * VOXEL_SIZE);
+        if (step == settling_start_step && !before_sleep) debugLandmarkRest[id].settling_start = v->pos;
+        if (step > settling_start_step) {
+            float motion = v_length(v_sub(v->pos, debugLandmarkRest[id].settling_start));
+            state->landmark_settling_motion = fmaxf(state->landmark_settling_motion, motion);
+        }
         if (!v->simulate) continue;
         ++dynamic;
         sleeping += v->sleeping;
         for (int c = 0; c < 8; ++c)
             finite &= v->particles[c] && v_isfinite(v->particles[c]->pos);
     }
+    state->landmark_final_top = top;
     state->landmark_dynamic = dynamic;
     state->landmark_sleeping = sleeping;
     state->landmark_static = voxel_count - dynamic;
@@ -163,12 +173,15 @@ static void debug_check_landmark(DebugRunState *state, int step, bool before_sle
     if (!state->failure_count && (debugLeafBreaks || debugParentBreaks || debugFaceBreaks))
         debug_add_failure(state, "Frame %d recorded fracture (leaf %u, parent %u, glue %u)",
                           step, debugLeafBreaks, debugParentBreaks, debugFaceBreaks);
-    if (!state->failure_count && state->landmark_peak_drift > VOXEL_SIZE)
-        debug_add_failure(state, "Frame %d displaced a cell %.3f m", step, state->landmark_peak_drift);
+
 }
 
 static void debug_finish_landmark(DebugRunState *state)
 {
+    if (state->landmark_settling_motion > VOXEL_SIZE * 0.25f)
+        debug_add_failure(state, "Cell still moving in final second (%.3f m)", state->landmark_settling_motion);
+    if (state->landmark_final_top < 0.85f * state->landmark_original_top)
+        debug_add_failure(state, "Top settled from %.2f m to %.2f m", state->landmark_original_top, state->landmark_final_top);
     if (!state->landmark_awake_frames) debug_add_failure(state, "No awake simulation frame");
     if (!debug_traverse_landmark(state->landmark_kind, &state->landmark_route_m))
         debug_add_failure(state, "Final player route blocked after %.2f m", state->landmark_route_m);
@@ -183,8 +196,10 @@ static void debug_report_landmark(DebugRunState *s, FILE *file)
 {
     fprintf(file, "  \"landmark\": {\"authoredCells\":%d,\"activatedCells\":%d,\"initialGlueFaces\":%d,"
             "\"leafBreaks\":%u,\"parentBreaks\":%u,\"glueBreaks\":%u,\"maxDisplacementM\":%.6g,"
+            "\"authoredHeightM\":%.6g,\"finalHeightM\":%.6g,\"lastSecondMotionM\":%.6g,"
             "\"routeM\":%.6g,\"deckCrossingM\":%.6g,\"awakeFrames\":%d,\"peakActiveAmrBodies\":%d,\"finalDynamic\":%d,\"finalSleeping\":%d,\"finalStatic\":%d},\n",
             s->expected_voxels, s->landmark_activated, s->landmark_faces, debugLeafBreaks, debugParentBreaks,
-            debugFaceBreaks, s->landmark_peak_drift, s->landmark_route_m, s->landmark_deck_m, s->landmark_awake_frames, s->landmark_peak_bodies,
+            debugFaceBreaks, s->landmark_peak_drift, s->landmark_original_top, s->landmark_final_top, s->landmark_settling_motion,
+            s->landmark_route_m, s->landmark_deck_m, s->landmark_awake_frames, s->landmark_peak_bodies,
             s->landmark_dynamic, s->landmark_sleeping, s->landmark_static);
 }

@@ -102,6 +102,7 @@ typedef struct DebugRunState {
     bool landmark;
     int landmark_kind, landmark_activated, landmark_faces, landmark_awake_frames;
     int landmark_dynamic, landmark_sleeping, landmark_static, landmark_peak_bodies, landmark_frame;
+    float landmark_original_top, landmark_final_top, landmark_settling_motion;
     float landmark_peak_drift, landmark_route_m, landmark_deck_m;
     RenderTexture2D target;
     Camera3D camera;

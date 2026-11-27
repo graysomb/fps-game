@@ -59,6 +59,25 @@ static void controls(void){base();testInput=true;ct_defaults(&ctLibrary);ctReady
  pads[1]=true;pp[1][GAMEPAD_BUTTON_MIDDLE_RIGHT]=true;ce_update(.016f);memset(pp,0,sizeof(pp));assert(activePlayers==2&&seat_device(1)==1);
  focus=false;axes[3][GAMEPAD_AXIS_RIGHT_TRIGGER]=1;ct_frame(.016f);ce_update(.016f);assert(!ceSeats[0].stroke);focus=true;memset(pd,0,sizeof(pd));testInput=false;puts("Assigned controller, menu capture, undo/redo, join, focus loss: PASS");}
 static void file_menu(void){base();testInput=true;memset(pads,0,sizeof(pads));memset(kd,0,sizeof(kd));memset(kp,0,sizeof(kp));couchMenuDevice=-1;MakeDirectory("maps");char name[64],path[160];int seed=GetRandomValue(100000,999999);do{snprintf(name,sizeof(name),"__creative_test_%d",seed++);snprintf(path,sizeof(path),"maps/%s.map",name);}while(FileExists(path));ce.menu=2;ce_text(1,name);kp[KEY_ENTER]=true;assert(ce_frame());assert(FileExists(path)&&!ce.typing&&!strcmp(cmDocument->name,name));assert(!strcmp(ce.history[0]->name,name));remove(path);kp[KEY_ENTER]=false;ce.dirty=true;CmMap *before=cmDocument;ce_action(10);assert(ce.menu==6);ce.row=2;kp[KEY_ENTER]=true;ce_frame();assert(cmDocument==before&&ce.menu==2);kp[KEY_ENTER]=false;testInput=false;puts("Save As menu and unsaved cancellation: PASS");}
+static void check_landmark_size(const CmMap *map, int kind)
+{
+    // Occupied width, height and depth of the original landmarks in 0.5 m cells.
+    static const int original[][3] = {
+        {11,6,11}, {41,13,5}, {9,15,9}, {11,13,11}, {11,12,11},
+        {9,9,13}, {35,9,5}, {9,18,9}, {7,11,3}, {11,13,11}
+    };
+    int lo[3] = {512,512,512}, hi[3] = {-512,-512,-512};
+    for (int i = 0; i < map->count; ++i) {
+        const CmCell *c = &map->cells[i];
+        int xyz[] = {c->x,c->y,c->z};
+        for (int j = 0; j < 3; ++j) {
+            if (xyz[j] < lo[j]) lo[j] = xyz[j];
+            if (xyz[j] > hi[j]) hi[j] = xyz[j];
+        }
+    }
+    for (int j = 0; j < 3; ++j) assert(hi[j] - lo[j] + 1 == 2 * original[kind][j]);
+}
+
 static void landmark_tours(void){
  base();
  testInput=true;
@@ -83,6 +102,7 @@ static void landmark_tours(void){
   assert(ce_frame()&&gameState==GAME_STATE_PLAYING&&ce.testing);
   assert(cmDocument==original&&cmRuntime&&!strcmp(cmRuntime->name,landmarkNames[kind]));
   assert(cmRuntime->count>0&&voxel_count==cmRuntime->count);
+  check_landmark_size(cmRuntime,kind);
   assert(players[0].pos.z<0&&player_forward(&players[0]).z>.99f);
   assert(!player_aabb_hits_world_ex(players[0].pos,PLAYER_SIZE*.5f,0));
   kp[KEY_DOWN]=kp[KEY_ENTER]=false;
