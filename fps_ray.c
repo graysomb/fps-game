@@ -1429,6 +1429,8 @@ typedef struct {
 static AmrBody amrBodies[MAX_AMR_BODIES];
 static int amrBodyCount;
 static bool amrRegistryDirty = true;
+static atomic_bool amrBindingsPending;
+static atomic_bool amrBodyBindingsDirty[MAX_AMR_BODIES];
 static uint64_t nextAmrBodyIdentity = 1;
 static bool amrBodyTethered[MAX_AMR_BODIES];
 typedef struct {
@@ -1558,6 +1560,14 @@ static int amr_root_node_for_body(int body_id)
 static void sim_particles_add(Particle *p);
 static void sim_particles_remove(Particle *p);
 
+static void amr_invalidate_particle_bindings(const Voxel *voxel)
+{
+    int body_id = voxel->amr_body_id;
+    if (body_id < 0 || body_id >= amrBodyCount) return;
+    atomic_store_explicit(&amrBodyBindingsDirty[body_id], true, memory_order_relaxed);
+    atomic_store_explicit(&amrBindingsPending, true, memory_order_release);
+}
+
 static void amr_retire_body(int body_id)
 {
     if (body_id < 0 || body_id >= amrBodyCount) return;
@@ -1590,6 +1600,25 @@ static void amr_retire_body(int body_id)
     body->leaf_count = 0;
     ++vgsHierarchy.topology_generation;
     amrRegistryDirty = true;
+}
+
+static bool amr_retire_invalid_particle_bindings(void)
+{
+    if (!atomic_exchange_explicit(&amrBindingsPending, false, memory_order_acq_rel))
+        return false;
+    bool retired = false;
+    for (int body_id = 0; body_id < amrBodyCount; ++body_id) {
+        if (!atomic_exchange_explicit(&amrBodyBindingsDirty[body_id], false,
+                                      memory_order_relaxed))
+            continue;
+        const AmrBody *body = &amrBodies[body_id];
+        if (!body->valid || body->lifecycle == AMR_BODY_RETIRED) continue;
+        // Glue aliases and fracture clones can replace a corner while the
+        // leaf graph remains connected. Discard the old embedding before use.
+        amr_retire_body(body_id);
+        retired = true;
+    }
+    return retired;
 }
 
 // Keep persistent leaf ownership valid when the packed world voxel array moves.
@@ -1636,7 +1665,11 @@ static void amr_prepare_voxel_removal(int removed, int moved_from)
     }
 }
 static void clear_vgs_forest_storage(void) {
-    for (int i = 0; i < amrBodyCount; ++i) free(amrBodies[i].leaf_voxel_ids);
+    for (int i = 0; i < amrBodyCount; ++i) {
+        atomic_store_explicit(&amrBodyBindingsDirty[i], false, memory_order_relaxed);
+        free(amrBodies[i].leaf_voxel_ids);
+    }
+    atomic_store_explicit(&amrBindingsPending, false, memory_order_relaxed);
     memset(amrBodies, 0, sizeof(amrBodies));
     amrBodyCount = 0;
     free(vgsHierarchy.nodes);
@@ -5683,6 +5716,7 @@ static void glue_neighbor_faces_for_voxel(int voxel_idx) {
             if (shared == old) {
                 continue;
             }
+            amr_invalidate_particle_bindings(a);
             if (old && old->glue_count > 0) {
                 old->glue_count--;
             }
@@ -5706,6 +5740,68 @@ static void glue_neighbor_faces(void) {
     for (int i = 0; i < voxel_count; ++i) {
         glue_neighbor_faces_for_voxel(i);
     }
+}
+
+static bool vgs_grow_embedding_maps(void)
+{
+    if (particle_pool_count <= vgsEmbeddedCapacity) return true;
+    size_t bytes = (size_t)particle_pool_count * sizeof(*vgsEmbeddedNode);
+    int *nodes = realloc(vgsEmbeddedNode, bytes);
+    int *relations = realloc(vgsEmbeddedRelation, bytes);
+    if (nodes) vgsEmbeddedNode = nodes;
+    if (relations) vgsEmbeddedRelation = relations;
+    if (!nodes || !relations) return false;
+    size_t added_bytes = (size_t)(particle_pool_count - vgsEmbeddedCapacity) * sizeof(*nodes);
+    memset(nodes + vgsEmbeddedCapacity, 0xff, added_bytes);
+    memset(relations + vgsEmbeddedCapacity, 0xff, added_bytes);
+    vgsEmbeddedCapacity = particle_pool_count;
+    return true;
+}
+
+static bool amr_replace_fractured_corner(const Voxel *voxel, Particle *old, Particle *replacement)
+{
+    int body_id = voxel->amr_body_id;
+    if (body_id < 0 || body_id >= amrBodyCount) return false;
+    if (!debugAdaptiveOctree) {
+        amr_invalidate_particle_bindings(voxel);
+        return false;
+    }
+
+    // Authored diagnostics track one tree across fracture. A shared corner
+    // still belongs to the other leaves. Transfer the binding before release
+    // only when the replaced corner was its last owner.
+    vgsDormantOwnerGeneration = UINT64_MAX;
+    if (!old || old->refcount != 1) return false;
+    ptrdiff_t old_id = old - particles_pool, replacement_id = replacement - particles_pool;
+    bool mapped = old_id < vgsEmbeddedCapacity && vgsEmbeddedRelation[old_id] >= 0;
+    if (mapped && !vgs_grow_embedding_maps()) {
+        amr_invalidate_particle_bindings(voxel);
+        return false;
+    }
+
+    bool changed = false;
+    for (int i = 0; i < vgsHierarchy.node_count; ++i) {
+        VgsHierarchyNode *node = &vgsHierarchy.nodes[i];
+        for (int a = 0; a < VOXEL_CORNER_COUNT; ++a) {
+            if (node->particles[a] == old) {
+                node->particles[a] = replacement;
+                changed = true;
+            }
+        }
+    }
+    for (int i = 0; i < vgsHierarchy.embedding_relation_count; ++i) {
+        VgsEmbeddingRelation *relation = &vgsHierarchy.embedding_relations[i];
+        if (relation->particle == old) {
+            relation->particle = replacement;
+            changed = true;
+        }
+    }
+    if (mapped) {
+        vgsEmbeddedNode[replacement_id] = vgsEmbeddedNode[old_id];
+        vgsEmbeddedRelation[replacement_id] = vgsEmbeddedRelation[old_id];
+        vgsEmbeddedNode[old_id] = vgsEmbeddedRelation[old_id] = -1;
+    }
+    return changed;
 }
 
 static void detach_face_particles(Voxel *voxel, int face_index) {
@@ -5740,6 +5836,8 @@ static void detach_face_particles(Voxel *voxel, int face_index) {
         p_new->break_timer = BREAK_DAMP_FRAMES;
         p_old->break_timer = BREAK_DAMP_FRAMES;
 
+        if (amr_replace_fractured_corner(voxel, p_old, p_new))
+            ++vgsHierarchy.topology_generation;
         voxel->particles[corner] = p_new;
         particle_release(p_old);
     }
@@ -5762,6 +5860,85 @@ static void break_face_link(Voxel *voxel, int face_index) {
 }
 
 
+typedef struct {
+    int parent;
+    int fresh_refs;
+} ActivationCorner;
+
+static int activation_corner_root(ActivationCorner *corners, int corner)
+{
+    while (corners[corner].parent != corner) {
+        corners[corner].parent = corners[corners[corner].parent].parent;
+        corner = corners[corner].parent;
+    }
+    return corner;
+}
+
+static void weld_activated_face_corners(int first_voxel)
+{
+    ActivationCorner *corners = NULL;
+    for (int i = first_voxel; i < voxel_count; ++i) {
+        const Voxel *voxel = &voxels[i];
+        for (int face = 0; face < 6; ++face) {
+            int neighbor_index = voxel->glued_neighbors[face];
+            if (!voxel->glued_faces[face] || neighbor_index <= i ||
+                neighbor_index >= voxel_count) continue;
+            const Voxel *neighbor = &voxels[neighbor_index];
+            int opposite = opposite_face[face];
+            if (!neighbor->glued_faces[opposite] || neighbor->glued_neighbors[opposite] != i)
+                continue;
+            for (int c = 0; c < 4; ++c) {
+                Particle *a = voxel->particles[face_corner_indices[face][c]];
+                Particle *b = neighbor->particles[face_corner_indices[opposite][c]];
+                if (a == b || a->rest_cell_x != b->rest_cell_x ||
+                    a->rest_cell_y != b->rest_cell_y || a->rest_cell_z != b->rest_cell_z)
+                    continue;
+                if (!corners) {
+                    corners = calloc((size_t)particle_pool_count, sizeof(*corners));
+                    if (!corners) return;
+                    for (int j = first_voxel; j < voxel_count; ++j) {
+                        for (int k = 0; k < VOXEL_CORNER_COUNT; ++k) {
+                            int id = (int)(voxels[j].particles[k] - particles_pool);
+                            corners[id].parent = id;
+                            ++corners[id].fresh_refs;
+                        }
+                    }
+                }
+                int ra = activation_corner_root(corners, (int)(a - particles_pool));
+                int rb = activation_corner_root(corners, (int)(b - particles_pool));
+                if (ra == rb) continue;
+                bool external_a = corners[ra].fresh_refs < particles_pool[ra].refcount;
+                bool external_b = corners[rb].fresh_refs < particles_pool[rb].refcount;
+                if (external_a && external_b) continue;
+                if (external_b || (!external_a && rb < ra)) {
+                    int swap = ra;
+                    ra = rb;
+                    rb = swap;
+                }
+                corners[rb].parent = ra;
+            }
+        }
+    }
+    if (!corners) return;
+
+    // A later face can give one corner a second alias. Commit the complete
+    // face-connected set together, preserving any existing external anchor.
+    for (int i = first_voxel; i < voxel_count; ++i) {
+        for (int c = 0; c < VOXEL_CORNER_COUNT; ++c) {
+            Particle *old = voxels[i].particles[c];
+            Particle *shared = &particles_pool[activation_corner_root(
+                corners, (int)(old - particles_pool))];
+            if (shared == old) continue;
+            if (old->glue_count > 0) --old->glue_count;
+            particle_retain(shared);
+            ++shared->glue_count;
+            voxels[i].particles[c] = shared;
+            particle_release(old);
+        }
+    }
+    free(corners);
+}
+
 static int emit_unit_voxels_from_units(const UnitVoxelBuffer *buffer,
                                        bool fixed, bool simulate,
                                        int type_override)
@@ -5770,6 +5947,7 @@ static int emit_unit_voxels_from_units(const UnitVoxelBuffer *buffer,
         return 0;
     }
 
+    int first_voxel = voxel_count;
     int spawned = 0;
     for (int i = 0; i < buffer->count; ++i) {
         const UnitVoxelSeed *seed = &buffer->voxels[i];
@@ -5797,6 +5975,7 @@ static int emit_unit_voxels_from_units(const UnitVoxelBuffer *buffer,
         }
     }
 
+    if (simulate && spawned > 1) weld_activated_face_corners(first_voxel);
     return spawned;
 }
 
@@ -7166,6 +7345,14 @@ static void recycle_lifetime_union(int a, int b)
     else recycleLifetimeParent[root_a] = root_b;
 }
 
+typedef struct {
+    const uint64_t *identities;
+    size_t count;
+} RecycleAttachments;
+
+static RecycleAttachments collect_recycle_attachments(void);
+static bool recycle_has_attachment(const Voxel *voxel, RecycleAttachments attachments);
+
 // Build the physical topology once for this lifecycle update. Both lifetime
 // sleeping and recycling aggregate their own state over these same islands.
 static bool build_recycle_physical_island_graph(void)
@@ -7176,11 +7363,12 @@ static bool build_recycle_physical_island_graph(void)
     memset(recycleLifetimeHead, 0xff, voxel_count_size * sizeof(int));
     memset(recycleLifetimeNext, 0xff, voxel_count_size * sizeof(int));
 
+    RecycleAttachments attachments = collect_recycle_attachments();
     bool has_islands = false;
     for (int i = 0; i < voxel_count; ++i) {
-        Voxel *voxel = &voxels[i];
-        bool is_attached_armor = (get_goliath_owner_of_voxel(i) >= 0);
-        bool eligible = voxel->simulate && voxel->type == 0 && !voxel->isBullet && !is_attached_armor;
+        const Voxel *voxel = &voxels[i];
+        bool eligible = voxel->simulate && voxel->type == 0 && !voxel->isBullet &&
+                        !recycle_has_attachment(voxel, attachments);
         recycleLifetimeParent[i] = eligible ? i : -1;
         has_islands = has_islands || eligible;
     }
@@ -7286,6 +7474,7 @@ static void recycle_dead_voxels(float dt) {
     recycleTickRemainder = elapsedTicks - lifetimeTicks;
     recycleFrameCounter += lifetimeTicks;
 
+    RecycleAttachments attachments = collect_recycle_attachments();
     bool has_sleeping_voxels = false;
     bool has_due_restoration = false;
 
@@ -7297,7 +7486,7 @@ static void recycle_dead_voxels(float dt) {
         if (voxel_is_fluid(voxel)) {
             continue;
         }
-        if (get_goliath_owner_of_voxel(i) >= 0) {
+        if (recycle_has_attachment(voxel, attachments)) {
             voxel->lifeFrames = 0;
             continue;
         }
@@ -13418,7 +13607,7 @@ static bool vgs_hierarchy_sync_dormant_particles(void)
 
 static bool vgs_hierarchy_rebuild_active_masses(void)
 {
-    if(particle_pool_count>vgsEmbeddedCapacity){int *nodes=realloc(vgsEmbeddedNode,(size_t)particle_pool_count*sizeof(*nodes));int *relations=realloc(vgsEmbeddedRelation,(size_t)particle_pool_count*sizeof(*relations));if(!nodes||!relations){if(nodes)vgsEmbeddedNode=nodes;if(relations)vgsEmbeddedRelation=relations;return false;}vgsEmbeddedNode=nodes;vgsEmbeddedRelation=relations;vgsEmbeddedCapacity=particle_pool_count;}
+    if (!vgs_grow_embedding_maps()) return false;
     if(particle_pool_count>0){memset(vgsEmbeddedNode,0xff,(size_t)particle_pool_count*sizeof(*vgsEmbeddedNode));memset(vgsEmbeddedRelation,0xff,(size_t)particle_pool_count*sizeof(*vgsEmbeddedRelation));}
     float *mass = calloc((size_t)particle_pool_count, sizeof(*mass));
     uint8_t *managed = calloc((size_t)particle_pool_count, 1);
@@ -14084,12 +14273,11 @@ static bool amr_compact_retired_bodies(void)
     return true;
 }
 
-// Frame-boundary registry maintenance.  Glue connectivity is already rebuilt
-// here, so a body whose leaves now have different collision groups is split
-// without any extra GPU synchronization.
+// Reconcile at frame boundaries and after CPU fracture workers join. Read the
+// current glue links to split a disconnected body without another GPU sync.
 static bool amr_reconcile_body_registry(void)
 {
-    bool mass_changed = false;
+    bool mass_changed = amr_retire_invalid_particle_bindings();
     if (vgsHierarchy.leaf_history && vgsHierarchy.leaf_history_capacity < voxel_count) {
         VgsCurvatureHistory *history = realloc(vgsHierarchy.leaf_history,
             (size_t)voxel_count * sizeof(*history));
@@ -16711,6 +16899,7 @@ static void glue_dynamic_face_to_static(Voxel *dynamic, Voxel *stat,
         if (shared == old) {
             continue;
         }
+        amr_invalidate_particle_bindings(dynamic);
         if (old) {
             particle_release(old);
         }
@@ -17785,7 +17974,18 @@ static void simulate_voxel_pbd_cpu_steps(float sub_dt, int substeps) {
         if (active_voxel_count > 0 && !PBD_DISABLE_VGS_DEACTIVATION) {
             double tb = pbdProfileEnabled ? pbd_time_now_ms() : 0.0;
             ++vgsFractureEvaluationSerial;
-            pbd_parallel_for(0, active_voxel_count, evaluate_voxel_fracture_range, NULL);
+            // Authored fixtures can replace hierarchy bindings during detach.
+            if (debugAdaptiveOctree)
+                evaluate_voxel_fracture_range(0, active_voxel_count, -1, NULL);
+            else
+                pbd_parallel_for(0, active_voxel_count, evaluate_voxel_fracture_range, NULL);
+            if (atomic_load_explicit(&amrBindingsPending, memory_order_acquire)) {
+                // Fracture workers have joined. Refit before sampling or
+                // solving any hierarchy constraint with the old corners.
+                if (!amr_reconcile_body_registry())
+                    TraceLog(LOG_WARNING, "AMR body registry reconciliation failed after CPU fracture");
+                rebuild_particle_collision_metadata();
+            }
             if (vgsHierarchy.node_count)
                 pbd_parallel_for(0, vgsHierarchy.node_count,
                                  evaluate_hierarchy_fracture_range, NULL);
@@ -17940,7 +18140,8 @@ static void simulate_voxel_pbd_steps_counted(float dt, int fixed_steps, int subs
     int tether_ccd_snapshot_count = capture_tether_throw_ccd_snapshots(
         tether_ccd_snapshots, TETHER_THROW_CCD_SNAPSHOT_CAPACITY);
     double t_meta = pbdProfileEnabled ? pbd_time_now_ms() : 0.0;
-    bool reconcile_amr = amrRegistryDirty || collisionTopologyDirty;
+    bool reconcile_amr = amrRegistryDirty || collisionTopologyDirty ||
+        atomic_load_explicit(&amrBindingsPending, memory_order_acquire);
     rebuild_particle_collision_metadata();
     if (reconcile_amr) {
         if (!amr_reconcile_body_registry()) {
@@ -18579,6 +18780,47 @@ static void update_goliath_armor_positions(int player_idx) {
         }
     }
     gs->count = write;
+}
+
+static int compare_voxel_identity(const void *left, const void *right)
+{
+    uint64_t a = *(const uint64_t *)left;
+    uint64_t b = *(const uint64_t *)right;
+    return (a > b) - (a < b);
+}
+
+static RecycleAttachments collect_recycle_attachments(void)
+{
+    // Armor and planted charges follow identities when recycling compacts the
+    // voxel array. Their rosters are stable until the next gameplay update.
+    static uint64_t identities[MAX_COMBATANTS * GOLIATH_MAX_ATTACHED + ENEMY_CHARGE_MAX];
+    size_t count = 0;
+    for (int player = 0; player < activePlayers; ++player) {
+        if (players[player].enemyType != ENEMY_TYPE_GOLIATH) continue;
+        const GoliathState *armor = &goliathStates[player];
+        for (int i = 0; i < armor->count; ++i)
+            identities[count++] = armor->voxels[i].voxelIdentity;
+    }
+    for (int i = 0; i < ENEMY_CHARGE_MAX; ++i) {
+        const EnemyCharge *charge = &enemyCharges[i];
+        if (charge->active && charge->owner >= 0) identities[count++] = charge->id;
+    }
+    if (count > 1) qsort(identities, count, sizeof(*identities), compare_voxel_identity);
+    return (RecycleAttachments){identities, count};
+}
+
+static bool recycle_has_attachment(const Voxel *voxel, RecycleAttachments attachments)
+{
+    if (attachments.count &&
+        bsearch(&voxel->identity, attachments.identities, attachments.count,
+                sizeof(*attachments.identities), compare_voxel_identity)) return true;
+
+    int owner = voxel->owner;
+    if (owner < MAX_PLAYERS || owner >= MAX_COMBATANTS) return false;
+    const EnemySpecialState *special = &enemySpecial[owner];
+    for (int i = 0; i < special->equipmentCount; ++i)
+        if (special->equipment[i].id == voxel->identity) return true;
+    return false;
 }
 
 static int get_goliath_owner_of_voxel(int voxel_idx) {
@@ -19759,6 +20001,7 @@ static bool detach_gold_tether_static_boundary(const int *group, int count)
             if (clone->glue_count > 0) particle_retain(clone);
             clone->glue_count++;
             if (old->glue_count > 0) old->glue_count--;
+            amr_invalidate_particle_bindings(v);
             v->particles[c] = clone;
             particle_release(old);
         }

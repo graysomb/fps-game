@@ -2,6 +2,7 @@
 using namespace metal;
 
 constant bool hasHierarchy [[function_constant(0)]];
+constant int sphereMode [[function_constant(1)]];
 
 struct ParticleState {
     float4 pos_radius;
@@ -55,7 +56,7 @@ struct AabbControl {
     atomic_uint bounds_reject_count;
     atomic_uint empty_reject_count;
     atomic_uint max_stack_depth;
-    uint padding;
+    uint static_row_words;
 };
 
 struct AmrControl {
@@ -174,6 +175,7 @@ constant uint AMR_OVERFLOW_PARTICLE = 2u;
 // Presence of this entry point identifies libraries with hierarchical VGS support.
 kernel void pbd_hierarchy_marker() {}
 kernel void pbd_resident_amr_marker() {}
+kernel void pbd_sphere_pipelines_marker() {}
 
 constant int FACE_CORNERS[24] = {
     1,3,5,7, 0,2,4,6, 2,3,6,7,
@@ -709,11 +711,30 @@ inline bool aabbEligible(uint gid, VoxelState v, device const VoxelState *voxel,
     return gid < uint(u.voxel_count) || !amrHasActiveChildren(v, voxel, amr);
 }
 
+// Ordered IEEE bits let min/max atomics include negative world coordinates.
+inline uint orderedCoordinate(float value) {
+    uint bits = as_type<uint>(value);
+    return (bits & 0x80000000u) ? ~bits : (bits ^ 0x80000000u);
+}
+inline float coordinateFromOrder(uint bits) {
+    return as_type<float>((bits & 0x80000000u) ? (bits ^ 0x80000000u) : ~bits);
+}
+
 inline void aabbClear(uint gid, device atomic_uint *owner, device AabbState *state,
                       device AabbControl *aabb, device const AmrControl *amr,
                       device const uint *simId, device const int *control) {
     if(aabb->mode==3u){
-        if(gid<uint(max(controlLoad(control,1),0))){
+        uint simCount=uint(max(controlLoad(control,1),0));
+        uint threads=max(128u,((simCount+127u)/128u)*128u);
+        for(uint n=gid; n<amr->hierarchy_count; n+=threads) {
+            device atomic_uint *bounds=reinterpret_cast<device atomic_uint *>(
+                state+amr->total_stage_count-amr->hierarchy_count+n);
+            for(int k=0;k<3;++k) {
+                atomic_store_explicit(bounds+k,0xffffffffu,memory_order_relaxed);
+                atomic_store_explicit(bounds+4+k,0u,memory_order_relaxed);
+            }
+        }
+        if(gid<simCount){
             uint id=simId[gid];
             if(id<amr->particle_capacity)
                 atomic_store_explicit(owner+id,0u,memory_order_relaxed);
@@ -1242,27 +1263,24 @@ inline float3 hexaFaceNormal(thread const float3 *position, int face) {
 
 inline bool sphereHexOverlap(thread const float3 *queryPosition, float queryRadius,
                              thread const float3 *nodePosition, float nodeMargin) {
-    for (int query = 0; query < 9; ++query) {
-        bool separated = false;
-        for (int face = 0; face < 6; ++face) {
-            float3 axis = hexaFaceNormal(nodePosition, face);
-            if (dot(axis, axis) <= 1e-12f) continue;
-            float lo = INFINITY, hi = -INFINITY;
-            for (int c = 0; c < 8; ++c) {
-                float projection = dot(nodePosition[c], axis);
-                lo = min(lo, projection);
-                hi = max(hi, projection);
-            }
+    uint candidates = 0x1ffu;
+    for (int face = 0; face < 6 && candidates != 0u; ++face) {
+        float3 axis = hexaFaceNormal(nodePosition, face);
+        if (dot(axis, axis) <= 1e-12) continue;
+        float lo = INFINITY, hi = -INFINITY;
+        for (int c = 0; c < 8; ++c) {
+            float projection = dot(nodePosition[c], axis);
+            lo = min(lo, projection);
+            hi = max(hi, projection);
+        }
+        for (int query = 0; query < 9; ++query) {
             float projection = dot(queryPosition[query], axis);
             if (projection + queryRadius < lo - nodeMargin ||
-                projection - queryRadius > hi + nodeMargin) {
-                separated = true;
-                break;
-            }
+                projection - queryRadius > hi + nodeMargin)
+                candidates &= ~(1u << query);
         }
-        if (!separated) return true;
     }
-    return false;
+    return candidates != 0u;
 }
 
 inline void insertSphereContact(thread SphereContact *contacts, thread int &count,
@@ -1429,9 +1447,33 @@ inline int sphereShapeBody(VoxelState v, device const int *collisionMeta,
     return id < uint(controlLoad(control, 0)) ? collisionMeta[id * 4u + 3u] : -1;
 }
 
+inline void contactSphereBounds(thread const float3 *p,thread const float *r,
+                                thread float3 &lo,thread float3 &hi) {
+    lo=p[8]-r[8];hi=p[8]+r[8];
+    for(int k=0;k<8;++k) {
+        lo=min(lo,p[k]-r[k]);hi=max(hi,p[k]+r[k]);
+    }
+}
+
+inline bool outsideContactBounds(uint stage,float3 queryMid,float3 queryHalf,
+                                 device const AabbState *state,constant GpuUniforms &u) {
+    device const atomic_uint *bounds=reinterpret_cast<device const atomic_uint *>(state+stage);
+    float3 lo,hi;
+    for (int axis=0;axis<3;++axis) {
+        uint lower=atomic_load_explicit(bounds+axis,memory_order_relaxed);
+        uint upper=atomic_load_explicit(bounds+4+axis,memory_order_relaxed);
+        if(lower>upper)return false;
+        lo[axis]=coordinateFromOrder(lower);hi[axis]=coordinateFromOrder(upper);
+    }
+    float3 halfSize=(hi-lo)*0.5f;
+    float3 between=periodicDelta((lo+halfSize)-queryMid,u);
+    return any(abs(between)>halfSize+queryHalf+1e-4f);
+}
+
 inline void amrSphereSetup(uint gid, device const VoxelState *voxel,
                            device const AmrState *amrState,
-                           device atomic_uint *owner, device AabbControl *aabb,
+                           device const ParticleState *particle, device AabbState *boundsState,
+                           device const uint *partial, device const int *control, device atomic_uint *owner, device AabbControl *aabb,
                            device const AmrControl *amr, device const uint *dispatchArgs,
                            constant GpuUniforms &u) {
     uint activeBase = 16u + 4u * amr->constraint_capacity;
@@ -1452,6 +1494,22 @@ inline void amrSphereSetup(uint gid, device const VoxelState *voxel,
                 atomic_store_explicit(owner + id, 1u, memory_order_relaxed);
         }
     }
+    if (amrOwned && amrSphereTerminal(gid,v,voxel,amrState,partial,amr,u)) {
+        float3 p[9],lo,hi;uint ids[8];float r[9];
+        if (loadSphereShape(gid,particle,voxel,control,p,ids)) {
+            loadSphereRadii(v.pos_rest_edge.w,ids,particle,r);
+            contactSphereBounds(p,r,lo,hi);
+            uint node=hierarchyNode?gid:parent;
+            while(node>=uint(u.voxel_count) && node<amr->total_stage_count) {
+                device atomic_uint *bounds=reinterpret_cast<device atomic_uint *>(boundsState+node);
+                for(int axis=0;axis<3;++axis) {
+                    atomic_fetch_min_explicit(bounds+axis,orderedCoordinate(lo[axis]),memory_order_relaxed);
+                    atomic_fetch_max_explicit(bounds+4+axis,orderedCoordinate(hi[axis]),memory_order_relaxed);
+                }
+                node=as_type<uint>(voxel[node].pos_rest_edge.x);
+            }
+        }
+    }
     if (gid < uint(u.voxel_count)) {
         bool external = parent >= amr->total_stage_count && v.flags.x != 0 && v.flags.w != 0 &&
                         v.flags.y == 0 && v.flags.z == 0;
@@ -1464,7 +1522,7 @@ inline void amrSphereTreeCollisions(uint gid, device const ParticleState *partic
                                     device atomic_uint *correction,
                                     device const VoxelState *voxel,
                                     device const int *collisionMeta,
-                                    device const AmrState *amrState,
+                                    device const AmrState *amrState, device const AabbState *boundsState,
                                     device const uint *partial,
                                     device AabbControl *aabb,
                                     device const AmrControl *amr,
@@ -1485,6 +1543,9 @@ inline void amrSphereTreeCollisions(uint gid, device const ParticleState *partic
     if (!loadSphereShape(gid, particle, voxel, control, queryPosition, queryParticle)) return;
     float queryProxyRadius[9];
     loadSphereRadii(queryVoxel.pos_rest_edge.w, queryParticle, particle, queryProxyRadius);
+    float3 queryLo,queryHi;
+    contactSphereBounds(queryPosition,queryProxyRadius,queryLo,queryHi);
+    float3 queryHalf=(queryHi-queryLo)*0.5f,queryMid=queryLo+queryHalf;
     int queryBody = sphereShapeBody(queryVoxel, collisionMeta, control);
     float queryRadius = 0.5f * queryVoxel.pos_rest_edge.w;
     uint queryRoot = as_type<uint>(amrState[gid].previous[6]);
@@ -1504,6 +1565,10 @@ inline void amrSphereTreeCollisions(uint gid, device const ParticleState *partic
             continue;
         }
         atomic_fetch_add_explicit(&aabb->node_visit_count, 1u, memory_order_relaxed);
+        if(nodeId>=uint(u.voxel_count) && outsideContactBounds(nodeId,queryMid,queryHalf,boundsState,u)) {
+            atomic_fetch_add_explicit(&aabb->bounds_reject_count,1u,memory_order_relaxed);
+            continue;
+        }
         VoxelState node = voxel[nodeId];
         uint occupancy = amrOccupancy(node);
         if (occupancy == 0u) {
@@ -1644,10 +1709,23 @@ inline void amrSphereStaticCollisions(uint gid, device const ParticleState *part
     }
     bool surfaceMode = atomic_load_explicit(&collisionControl[4], memory_order_relaxed) != 0u;
     int seen[128]; int seenCount = 0;
+    device const uint *rows = reinterpret_cast<device const uint *>(aabb + 1);
     for (int z = cellMin.z; z <= cellMax.z; ++z)
     for (int y = cellMin.y; y <= cellMax.y; ++y)
-    for (int x = cellMin.x; x <= cellMax.x; ++x) {
-        int item = findStaticCell(int3(x,y,z), staticCell, u);
+    for (int x = cellMin.x; x <= cellMax.x; ) {
+        if (aabb->static_row_words != 0u) {
+            int3 cell = periodicCell(int3(x, y, z), u.voxel_size, u);
+            uint bit = uint(cell.x) & 31u;
+            int run = min(cellMax.x - x + 1, 32 - int(bit));
+            if (u.floor_size < 0.0f)
+                run = min(run, int(round(-u.floor_size / u.voxel_size)) - cell.x);
+            uint row = hashCoord(int3(cell.x & ~31, cell.y, cell.z), int(aabb->static_row_words));
+            uint mask = rows[row] >> bit;
+            int skip = mask == 0u ? run : min(int(ctz(mask)), run);
+            x += skip;
+            if (skip == run) continue;
+        }
+        int item = findStaticCell(int3(x++,y,z), staticCell, u);
         int guard = 0;
         while (item != -1 && guard++ < u.static_collider_count + 1) {
             int sid = item;
@@ -2417,6 +2495,14 @@ kernel void pbd_pipeline_amr_coupled_tether(
     device uint *collisionId=simId+uint(controlLoad(control,2));
     device atomic_int *collisionMember=reinterpret_cast<device atomic_int *>(cloneParent);
     device atomic_uint *collisionControl=reinterpret_cast<device atomic_uint *>(dispatchArgs+8);
+    if (sphereMode == MODE_AMR_SPHERE_STATIC_COLLISIONS) {
+        amrSphereStaticCollisions(gid,particle,correction,voxel,staticCell,staticCollider,amrState,partial,aabbControl,amrControl,collisionControl,control,dispatchArgs,u);
+        return;
+    }
+    if (sphereMode == MODE_AMR_SPHERE_TREE_COLLISIONS) {
+        amrSphereTreeCollisions(gid,particle,correction,voxel,collisionMeta,amrState,aabbState,partial,aabbControl,amrControl,control,dispatchArgs,u);
+        return;
+    }
     if(u.mode==MODE_WRAP_GATHER || u.mode==MODE_WRAP_APPLY) {
         if(gid>=uint(controlLoad(control,1)))return;
         uint id=simId[gid];
@@ -2494,8 +2580,6 @@ kernel void pbd_pipeline_amr_coupled_tether(
         case MODE_AABB_STATIC_COLLISIONS:aabbStaticCollisions(gid,particle,correction,voxel,staticCell,staticCollider,aabbState,aabbControl,amrState,amrControl,collisionControl,control,u);break;
         case MODE_AABB_REDUCE:aabbReduce(gid,voxel,aabbState,aabbControl,u);break;
         case MODE_AABB_TREE_COLLISIONS:aabbTreeCollisions(gid,particle,correction,voxel,aabbState,aabbControl,amrControl,control,u);break;
-        case MODE_AMR_SPHERE_SETUP:amrSphereSetup(gid,voxel,amrState,aabbOwner,aabbControl,amrControl,dispatchArgs,u);break;
-        case MODE_AMR_SPHERE_TREE_COLLISIONS:amrSphereTreeCollisions(gid,particle,correction,voxel,collisionMeta,amrState,partial,aabbControl,amrControl,control,dispatchArgs,u);break;
-        case MODE_AMR_SPHERE_STATIC_COLLISIONS:amrSphereStaticCollisions(gid,particle,correction,voxel,staticCell,staticCollider,amrState,partial,aabbControl,amrControl,collisionControl,control,dispatchArgs,u);break;
+        case MODE_AMR_SPHERE_SETUP:amrSphereSetup(gid,voxel,amrState,particle,aabbState,partial,control,aabbOwner,aabbControl,amrControl,dispatchArgs,u);break;
     }
 }

@@ -65,7 +65,7 @@ typedef struct {
     uint32_t bounds_reject_count;
     uint32_t empty_reject_count;
     uint32_t max_stack_depth;
-    uint32_t padding;
+    uint32_t static_row_words;
 } GpuAabbControl;
 
 typedef struct {
@@ -252,6 +252,7 @@ typedef struct {
     bool has_external_voxels;
     size_t static_collider_capacity;
     uint64_t static_uploaded_generation;
+    uint64_t static_row_generation;
     uint64_t collision_uploaded_generation;
     int compact_count;
     int uploaded_particle_count;
@@ -1415,7 +1416,8 @@ static bool gpu_upload_world(void) {
                               amr_stages * sizeof(GpuAabbState))
         || !gpu_buffer_ensure(&gpuPhysics.aabb_owner_buffer,
                               amr_particles * sizeof(uint32_t))
-        || !gpu_buffer_ensure(&gpuPhysics.aabb_control_buffer, sizeof(GpuAabbControl))
+        || !gpu_buffer_ensure(&gpuPhysics.aabb_control_buffer, sizeof(GpuAabbControl) +
+                              (amr_stages ? sizeof(gpuStaticRows) : 0))
         || !gpu_buffer_ensure(&gpuPhysics.partial_buffer,
                               (gpuPhysics.partial_words ? gpuPhysics.partial_words : 1u) *
                               sizeof(uint32_t))
@@ -1489,6 +1491,7 @@ static bool gpu_upload_world(void) {
     if (gpuPhysics.partial_words)
         gpu_buffer_update(&gpuPhysics.partial_buffer, gpuPhysics.partial_stage,
                           gpuPhysics.partial_words * sizeof(uint32_t), 0);
+    gpuPhysics.aabb_control_stage.static_row_words = amr_stages ? GPU_STATIC_ROW_WORDS : 0;
     gpu_buffer_update(&gpuPhysics.aabb_control_buffer, &gpuPhysics.aabb_control_stage,
                       sizeof(gpuPhysics.aabb_control_stage), 0);
     if (static_changed) {
@@ -1502,6 +1505,20 @@ static bool gpu_upload_world(void) {
         }
         gpuPhysics.static_uploaded_generation = staticHashGeneration;
         gpuPhysics.static_uploads++;
+    }
+    if (amr_stages && (static_changed || gpuPhysics.static_row_generation != staticHashGeneration)) {
+        if (!gpuStaticIncremental) {
+            // The legacy collider builder has no chunk insert notifications.
+            memset(gpuStaticRows,0,sizeof(gpuStaticRows));
+            for (int i=0;i<HASH_SIZE;++i) {
+                if (gpuPhysics.static_stage[i].value[3] != -1)
+                    gpu_mark_static_row(&gpuPhysics.static_stage[i]);
+            }
+        }
+        gpu_buffer_update(&gpuPhysics.aabb_control_buffer, gpuStaticRows, sizeof(gpuStaticRows),
+                          sizeof(GpuAabbControl));
+        gpuPhysics.static_row_generation = staticHashGeneration;
+        gpuPhysics.upload_bytes += sizeof(gpuStaticRows);
     }
     gpu_bind_world_buffers();
     gpuPhysics.collision_uploaded_generation = collisionMetadataGeneration;
@@ -1879,6 +1896,7 @@ static bool gpu_validate_and_commit(void) {
         }
     }
     bool topology_changed = false;
+    bool authored_binding_changed = false;
     for (int i = 0; i < gpuPhysics.dynamic_voxel_count; ++i) {
         int voxel_id = gpuPhysics.compact_to_voxel[i];
         if (voxel_id < 0 || voxel_id >= voxel_count) return false;
@@ -1928,7 +1946,10 @@ static bool gpu_validate_and_commit(void) {
                 v->glued_faces[f] = false;
                 v->glued_neighbors[f] = -1;
             }
-            for (int corner = 0; corner < 8; ++corner) {
+            // For an authored resident tree the GPU owns corner IDs. Do not
+            // create a transient host clone before mirroring those same IDs.
+            bool clone_pinned_corners = !resident_amr || !debugAdaptiveOctree;
+            for (int corner = 0; clone_pinned_corners && corner < 8; ++corner) {
                 Particle *part = v->particles[corner];
                 if (!part) continue;
                 if (part->inv_mass <= 0.0f || (is_tethered && part->refcount > 1)) {
@@ -1942,6 +1963,7 @@ static bool gpu_validate_and_commit(void) {
                         if (clone->sim_index < 0) {
                             sim_particles_add(clone);
                         }
+                        authored_binding_changed |= amr_replace_fractured_corner(v, part, clone);
                         v->particles[corner] = clone;
                         particle_release(part);
                     }
@@ -1956,6 +1978,7 @@ static bool gpu_validate_and_commit(void) {
             Particle *desired = gpuPhysics.compact_to_particle[particle_id];
             Particle *old = v->particles[corner];
             if (old != desired) {
+                authored_binding_changed |= amr_replace_fractured_corner(v, old, desired);
                 particle_retain(desired);
                 if (old) particle_release(old);
                 v->particles[corner] = desired;
@@ -2039,6 +2062,7 @@ static bool gpu_validate_and_commit(void) {
         vgsHierarchy.topology_generation = gpuPhysics.amr_control_stage.topology_generation;
         gpuPhysics.hierarchy_generation = vgsHierarchy.topology_generation;
     }
+    if (authored_binding_changed) ++vgsHierarchy.topology_generation;
     // Resident AMR already rebuilt the active simulation and collision lists
     // on the GPU. Its CPU changes are a mirror of that authoritative state,
     // so they must not trigger a redundant full repack on the next frame.

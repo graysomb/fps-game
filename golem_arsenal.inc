@@ -83,19 +83,43 @@ static bool go_world_ray(Ray ray,float distance,VoxelHit *hit){
     for(int c=0;c<goCount;c++)if(goCells[c].id)ignored[count++]=goCells[c].id;
     return first_voxel_hit_filtered(ray,distance,-1,false,-1,hit,ignored,count);
 }
+typedef struct {
+    int voxel;
+    float score;
+} GoGrabCandidate;
+
+static int go_compare_grab_candidates(const void *lhs, const void *rhs) {
+    const GoGrabCandidate *a = lhs, *b = rhs;
+    if (a->score != b->score) return a->score > b->score ? -1 : 1;
+    return a->voxel - b->voxel;
+}
+
 static bool go_arsenal_grab(void){
-    if(players[MAX_PLAYERS].tetherHolding)return true;
-    Vector3 origin=go_part_center(GOLEM_HAND_R);int best=-1;float score=-FLT_MAX;Vector3 normal={0,1,0};
-    for(int v=0;v<voxel_count;v++){
-        Voxel *x=&voxels[v];if(x->golemOwned||x->isBullet||x->type||voxel_is_fluid(x)||go_held(v))continue;
-        float distance=Vector3Distance(origin,x->pos);if(distance>GOLD_TETHER_RANGE||distance<1)continue;
-        VoxelHit hit;if(!go_world_ray((Ray){origin,v_norm(v_sub(x->pos,origin))},distance+.3f,&hit)||hit.id!=v)continue;
-        float value=x->rest_volume-distance*.01f;
-        if(value>score){score=value;best=v;normal=hit.normal;}
+    if (players[MAX_PLAYERS].tetherHolding) return true;
+    Vector3 origin = go_part_center(GOLEM_HAND_R);
+    static GoGrabCandidate candidates[MAX_VOXELS];
+    size_t count = 0;
+    for (int v = 0; v < voxel_count; ++v) {
+        Voxel *x = &voxels[v];
+        if (x->golemOwned || x->isBullet || x->type || voxel_is_fluid(x)) continue;
+        float distance = Vector3Distance(origin, x->pos);
+        if (distance > GOLD_TETHER_RANGE || distance < 1 || go_held(v)) continue;
+        float score = x->rest_volume - distance * .01f;
+        if (score > -FLT_MAX) candidates[count++] = (GoGrabCandidate){v, score};
     }
-    if(best<0)return false;
-    players[MAX_PLAYERS].goldTetherCharged=true;acquire_tether_hit(MAX_PLAYERS,best,normal);
-    return players[MAX_PLAYERS].tetherHolding;
+    // The old scan kept the first visible voxel at the highest score.
+    qsort(candidates, count, sizeof(*candidates), go_compare_grab_candidates);
+    for (size_t i = 0; i < count; ++i) {
+        int v = candidates[i].voxel;
+        Vector3 offset = v_sub(voxels[v].pos, origin);
+        VoxelHit hit;
+        if (!go_world_ray((Ray){origin, v_norm(offset)}, v_length(offset) + .3f, &hit) ||
+            hit.id != v) continue;
+        players[MAX_PLAYERS].goldTetherCharged = true;
+        acquire_tether_hit(MAX_PLAYERS, v, hit.normal);
+        return players[MAX_PLAYERS].tetherHolding;
+    }
+    return false;
 }
 static void go_arsenal_throw(void){
     if(players[MAX_PLAYERS].tetherHolding){release_tether(MAX_PLAYERS);goArsenal.throws++;goFight.cooldown[2]=10;}

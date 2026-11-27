@@ -93,6 +93,21 @@ static void match_cover_verify(void)
         }
         if (terminals[g] <= 0 || terminals[g] >= counts[g]) ok = false;
     }
+    if (match_counts[0] == 3840 && owners[0] >= 0) {
+        AmrBody *wall = &amrBodies[owners[0]];
+        ok &= wall->root_node >= 0 && wall->root_node < vgsHierarchy.node_count &&
+              vgsHierarchy.nodes[wall->root_node].occupancy == VGS_OCCUPANCY_PARTIAL;
+        if (wall->leaf_capacity == 4096 && wall->leaf_voxel_ids) {
+            for (int y = 0; y < 16; ++y)
+                for (int z = 0; z < 16; ++z)
+                    for (int x = 0; x < 16; ++x) {
+                        int id = wall->leaf_voxel_ids[(y * 16 + z) * 16 + x];
+                        bool passage = x >= 6 && x <= 9 && y >= 6 && y <= 9;
+                        ok &= passage ? id < 0 : id >= 0 && id < voxel_count &&
+                                                 voxels[id].debugClusterTag == MATCH_COVER_TAG;
+                    }
+        } else ok = false;
+    }
     ok &= owners[0] != owners[1] && !owned[2] && fine[2] == 8;
     for (int g = 0; g < 3; ++g) ok &= counts[g] == match_counts[g];
     fprintf(stderr, "AMR result=%s owners=%d,%d terminals=%d,%d leaves=%d,%d classic=%d metalSyncs=%llu\n",

@@ -82,9 +82,16 @@ static bool go_trace_clear(Vector3 a,Vector3 b,bool sight){
     Vector3 d=v_sub(b,a);float distance=v_length(d);if(distance<.01f)return true;
     /* Ignore our own body for AI visibility, but never intact world cover. */
     Ray ray={a,v_mul(d,1/distance)};
+    Vector3 lo = Vector3Min(a, b), hi = Vector3Max(a, b);
     for(int n=0;n<voxel_count;n++){
-        Voxel *v=&voxels[n];if(v->golemOwned||v->isBullet||(!v->vgs_active&&v->simulate)||(sight && spawn_glass(n)))continue;
-        float edge=v->rest_edge;Vector3 h={edge*.5f,edge*.5f,edge*.5f};
+        const Voxel *v = &voxels[n];
+        if(v->golemOwned || v->isBullet || (!v->vgs_active && v->simulate)) continue;
+        float half = v->rest_edge * .5f;
+        if (v->pos.x + half < lo.x || v->pos.x - half > hi.x ||
+            v->pos.z + half < lo.z || v->pos.z - half > hi.z ||
+            v->pos.y + half < lo.y || v->pos.y - half > hi.y) continue;
+        if (sight && spawn_glass(n)) continue;
+        Vector3 h = {half, half, half};
         RayCollision hit=GetRayCollisionBox(ray,(BoundingBox){v_sub(v->pos,h),v_add(v->pos,h)});
         if(hit.hit&&hit.distance<distance-.3f)return false;
     }return true;

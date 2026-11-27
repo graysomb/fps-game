@@ -58,6 +58,7 @@ typedef struct VersusMatch {
     bool saw_rematch;
     bool secondary_cover_blocked;
     double frame_start;
+    uint64_t syncs_before_frame;
     Texture2D views[2];
 } VersusMatch;
 
@@ -285,6 +286,11 @@ static bool match_window_should_close(void)
         glFinish();
         double elapsed_ms = (GetTime() - match.frame_start) * 1000.0;
         if (match.frame > 0 && match.timed_frames < TIMED_FRAMES) {
+            if (gpuPhysics.sync_count == match.syncs_before_frame)
+                fprintf(stderr, "Versus frame %d missed its Metal step: %s\n",
+                        match.frame, physicsBackend.fallback_reason);
+            assert(physicsBackend.active == PHYSICS_BACKEND_GPU_METAL &&
+                   gpuPhysics.sync_count > match.syncs_before_frame);
             assert(isfinite(elapsed_ms) && elapsed_ms > 0);
             printf("FRAME_MS %.6f\n", elapsed_ms);
             ++match.timed_frames;
@@ -327,6 +333,7 @@ static bool match_window_should_close(void)
     }
 
     memset(match.views, 0, sizeof(match.views));
+    match.syncs_before_frame = gpuPhysics.sync_count;
     match.frame_start = GetTime();
     if (gameState == GAME_STATE_PLAYING && !match.saw_rematch)
         script_gameplay_frame();

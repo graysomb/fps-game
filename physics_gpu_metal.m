@@ -6,11 +6,17 @@
 #include <stdio.h>
 #include <string.h>
 
+enum {
+    METAL_REGULAR, METAL_HIERARCHY, METAL_SPHERE_TREE, METAL_SPHERE_STATIC, METAL_PIPELINES
+};
+
 typedef struct FpsMetalState {
     id<MTLDevice> device;
     id<MTLCommandQueue> queue;
     id<MTLLibrary> library;
-    id<MTLComputePipelineState> pipeline[2];
+    id<MTLComputePipelineState> pipeline[METAL_PIPELINES];
+    bool has_hierarchy;
+    int active_pipeline;
     id<MTLCommandBuffer> command_buffer;
     id<MTLComputeCommandEncoder> encoder;
     id<MTLBuffer> bound[FPS_GPU_BUFFER_COUNT];
@@ -82,10 +88,16 @@ bool fps_metal_initialize(const char *library_path, long long *max_buffer_size,
         id<MTLFunction> amr_marker = [metal_state.library newFunctionWithName:@"pbd_resident_amr_marker"];
         metal_state.resident_amr_supported = amr_marker != nil;
         [amr_marker release];
-        for (int i = 0; i < 2; ++i) {
-            bool has_hierarchy = i != 0;
+        bool separate_spheres = [metal_state.library.functionNames containsObject:@"pbd_sphere_pipelines_marker"];
+        int pipeline_count = separate_spheres ? METAL_PIPELINES : METAL_SPHERE_TREE;
+        for (int i = 0; i < pipeline_count; ++i) {
+            bool has_hierarchy = i != METAL_REGULAR;
             MTLFunctionConstantValues *constants = [[MTLFunctionConstantValues alloc] init];
             [constants setConstantValue:&has_hierarchy type:MTLDataTypeBool atIndex:0];
+            int sphere_mode = 0;
+            if (i == METAL_SPHERE_TREE) sphere_mode = GPU_MODE_AMR_SPHERE_TREE_COLLISIONS;
+            if (i == METAL_SPHERE_STATIC) sphere_mode = GPU_MODE_AMR_SPHERE_STATIC_COLLISIONS;
+            if (separate_spheres) [constants setConstantValue:&sphere_mode type:MTLDataTypeInt atIndex:1];
             NSError *error_detail = nil;
             id<MTLFunction> function = [metal_state.library
                 newFunctionWithName:@"pbd_pipeline_amr_coupled_tether"
@@ -130,8 +142,7 @@ void fps_metal_shutdown(void) {
             [metal_state.command_buffer release];
             metal_state.command_buffer = nil;
         }
-        [metal_state.pipeline[0] release];
-        [metal_state.pipeline[1] release];
+        for (int i = 0; i < METAL_PIPELINES; ++i) [metal_state.pipeline[i] release];
         [metal_state.library release];
         [metal_state.queue release];
         [metal_state.device release];
@@ -230,6 +241,8 @@ bool fps_metal_begin_batch(bool has_hierarchy) {
             metal_state.command_buffer = nil;
             return false;
         }
+        metal_state.has_hierarchy = has_hierarchy;
+        metal_state.active_pipeline = has_hierarchy;
         [metal_state.encoder setComputePipelineState:metal_state.pipeline[has_hierarchy]];
         for (int i = 0; i < FPS_GPU_BUFFER_COUNT; ++i) {
             if (!metal_state.bound[i]) {
@@ -252,6 +265,15 @@ static bool fps_metal_encode(int mode, int count, id<MTLBuffer> indirect, size_t
         double t0 = metal_time_now_ms();
         if (metal_profile.last_dispatch_count > 0) {
             [metal_state.encoder memoryBarrierWithScope:MTLBarrierScopeBuffers];
+        }
+        int pipeline = metal_state.has_hierarchy;
+        if (metal_state.has_hierarchy && metal_state.pipeline[METAL_SPHERE_TREE]) {
+            if (mode == GPU_MODE_AMR_SPHERE_TREE_COLLISIONS) pipeline = METAL_SPHERE_TREE;
+            if (mode == GPU_MODE_AMR_SPHERE_STATIC_COLLISIONS) pipeline = METAL_SPHERE_STATIC;
+        }
+        if (pipeline != metal_state.active_pipeline) {
+            [metal_state.encoder setComputePipelineState:metal_state.pipeline[pipeline]];
+            metal_state.active_pipeline = pipeline;
         }
         metal_state.uniforms.mode = mode;
         [metal_state.encoder setBytes:&metal_state.uniforms length:sizeof(metal_state.uniforms) atIndex:FPS_GPU_BUFFER_COUNT];

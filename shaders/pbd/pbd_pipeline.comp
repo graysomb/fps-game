@@ -40,8 +40,9 @@ struct AmrScratch {
 };
 
 struct AabbState {
-    vec4 previous_min;
-    vec4 previous_max;
+    // The sphere-tree backend uses these two 16-byte slots for atomic bounds.
+    uvec4 contactMin;
+    uvec4 contactMax;
     vec4 predicted_min;
     vec4 predicted_max;
     ivec4 cell_level;
@@ -62,7 +63,7 @@ struct AmrControl {
 struct AabbControl {
     uint proxy_count, candidate_count, contact_count, overflow;
     uint total_stage_count, enabled, mode, node_visit_count;
-    uint bounds_reject_count, empty_reject_count, max_stack_depth, padding;
+    uint bounds_reject_count, empty_reject_count, max_stack_depth, static_row_words;
 };
 
 layout(std430, binding = 0) buffer ParticleBuffer { ParticleState particle[]; };
@@ -87,7 +88,7 @@ layout(std430, binding = 17) buffer AmrScratchBuffer { AmrScratch amrScratch[]; 
 layout(std430, binding = 18) buffer AmrControlBuffer { AmrControl amrControl; };
 layout(std430, binding = 19) buffer AabbStateBuffer { AabbState aabbState[]; };
 layout(std430, binding = 20) buffer AabbOwnerBuffer { uint aabbOwner[]; };
-layout(std430, binding = 21) buffer AabbControlBuffer { AabbControl aabbControl; };
+layout(std430, binding = 21) buffer AabbControlBuffer { AabbControl aabbControl; uint staticRows[]; };
 layout(std430, binding = 22) readonly buffer PartialBuffer { uint partial[]; };
 
 uniform int uMode;
@@ -1488,16 +1489,24 @@ vec3 hexaFaceNormal(vec3 position[9],int face){
 
 bool sphereHexOverlap(vec3 queryPosition[9],float queryRadius,
                       vec3 nodePosition[9],float nodeMargin){
-    for(int query=0;query<9;++query){bool separated=false;
-        for(int face=0;face<6;++face){vec3 axis=hexaFaceNormal(nodePosition,face);
-            if(dot(axis,axis)<=1e-12)continue;float lo=3.402823e38,hi=-3.402823e38;
-            for(int c=0;c<8;++c){float projection=dot(nodePosition[c],axis);
-                lo=min(lo,projection);hi=max(hi,projection);}
-            float projection=dot(queryPosition[query],axis);
-            if(projection+queryRadius<lo-nodeMargin||projection-queryRadius>hi+nodeMargin){
-                separated=true;break;}}
-        if(!separated)return true;}
-    return false;
+    uint candidates = 0x1ffu;
+    for (int face = 0; face < 6 && candidates != 0u; ++face) {
+        vec3 axis = hexaFaceNormal(nodePosition, face);
+        if (dot(axis, axis) <= 1e-12) continue;
+        float lo = 3.402823e38, hi = -3.402823e38;
+        for (int c = 0; c < 8; ++c) {
+            float projection = dot(nodePosition[c], axis);
+            lo = min(lo, projection);
+            hi = max(hi, projection);
+        }
+        for (int query = 0; query < 9; ++query) {
+            float projection = dot(queryPosition[query], axis);
+            if (projection + queryRadius < lo - nodeMargin ||
+                projection - queryRadius > hi + nodeMargin)
+                candidates &= ~(1u << query);
+        }
+    }
+    return candidates != 0u;
 }
 
 void insertSphereContact(inout SphereContact contacts[4],inout int count,
@@ -1584,8 +1593,44 @@ bool amrSphereTerminal(uint gid,VoxelState v){
 int sphereShapeBody(VoxelState v){uint id=voxelParticle(v,0);
     return id<uint(gpuControl.x)?collisionMeta[id].w:-1;}
 
+uint orderedCoordinate(float value) {
+    uint bits=floatBitsToUint(value);
+    return (bits&0x80000000u)!=0u ? ~bits : (bits^0x80000000u);
+}
+
+float coordinateFromOrder(uint bits) {
+    return uintBitsToFloat((bits&0x80000000u)!=0u ? (bits^0x80000000u) : ~bits);
+}
+
+void contactSphereBounds(vec3 p[9],float r[9],out vec3 lo,out vec3 hi) {
+    lo=p[8]-r[8];hi=p[8]+r[8];
+    for(int k=0;k<8;++k) {
+        lo=min(lo,p[k]-r[k]);hi=max(hi,p[k]+r[k]);
+    }
+}
+
+bool outsideContactBounds(uint stage,vec3 queryMid,vec3 queryHalf) {
+    vec3 lo,hi;
+    for (int axis=0;axis<3;++axis) {
+        uint lower=aabbState[stage].contactMin[axis];
+        uint upper=aabbState[stage].contactMax[axis];
+        if(lower>upper)return false;
+        lo[axis]=coordinateFromOrder(lower);hi[axis]=coordinateFromOrder(upper);
+    }
+    vec3 halfSize=(hi-lo)*0.5;
+    vec3 between=periodicDelta((lo+halfSize)-queryMid);
+    return any(greaterThan(abs(between),halfSize+queryHalf+0.0001));
+}
+
 void aabbClear(uint gid){
     if(aabbControl.mode==3u){
+        uint simCount=uint(max(gpuControl.y,0));
+        uint threads=max(128u,((simCount+127u)/128u)*128u);
+        for(uint n=gid;n<amrControl.hierarchy_count;n+=threads) {
+            uint stage=amrControl.total_stage_count-amrControl.hierarchy_count+n;
+            aabbState[stage].contactMin=uvec4(0xffffffffu);
+            aabbState[stage].contactMax=uvec4(0u);
+        }
         if(gid<uint(max(gpuControl.y,0))){
             uint id=simId[gid];if(id<amrControl.particle_capacity)aabbOwner[id]=0u;
         }
@@ -1609,6 +1654,21 @@ void amrSphereSetup(uint gid){
         floatBitsToUint(v.pos_rest_edge.x):floatBitsToUint(amrState[gid].latest[7]);
     bool owned=hierarchyNode||parent<amrControl.total_stage_count;if(owned)for(int c=0;c<8;++c){
         uint id=voxelParticle(v,c);if(id<amrControl.particle_capacity)atomicExchange(aabbOwner[id],1u);}
+    if(owned && amrSphereTerminal(gid,v)) {
+        vec3 p[9],lo,hi;uint ids[8];float r[9];
+        if(loadSphereShape(gid,p,ids)) {
+            loadSphereRadii(v.pos_rest_edge.w,ids,r);
+            contactSphereBounds(p,r,lo,hi);
+            uint node=hierarchyNode?gid:parent;
+            while(node>=uint(uVoxelCount) && node<amrControl.total_stage_count) {
+                for(int axis=0;axis<3;++axis) {
+                    atomicMin(aabbState[node].contactMin[axis],orderedCoordinate(lo[axis]));
+                    atomicMax(aabbState[node].contactMax[axis],orderedCoordinate(hi[axis]));
+                }
+                node=floatBitsToUint(voxel[node].pos_rest_edge.x);
+            }
+        }
+    }
     if(gid<uint(uVoxelCount)){bool externalShape=parent>=amrControl.total_stage_count&&v.flags.x!=0&&
         v.flags.w!=0&&v.flags.y==0&&v.flags.z==0;if(externalShape)atomicAdd(aabbControl.proxy_count,1u);}
 }
@@ -1625,6 +1685,9 @@ void amrSphereTreeCollisions(uint gid){
     if(!externalQuery&&!amrSphereTerminal(gid,queryVoxel))return;
     vec3 queryPosition[9];uint queryParticle[8];if(!loadSphereShape(gid,queryPosition,queryParticle))return;
     float queryProxyRadius[9];loadSphereRadii(queryVoxel.pos_rest_edge.w,queryParticle,queryProxyRadius);
+    vec3 queryLo,queryHi;
+    contactSphereBounds(queryPosition,queryProxyRadius,queryLo,queryHi);
+    vec3 queryHalf=(queryHi-queryLo)*0.5,queryMid=queryLo+queryHalf;
     int queryBody=sphereShapeBody(queryVoxel);float queryRadius=0.5*queryVoxel.pos_rest_edge.w;
     uint queryRoot=floatBitsToUint(amrState[gid].previous[6]);uint root=uint(uVoxelCount);
     while(root<amrControl.total_stage_count){uint nextRoot=voxel[root].lifecycle.x;
@@ -1632,7 +1695,11 @@ void amrSphereTreeCollisions(uint gid){
         uint stack[64];uint stackSize=1u;stack[0]=root;atomicMaxAabbStack(stackSize);
         while(stackSize>0u){uint nodeId=stack[--stackSize];if(nodeId>=amrControl.total_stage_count){
             atomicAdd(aabbControl.empty_reject_count,1u);continue;}
-          atomicAdd(aabbControl.node_visit_count,1u);VoxelState node=voxel[nodeId];
+          atomicAdd(aabbControl.node_visit_count,1u);if(nodeId>=uint(uVoxelCount) && aabbControl.mode==3u && outsideContactBounds(nodeId,queryMid,queryHalf)) {
+              atomicAdd(aabbControl.bounds_reject_count,1u);
+              continue;
+          }
+          VoxelState node=voxel[nodeId];
           uint occupancy=amrOccupancy(node);if(occupancy==0u){atomicAdd(aabbControl.empty_reject_count,1u);continue;}
           vec3 nodePosition[9];uint nodeParticle[8];if(occupancy==2u){
             if(amrRealMask(node)!=0xffu||!loadSphereShape(nodeId,nodePosition,nodeParticle)){
@@ -1696,7 +1763,20 @@ void amrSphereStaticCollisions(uint gid){
         any(greaterThan(cellSpan,ivec3(64)))){atomicExchange(aabbControl.overflow,1u);return;}
     bool surfaceMode=dispatchArgs[12]!=0u;int seen[128];int seenCount=0;
     for(int z=cellMin.z;z<=cellMax.z;++z)for(int y=cellMin.y;y<=cellMax.y;++y)
-    for(int x=cellMin.x;x<=cellMax.x;++x){int item=findStaticCell(ivec3(x,y,z));int guard=0;
+    for(int x=cellMin.x;x<=cellMax.x;){
+        if (aabbControl.static_row_words != 0u) {
+            ivec3 cell = periodicCell(ivec3(x,y,z), uVoxelSize);
+            uint bit = uint(cell.x) & 31u;
+            int run = min(cellMax.x - x + 1, 32 - int(bit));
+            if (uFloorSize < 0.0)
+                run = min(run, int(round(-uFloorSize / uVoxelSize)) - cell.x);
+            uint row = hashCoord(ivec3(cell.x & ~31, cell.y, cell.z), int(aabbControl.static_row_words));
+            uint mask = staticRows[row] >> bit;
+            int skip = mask == 0u ? run : min(findLSB(mask), run);
+            x += skip;
+            if (skip == run) continue;
+        }
+        int item=findStaticCell(ivec3(x++,y,z));int guard=0;
       while(item!=-1&&guard++<uStaticColliderCount+1){int sid=item;if(!surfaceMode&&item<=-2)sid=-item-2;
         if(sid<0||sid>=uStaticColliderCount)break;StaticCollider box=periodicCollider(staticCollider[sid],position[8]);
         int patchId=surfaceMode?floatBitsToInt(box.bounds_min.w):sid;bool duplicate=false;

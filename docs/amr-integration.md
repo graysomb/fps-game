@@ -156,3 +156,56 @@ The client checked the identity and center of a secondary-block voxel against
 the host at the same snapshot tick, then checked its removal at rematch. The
 host showed the winner screen on both builds. The clients received the 2–0
 score and rematch but stayed in the playing state until reset.
+
+## Local match follow-up
+
+Crosscut's 16³ cover now enters AMR with all 3,840 occupied voxels and a 4×4
+passage through all 16 layers. Activation welds equivalent corners across
+reciprocally glued faces and preserves anchors already shared with older
+geometry. The test checks every slot, fires through the opening, and verifies
+that the wall and a second, independent 8³ block stop shots. An eight-voxel
+group stays on the regular solver. When a corner changes ownership on impact,
+the engine retires the affected tree before using its old constraints. Geometry
+that can no longer form a valid hierarchy runs at fine resolution on Metal.
+
+The collision passes use conservative bounds from the occupied terminal
+spheres and a row bitmap of static surface cells. The fine collision tests
+still resolve individual contacts. Direct Metal sweeps reported zero contacts
+through the opening and 7,424 through the beam. Accelerated and exhaustive
+static queries produced identical corner corrections at a negative-coordinate
+word boundary, across a periodic seam, and after collider removal.
+
+A separate capacity probe ran 32 independent 8³ groups and eight regular
+voxels together for four physics steps on both CPU-ST and Metal. All 32
+structures fell and retained one active terminal each. Metal completed four
+synchronizations with 283 solver particles. The registry has 1,024 slots and
+the stock world holds 131,072 voxels including terrain. This probe measures
+simultaneous operation. The full matches below exercise two AMR bodies.
+
+Five alternating pairs on the same M2 Pro compared the local matches with
+untouched `sp-working2` at `52efe80`. Values are the median of the five run
+medians or run p95s. Each window includes gameplay, rendering, and GPU
+completion.
+
+| Match | Median reference → AMR | Median change | p95 reference → AMR | p95 change |
+| --- | --- | ---: | --- | ---: |
+| Foundry Firefight, Wave 12 | 24.94 → 23.58 ms | −5.5% | 34.22 → 35.71 ms | +4.4% |
+| Crosscut, local split-screen | 13.37 → 13.16 ms | −1.5% | 25.53 → 22.28 ms | −12.7% |
+
+Every measured frame executed on Metal. Firefight verified golem attacks,
+kill credit, wave victory, and checkpoint restart. Versus verified both views,
+damage, respawn, final score, and rematch. Firefight still varies by run. Its
+slowest candidate pair recorded a 46.50 ms p95 against 37.27 ms on the
+reference. The five-pair aggregate met the 10% budget in both modes.
+
+All 45 original named scenarios passed on Metal. Seven additional AMR
+scenarios passed, including the 480-step crossed-tunnel, L-shaped drop,
+and rip tests. CPU-MT also passed the 480-step rip test. Its crossed-tunnel
+run completed 480 steps but missed the 0.5 m drop threshold at step 60.
+The previous integration commit also missed that threshold on CPU-MT.
+
+Median Metal physics times in the regular stress tests changed by −2.8%
+for the 24³ cube, −16.9% for PBF side 8, and +1.1% for PBF side 12 over
+five pairs each. The 16³ cube showed +27.9% over the first five pairs and
+−4.2% over ten further pairs. Pooling all fifteen gave 2.112 ms on the
+reference and 2.067 ms on the integration (−2.1%).
