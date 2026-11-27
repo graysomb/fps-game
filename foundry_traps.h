@@ -135,7 +135,7 @@ static void foundry_bay_trap(int x,int z) {
     foundryTraps[foundryTrapCount++]=t;
 }
 
-/* Four metres square, ten metres tall; fracture sheets continue through the
+/* Eight authored cells square and twenty tall; fracture sheets continue through the
  * solid interior so visible cracks also separate the physical chunks. */
 static void foundry_corner_pillar(int sx,int sz,bool trapped) {
     int cx=sx*70,cz=sz*70;

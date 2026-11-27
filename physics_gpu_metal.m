@@ -15,6 +15,8 @@ typedef struct FpsMetalState {
     id<MTLCommandQueue> queue;
     id<MTLLibrary> library;
     id<MTLComputePipelineState> pipeline[METAL_PIPELINES];
+    id<MTLComputePipelineState> fine_pipeline;
+    id<MTLBuffer> fine_buffer;
     bool has_hierarchy;
     int active_pipeline;
     id<MTLCommandBuffer> command_buffer;
@@ -69,6 +71,10 @@ bool fps_metal_initialize(const char *library_path, long long *max_buffer_size,
         if ([[NSFileManager defaultManager] fileExistsAtPath:source_path]) {
             NSString *source = [NSString stringWithContentsOfFile:source_path encoding:NSUTF8StringEncoding error:nil];
             if (source) {
+                NSString *header_path = [[source_path stringByDeletingLastPathComponent]
+                                         stringByAppendingPathComponent:@"amr_subcell_kernel.h"];
+                NSString *header = [NSString stringWithContentsOfFile:header_path encoding:NSUTF8StringEncoding error:nil];
+                if (header) source = [source stringByReplacingOccurrencesOfString:@"#include \"amr_subcell_kernel.h\"" withString:header];
                 MTLCompileOptions *opts = [[MTLCompileOptions alloc] init];
                 metal_state.library = [metal_state.device newLibraryWithSource:source options:opts error:&library_error];
                 [opts release];
@@ -120,6 +126,16 @@ bool fps_metal_initialize(const char *library_path, long long *max_buffer_size,
                 return false;
             }
         }
+        id<MTLFunction> fine = [metal_state.library newFunctionWithName:@"amr_fine_material"];
+        if (fine) {
+            metal_state.fine_pipeline = [metal_state.device newComputePipelineStateWithFunction:fine error:&library_error];
+            [fine release];
+        }
+        if (!metal_state.fine_pipeline || metal_state.fine_pipeline.maxTotalThreadsPerThreadgroup < 128) {
+            fps_metal_error(error, error_capacity, [library_error localizedDescription] ?: @"missing AMR subcell Metal kernel");
+            fps_metal_shutdown();
+            return false;
+        }
         if (max_buffer_size) {
             if ([metal_state.device respondsToSelector:@selector(maxBufferLength)])
                 *max_buffer_size = (long long)metal_state.device.maxBufferLength;
@@ -143,10 +159,47 @@ void fps_metal_shutdown(void) {
             metal_state.command_buffer = nil;
         }
         for (int i = 0; i < METAL_PIPELINES; ++i) [metal_state.pipeline[i] release];
+        [metal_state.fine_buffer release];
+        [metal_state.fine_pipeline release];
         [metal_state.library release];
         [metal_state.queue release];
         [metal_state.device release];
         memset(&metal_state, 0, sizeof(metal_state));
+    }
+}
+
+bool fps_metal_solve_fine_cells(AmrFineSolve *patches, int count) {
+    if (count == 0) return true;
+    if (!patches || count < 0 || !metal_state.fine_pipeline) return false;
+    @autoreleasepool {
+        NSUInteger bytes = (NSUInteger)count * sizeof(*patches);
+        if (bytes > metal_state.fine_buffer.length) {
+            id<MTLBuffer> larger = [metal_state.device newBufferWithLength:bytes options:metal_state.resource_options];
+            if (!larger) return false;
+            [metal_state.fine_buffer release];
+            metal_state.fine_buffer = larger;
+        }
+        id<MTLBuffer> buffer = metal_state.fine_buffer;
+        memcpy(buffer.contents, patches, bytes);
+        if (metal_state.managed) [buffer didModifyRange:NSMakeRange(0, bytes)];
+        id<MTLCommandBuffer> command = [metal_state.queue commandBuffer];
+        id<MTLComputeCommandEncoder> encoder = [command computeCommandEncoder];
+        if (!encoder) return false;
+        [encoder setComputePipelineState:metal_state.fine_pipeline];
+        [encoder setBuffer:buffer offset:0 atIndex:0];
+        [encoder dispatchThreadgroups:MTLSizeMake(count, 1, 1) threadsPerThreadgroup:MTLSizeMake(128, 1, 1)];
+        [encoder endEncoding];
+        if (metal_state.managed) {
+            id<MTLBlitCommandEncoder> blit = [command blitCommandEncoder];
+            if (!blit) return false;
+            [blit synchronizeResource:buffer];
+            [blit endEncoding];
+        }
+        [command commit];
+        [command waitUntilCompleted];
+        if (command.status != MTLCommandBufferStatusCompleted) return false;
+        memcpy(patches, buffer.contents, bytes);
+        return true;
     }
 }
 

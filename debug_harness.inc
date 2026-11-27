@@ -1664,7 +1664,7 @@ static void debug_draw_overlay(const DebugRunState *state, const DebugSample *sa
         if (fluidRenderMode == FLUID_RENDER_SURFACE) {
             DrawText(TextFormat("HULL cells=%d triangles=%d grid=%.3fm",
                                 fluidHullCellCount, fluidHullMesh.triangleCount,
-                                PBF_HULL_CELL_SIZE),
+                                world_metres(PBF_HULL_CELL_SIZE)),
                      34, y + 52, 17, result_color);
         }
         DrawText(TextFormat("DYNAMIC FLUID CONTACTS %d",
@@ -3844,7 +3844,7 @@ static bool debug_setup_sleep_wake_floating(DebugRunState *state)
     free(positions_before_sleep);
     if (max_sleep_pose_delta > 1e-6f) {
         debug_add_failure(state, "sleep transition changed the preserved pose by %.9g metres",
-                          (double)max_sleep_pose_delta);
+                          world_metres(max_sleep_pose_delta));
         return false;
     }
     debug_capture(state, "phase-02-sleeping-dynamic.png", "sleeping-dynamic", 0);
@@ -6150,7 +6150,7 @@ static void debug_validate_amr_gameplay_scale(DebugRunState *state, int step)
     }
     const AmrBody *body = &amrBodies[0];
     float allowed_max = vgsHierarchy.nodes[body->root_node].rest_edge;
-    while (allowed_max > amrMaxScale && allowed_max > VOXEL_SIZE)
+    while (allowed_max > amrMaxScale && allowed_max > AMR_FINEST_EDGE)
         allowed_max *= 0.5f;
     const float allowed_min = fminf(amrMinScale, allowed_max);
     float edge_min = FLT_MAX, edge_max = 0.0f;
@@ -6167,18 +6167,21 @@ static void debug_validate_amr_gameplay_scale(DebugRunState *state, int step)
     for (int i = 0; i < voxel_count; ++i) {
         const Voxel *voxel = &voxels[i];
         if (voxel->amr_body_id != 0 || !voxel->simulate_dofs || !voxel->vgs_active) continue;
-        edge_min = fminf(edge_min, voxel->rest_edge);
-        edge_max = fmaxf(edge_max, voxel->rest_edge);
-        volume += voxel->rest_volume;
-        ++terminal_count;
+        const AmrSubcellPatch *patch = amr_subcell_patch_for(voxel);
+        const float edge = patch ? patch->rest_edge : voxel->rest_edge;
+        const int cells = patch ? patch->cell_count : 1;
+        edge_min = fminf(edge_min, edge);
+        edge_max = fmaxf(edge_max, edge);
+        volume += cells * edge * edge * edge;
+        terminal_count += cells;
     }
     const float expected_volume = state->expected_voxels * VOXEL_SIZE * VOXEL_SIZE * VOXEL_SIZE;
     if (terminal_count == 0 || fabsf(volume - expected_volume) > 1e-5f ||
         edge_min < allowed_min || edge_max > allowed_max)
         debug_add_failure(state,
             "step %d: terminal edges %.3g..%.3g m outside %.3g..%.3g m or incomplete volume %.3g/%.3g",
-            step, (double)edge_min, (double)edge_max, (double)allowed_min,
-            (double)allowed_max, (double)volume, (double)expected_volume);
+            step, world_metres(edge_min), world_metres(edge_max), world_metres(allowed_min),
+            world_metres(allowed_max), (double)volume, (double)expected_volume);
     state->amr_terminal_min_edge = fminf(state->amr_terminal_min_edge, edge_min);
     state->amr_terminal_max_edge = fmaxf(state->amr_terminal_max_edge, edge_max);
     state->amr_terminal_count = terminal_count;
@@ -7400,7 +7403,7 @@ static void debug_finalize_validation(DebugRunState *state)
         const float maximum_near_miss_distance = 0.75f;
         if (!damaged_player && state->goliath_min_projectile_distance > maximum_near_miss_distance) {
             debug_add_failure(state, "goliath launches never hit or passed within %.2f metres of the player",
-                              maximum_near_miss_distance);
+                              world_metres(maximum_near_miss_distance));
         }
         if (state->goliath_final_armor_count <= 0) {
             debug_add_failure(state,
@@ -7533,17 +7536,17 @@ static void debug_finalize_validation(DebugRunState *state)
         if (!state->drop_sampled || !isfinite(state->drop_at_step_60) ||
             state->drop_at_step_60 < 0.5f)
             debug_add_failure(state, "fully awake pillar fell only %.3f m in 60 frames",
-                              (double)state->drop_at_step_60);
+                              world_metres(state->drop_at_step_60));
         if (!state->drift_window_sampled ||
             !isfinite(state->drift_window_distance) || state->drift_window_distance > 1.00f) {
             debug_add_failure(state,
-                              "late pillar drift was not measured within one metre (%.3f m)",
-                              state->drift_window_distance);
+                              "late pillar drift was not measured within four metres (%.3f m)",
+                              world_metres(state->drift_window_distance));
         }
         if (!isfinite(state->drift_window_speed) || state->drift_window_speed > 0.60f) {
             debug_add_failure(state,
-                              "pillar retained %.3f m/s mean horizontal speed (maximum 0.600)",
-                              state->drift_window_speed);
+                              "pillar retained %.3f m/s mean horizontal speed (maximum 2.400)",
+                              world_metres(state->drift_window_speed));
         }
         if (debug_count_tagged(DEBUG_TEST_TAG, -1) != 500)
             debug_add_failure(state, "pillar did not retain all 500 voxels");
@@ -7557,7 +7560,7 @@ static void debug_finalize_validation(DebugRunState *state)
             state->wake_test_projectile_travel < VOXEL_SIZE) {
             debug_add_failure(state,
                 "released tether did not move one cell and wake the intact island (wake=%d, travel=%.3f m)",
-                state->activation_step, (double)state->wake_test_projectile_travel);
+                state->activation_step, world_metres(state->wake_test_projectile_travel));
         }
         return;
     }
@@ -7600,7 +7603,7 @@ static void debug_finalize_validation(DebugRunState *state)
         if (!isfinite(state->tether_static_pull_distance) ||
             state->tether_static_pull_distance < 0.25f) {
             debug_add_failure(state, "second tether pulled its target only %.3f metres",
-                              state->tether_static_pull_distance);
+                              world_metres(state->tether_static_pull_distance));
         }
         return;
     }
@@ -7618,7 +7621,7 @@ static void debug_finalize_validation(DebugRunState *state)
                               "subthreshold tether did not strain and preserve its anchor (strain %.3f, limit %.3f, pull %.3f m)",
                               (double)state->tether_active_glued_static_max_strain,
                               (double)STRAIN_BREAK_THRESHOLD,
-                              (double)state->tether_active_glued_static_pull_distance);
+                              world_metres(state->tether_active_glued_static_pull_distance));
         }
         return;
     }
@@ -7813,7 +7816,7 @@ static void debug_finalize_validation(DebugRunState *state)
             (!isfinite(state->fluid_drop_at_step_120) || state->fluid_drop_at_step_120 < minimum_drop)) {
             debug_add_failure(state,
                               "fluid dropped only %.3f metres after 120 steps (minimum %.3f)",
-                              state->fluid_drop_at_step_120, minimum_drop);
+                              world_metres(state->fluid_drop_at_step_120), world_metres(minimum_drop));
         }
         if (state->escaped_fluid_particles > state->fluid_escape_limit) {
             debug_add_failure(state, "%d fluid particles escaped the container (maximum %d)",
@@ -7844,7 +7847,7 @@ static void debug_finalize_validation(DebugRunState *state)
             final_sample.mean_fluid_speed > state->fluid_mean_speed_limit) {
             debug_add_failure(state,
                               "final mean fluid speed %.3f m/s exceeds %.2f",
-                              final_sample.mean_fluid_speed, state->fluid_mean_speed_limit);
+                              world_metres(final_sample.mean_fluid_speed), world_metres(state->fluid_mean_speed_limit));
         }
         return;
     }
@@ -7894,12 +7897,12 @@ static void debug_finalize_validation(DebugRunState *state)
         // above is the stronger contact signal.
         if (state->amr_projectile_target_max_velocity_x <= 1e-4f)
             debug_add_failure(state, "AMR target maximum X velocity was only %.6g m/s",
-                              (double)state->amr_projectile_target_max_velocity_x);
+                              world_metres(state->amr_projectile_target_max_velocity_x));
         if (state->amr_projectile_min_velocity_x >=
             0.9f * state->amr_projectile_initial_speed)
             debug_add_failure(state, "projectile retained %.6g/%.6g m/s after impact",
-                              (double)state->amr_projectile_min_velocity_x,
-                              (double)state->amr_projectile_initial_speed);
+                              world_metres(state->amr_projectile_min_velocity_x),
+                              world_metres(state->amr_projectile_initial_speed));
         if (!state->amr_aabb_contact_observed && cpu_aabb_collisions_enabled())
             debug_add_failure(state, "AMR projectile registered no AABB contact");
         if (getenv("FPS_AMR_PROJECTILE_L_SHAPE") &&
@@ -7918,8 +7921,8 @@ static void debug_finalize_validation(DebugRunState *state)
                state->expected_static_leftovers == 0 &&
                !state->gold_tether_group_test &&
                (!isfinite(state->drop_at_step_60) || state->drop_at_step_60 < 0.5f)) {
-        debug_add_failure(state, "cluster dropped only %.3f metres after 60 steps (minimum 0.500)",
-                          state->drop_at_step_60);
+        debug_add_failure(state, "cluster dropped only %.3f metres after 60 steps (minimum 2.000)",
+                          world_metres(state->drop_at_step_60));
     }
     if (state->overhang_impact) {
         if (!state->overhang_anchor_observed) {
@@ -7929,8 +7932,8 @@ static void debug_finalize_validation(DebugRunState *state)
             !isfinite(state->overhang_relative_deflection_at_step_30) ||
             state->overhang_relative_deflection_at_step_30 < 0.05f) {
             debug_add_failure(state,
-                              "overhang relative tip deflection at step 30 was only %.3f metres (minimum 0.050)",
-                              state->overhang_relative_deflection_at_step_30);
+                              "overhang relative tip deflection at step 30 was only %.3f metres (minimum 0.200)",
+                              world_metres(state->overhang_relative_deflection_at_step_30));
         }
     }
     if (state->rip_test) {
@@ -7991,6 +7994,8 @@ static bool debug_write_report(DebugRunState *state)
     debug_write_json_string(file, physics_backend_name(physicsBackend.active));
     fprintf(file, ",\n  \"passed\": %s,\n  \"steps\": %d,\n  \"fixedDt\": %.9g,\n",
             passed ? "true" : "false", debugRunConfig.steps, (double)PBD_MAX_STEP_DT);
+    fprintf(file, "  \"metresPerWorldUnit\": %.9g,\n  \"authoredCellEdgeM\": %.9g,\n",
+            (double)WORLD_METRES_PER_UNIT, world_metres(VOXEL_SIZE));
     if (state->amr_gameplay_groups_test) {
         fputs("  \"amrGameplayGroups\": [", file);
         for (int group = 0; group < DEBUG_AMR_GROUP_COUNT; ++group)
@@ -8007,8 +8012,8 @@ static bool debug_write_report(DebugRunState *state)
                 state->amr_gameplay_reset_succeeded ? "true" : "false");
     if (state->amr_gameplay_scale_test)
         fprintf(file, "  \"amrScale\": {\"configuredMinM\": %.9g, \"configuredMaxM\": %.9g, \"observedMinM\": %.9g, \"observedMaxM\": %.9g, \"finalTerminalCount\": %d},\n",
-                (double)amrMinScale, (double)amrMaxScale,
-                (double)state->amr_terminal_min_edge, (double)state->amr_terminal_max_edge,
+                world_metres(amrMinScale), world_metres(amrMaxScale),
+                world_metres(state->amr_terminal_min_edge), world_metres(state->amr_terminal_max_edge),
                 state->amr_terminal_count);
     if (state->active_cube_drop) {
         int active_nodes = 0;
@@ -8199,7 +8204,7 @@ static bool debug_write_report(DebugRunState *state)
         fprintf(file,
                 ",\n  \"dormantWeld\": {\"samples\": %d, \"unresolvedPeak\": %d, \"maxPositionErrorM\": %.9g}",
                 state->dormant_weld_samples, state->dormant_weld_unresolved_peak,
-                (double)state->dormant_weld_max_error);
+                world_metres(state->dormant_weld_max_error));
     fprintf(file,
             ",\n  \"activationSucceeded\": %s,\n  \"sleepingConversionSucceeded\": %s,\n"
             "  \"sleepSnapOriginalTest\": %s,\n  \"sleepSnapActiveObserved\": %s,\n"
@@ -8380,11 +8385,11 @@ static bool debug_write_report(DebugRunState *state)
             (double)state->fluid_drop_at_step_120,
             state->escaped_fluid_particles,
             state->below_container_particles,
-            (double)state->final_mean_fluid_speed,
+            world_metres(state->final_mean_fluid_speed),
             state->fluid_escape_target,
-            (double)state->fluid_mean_speed_target,
+            world_metres(state->fluid_mean_speed_target),
             state->fluid_escape_limit,
-            (double)state->fluid_mean_speed_limit,
+            world_metres(state->fluid_mean_speed_limit),
             state->fluid_escape_limit > 0 && state->escaped_fluid_particles <= state->fluid_escape_target
                 ? "true" : "false",
             checked_fluid_solver && isfinite(state->final_mean_fluid_speed) &&

@@ -974,7 +974,7 @@ static bool gpu_pack_world(void) {
         g->lifecycle[3] = GPU_AMR_META_BODY_MEMBER |
                           (node->refinement_floor ? GPU_AMR_META_REFINEMENT_FLOOR : 0u) |
                           ((uint32_t)node->occupancy << GPU_AMR_META_OCCUPANCY_SHIFT) |
-                          (node->force_refined ? GPU_AMR_META_FORCE_REFINED : 0u) |
+                          ((node->force_refined || node->subcell_users) ? GPU_AMR_META_FORCE_REFINED : 0u) |
                           (node->partial_coarsenable ? GPU_AMR_META_PARTIAL_EMBEDDED : 0u) |
                           ((uint32_t)node->real_corner_mask << GPU_AMR_META_REAL_MASK_SHIFT);
         GpuAmrState *history =

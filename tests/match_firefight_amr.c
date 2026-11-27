@@ -155,6 +155,93 @@ static void match_finish_wave(void)
             MATCH_WAVE);
 }
 
+#ifdef WORLD_METRES_PER_UNIT
+static void match_aim_at_slab(Voxel *voxel)
+{
+    Player *player = &players[0];
+    player->pos = v_add(voxel->pos, (Vector3){0, 0.45f, 0});
+    player->pitch = -90.0f;
+    player->yaw = 0.0f;
+    VoxelHit hit;
+    Ray ray = {player->pos, player_forward(player)};
+    assert(first_voxel_hit_detailed(ray, 1.0f, -1, false, &hit));
+    assert(voxels[hit.id].identity == voxel->identity);
+}
+
+static void match_refine_foundry_slab(void)
+{
+    FoundryTrap *slab = &foundryTraps[0];
+    assert(slab->kind == FOUNDRY_DROP);
+    int center_x = (slab->x0 + slab->x1) / 2;
+    int center_z = (slab->z0 + slab->z1) / 2;
+    int left = table_get_static_only(center_x, slab->y0, center_z);
+    int right = table_get_static_only(center_x + 1, slab->y0, center_z);
+    assert(left >= 0 && right >= 0);
+    assert(world_metres(voxels[right].pos.x - voxels[left].pos.x) == 2.0);
+    assert(world_metres(FLOOR_SIZE * 2) == 320.0);
+
+    int trigger = table_get_static_only(slab->rx, slab->ry, slab->rz);
+    assert(foundry_trap_hit(trigger, 0, false));
+    foundry_traps_prepare();
+    assert(slab->active);
+    simulate_voxel_pbd_steps(PBD_MAX_STEP_DT, 1);
+    rebuild_voxel_hash();
+
+    uint64_t identity = 0, neighbor_identity = 0;
+    for (int id = 0; id < voxel_count; ++id) {
+        Voxel *v = &voxels[id];
+        if (v->foundryTrapId != 1 || v->orig_min_gz != center_z) continue;
+        if (v->orig_min_gx == center_x) identity = v->identity;
+        if (v->orig_min_gx == center_x + 2) neighbor_identity = v->identity;
+    }
+    assert(identity && neighbor_identity);
+    Voxel *target = &voxels[enemy_voxel(identity)];
+    assert(target->amr_body_id >= 0 && world_metres(target->rest_edge) == 2.0);
+    assert(amrBodies[target->amr_body_id].leaf_count == (slab->x1 - slab->x0 + 1) * (slab->z1 - slab->z0 + 1));
+    assert(!amr_subcell_patch_for(target));
+
+    match_aim_at_slab(target);
+    start_tether(0);
+    assert(players[0].tetherHolding && players[0].tetherVoxelIdentity == identity);
+    simulate_voxel_pbd_steps(PBD_MAX_STEP_DT, 1);
+    const AmrSubcellPatch *coarse = amr_subcell_patch_for(target);
+    assert(coarse && coarse->side == 2 && coarse->cell_count == 8 && world_metres(coarse->rest_edge) == 1.0);
+    assert(coarse->solved_on_gpu);
+    float total_mass = coarse->cell_count * coarse->cell_mass;
+    assert(total_mass > 0.0f);
+    release_tether(0);
+
+    rebuild_voxel_hash();
+    match_aim_at_slab(target);
+    eq_reset(0);
+    equipment[0].gun[equipment[0].selected] = EQ_SHOTGUN;
+    players[0].matter = 100;
+    assert(eq_fire(0));
+    simulate_voxel_pbd_steps(PBD_MAX_STEP_DT, 1);
+
+    assert(enemy_voxel(identity) >= 0 && enemy_voxel(neighbor_identity) >= 0);
+    target = &voxels[enemy_voxel(identity)];
+    const AmrSubcellPatch *fine = amr_subcell_patch_for(target);
+    assert(fine && fine->side == 4 && fine->cell_count == 64 && world_metres(fine->rest_edge) == 0.5);
+    assert(fine->solved_on_gpu);
+    assert(fabsf(total_mass - fine->cell_count * fine->cell_mass) < total_mass * 1e-5f);
+    assert(!amr_subcell_patch_for(&voxels[enemy_voxel(neighbor_identity)]));
+    const AmrFineSolve *solve = amr_subcell_solve_for(target);
+    assert(solve && solve->dt > 0.0f);
+    float max_offset = 0.0f;
+    for (int n = 0; n < 125; ++n) {
+        for (int axis = 0; axis < 3; ++axis) {
+            float offset = solve->nodes[n].pos[axis];
+            assert(isfinite(offset));
+            max_offset = fmaxf(max_offset, fabsf(offset));
+        }
+    }
+    assert(max_offset > 1e-7f);
+    fprintf(stderr, "FOUNDRY authored=2m tether=8x1m shotgun=64x0.5m maxChildOffset=%.6gm\n",
+            world_metres(max_offset));
+}
+#endif
+
 int main(int argc, char **argv)
 {
     assert(parse_physics_arguments(argc, argv));
@@ -211,6 +298,9 @@ int main(int argc, char **argv)
     for (int frame = 0; frame < MATCH_TIMED_FRAMES; ++frame)
         printf("FRAME_MS %.6f\n", samples[frame]);
     match_finish_wave();
+#ifdef WORLD_METRES_PER_UNIT
+    match_refine_foundry_slab();
+#endif
 
     for (int view = 0; view < views; ++view) UnloadRenderTexture(screens[view]);
     enemy_cleanup(true);

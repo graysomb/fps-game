@@ -48,7 +48,7 @@ static void draw_teammate_markers(int viewer,Camera3D camera,int w,int h) {
             DrawLineEx(tip,Vector2Subtract(base,side),2,color);
         } else DrawCircleV(point,3,color);
         float distance=v_length(world_delta(players[teammate].pos,players[viewer].pos));
-        const char *label=TextFormat(downed?"P%d DOWN | %.0fm":"P%d | %.0fm",teammate+1,distance);
+        const char *label=TextFormat(downed?"P%d DOWN | %.0fm":"P%d | %.0fm",teammate+1,world_metres(distance));
         int width=MeasureText(label,font),x=(int)point.x-width/2,y=(int)point.y+12;
         DrawRectangle(x-4,y-2,width+8,font+4,Fade(BLACK,.75f));
         DrawText(label,x,y,font,downed?ORANGE:color);

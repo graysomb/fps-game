@@ -145,8 +145,12 @@ static void eq_shotgun_impacts(int owner,ShotgunImpact *hits,int count){
         for(int k=0;k<members;k++){
             int member=glueClusterIndices[k];voxels[member].activator=owner;
             for(int hit=n;hit<count;hit++)if(targets[hit]==member){
-                float falloff=1;
-                impulse=v_add(impulse,v_mul(hits[hit].direction,eqShotgunImpulse/EQ_PELLETS*falloff));targets[hit]=-1;
+                Vector3 pellet_impulse = v_mul(hits[hit].direction, eqShotgunImpulse / EQ_PELLETS);
+                Vector3 contact = world_wrap(v_add(players[owner].pos,
+                                                   v_mul(hits[hit].direction, hits[hit].distance)));
+                amr_subcell_request(&voxels[member], contact, AMR_SUBCELL_LEVELS, pellet_impulse);
+                impulse = v_add(impulse, pellet_impulse);
+                targets[hit] = -1;
             }
         }
         // Shared impact code conserves total momentum across connected mass and

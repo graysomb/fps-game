@@ -5,6 +5,7 @@
 #include <stddef.h>
 #include <stdint.h>
 #include "physics_gpu_layout.h"
+#include "shaders/pbd/amr_subcell_kernel.h"
 
 typedef struct FpsGpuUniforms {
     int32_t particle_count;
@@ -56,6 +57,7 @@ typedef struct FpsMetalProfileInfo {
 bool fps_metal_initialize(const char *library_path, long long *max_buffer_size,
                           char *error, size_t error_capacity);
 void fps_metal_shutdown(void);
+bool fps_metal_solve_fine_cells(AmrFineSolve *patches, int count);
 void *fps_metal_buffer_create(size_t size);
 void fps_metal_buffer_destroy(void *buffer);
 bool fps_metal_buffer_update(void *buffer, const void *data, size_t size, size_t offset);

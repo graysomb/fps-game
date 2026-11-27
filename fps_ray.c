@@ -641,11 +641,7 @@ static const float STATIC_SUPPORT_GROUND_EPS = 0.02f;
 #define VOXEL_DEACTIVATION_STRAIN_THRESHOLD 0.2f
 #define VOXEL_DEACTIVATION_SHEAR_THRESHOLD 0.2f
 #define VOXEL_DEACTIVATION_FRAMES 10
-// Scales are edge lengths in world units. Fracture and unsupported sparse
-// geometry can expose finer material even at the configured refinement floor.
 static int amrMinGroup = 128;
-static float amrMinScale = 0.0f;
-static float amrMaxScale = FLT_MAX;
 
 #define AMR_SLEEP_RMS_VELOCITY_THRESHOLD (VOXEL_DEACTIVATION_VELOCITY_THRESHOLD * 0.5f)
 #define AMR_SLEEP_RMS_DEFORMATION_THRESHOLD (VOXEL_DEACTIVATION_STRAIN_THRESHOLD * 0.5f)
@@ -712,7 +708,16 @@ static float amrMaxScale = FLT_MAX;
 #endif
 #define MAX_VOXELS FPS_MAX_VOXELS
 #define HASH_SIZE     524288   // must be power of two
-#define VOXEL_SIZE     0.5f    // size of each voxel cube
+// Saved maps, gameplay, GPU positions and network snapshots share this coordinate system.
+#define WORLD_METRES_PER_UNIT 4.0f
+#define VOXEL_SIZE 0.5f
+#define AMR_SUBCELL_LEVELS 2
+#define AMR_FINEST_EDGE (VOXEL_SIZE / (1 << AMR_SUBCELL_LEVELS))
+// Internal lengths use simulation units. The environment and HUD use metres.
+static float amrMinScale = AMR_FINEST_EDGE;
+static float amrMaxScale = AMR_MAX_GRID_SIDE * VOXEL_SIZE;
+
+static inline double world_metres(double units) { return units * WORLD_METRES_PER_UNIT; }
 #include "world_topology.h"
 static bool periodic_visible(Vector3 center,float radius);
 #ifndef DEBUG_PBD_VOXEL_SIZE
@@ -739,16 +744,16 @@ static bool configure_amr(void)
         if (!value) continue;
         float scale = strtof(value, &end);
         if (end == value || *end || !isfinite(scale) || scale <= 0.0f) {
-            fprintf(stderr, "%s requires a positive finite edge length in world units\n", names[i]);
+            fprintf(stderr, "%s requires a positive finite edge length in metres\n", names[i]);
             return false;
         }
-        *limits[i] = scale;
+        *limits[i] = scale / WORLD_METRES_PER_UNIT;
     }
     if (amrMinScale > amrMaxScale) {
         fprintf(stderr, "FPS_AMR_MIN_SCALE exceeds FPS_AMR_MAX_SCALE\n");
         return false;
     }
-    float available = VOXEL_SIZE;
+    float available = AMR_FINEST_EDGE;
     while (available < amrMinScale && available < AMR_MAX_GRID_SIDE * VOXEL_SIZE)
         available *= 2.0f;
     if (available < amrMinScale || available > amrMaxScale) {
@@ -1345,6 +1350,10 @@ typedef struct {
     int amr_leaf_slot;
 } Voxel;
 static Voxel voxels[MAX_VOXELS];
+static bool amr_subcell_request(Voxel *, Vector3, int, Vector3);
+static void amr_subcell_remove_world(int removed, int moved_from);
+static void amr_subcell_reset(void);
+static bool amr_subcell_busy(const Voxel *voxel);
 typedef struct {
     float latest[6];
     float previous[6];
@@ -1385,6 +1394,7 @@ typedef struct {
     float anchor_from_cage[8][8];
     int body_id;
     bool force_refined;
+    int subcell_users;
     bool refinement_floor;
     bool active; // Present in the current refinement tree.
     bool vgs_enabled; // Fracture state, independent of tree activity.
@@ -1627,6 +1637,7 @@ static bool amr_retire_invalid_particle_bindings(void)
 static void amr_prepare_voxel_removal(int removed, int moved_from)
 {
     if (removed < 0 || removed >= voxel_count) return;
+    amr_subcell_remove_world(removed, moved_from);
     int removed_body = voxels[removed].amr_body_id;
     if (removed_body >= 0) amr_retire_body(removed_body);
     if (moved_from < 0 || moved_from == removed || moved_from >= voxel_count) return;
@@ -8604,7 +8615,7 @@ static bool deactivate_calm_amr_bodies(bool *restored_static)
             glueClusterIndices[cluster_count++] = world;
             if (voxel->sleepFrames < min_leaf_sleep) min_leaf_sleep = voxel->sleepFrames;
             if (!voxel_is_awake_dynamic(voxel) || voxel->type != 0 || voxel->isBullet ||
-                voxel->wake_timer > 0 || tetherTag[world] > 0) eligible = false;
+                voxel->wake_timer > 0 || tetherTag[world] > 0 || amr_subcell_busy(voxel)) eligible = false;
 
             VgsDeformation d;
             if (voxel_vgs_deformation(voxel, &d)) {
@@ -10139,6 +10150,7 @@ static void clear_pickups(void) {
 }
 
 static void clear_world_voxels(void) {
+    amr_subcell_reset();
     trapLabCase=LAB_NONE;
     golem_physics_reset();
     foundry_traps_reset();
@@ -13437,7 +13449,7 @@ static void vgs_hierarchy_transfer_refine(VgsHierarchyNode *node, bool activate)
 
 static void vgs_hierarchy_transfer_coarsen(VgsHierarchyNode *node)
 {
-    if (!node || node->force_refined) return;
+    if (!node || node->force_refined || node->subcell_users) return;
     if(node->occupancy==VGS_OCCUPANCY_PARTIAL&&node->partial_coarsenable){
         for(int a=0;a<node->embedding_rank;++a){Vector3 p={0},v={0};for(int n=0;n<node->embedding_count;++n){VgsEmbeddingRelation *rel=&vgsHierarchy.embedding_relations[node->embedding_begin+n];p=v_add(p,v_mul(rel->particle->pos,rel->coarsen[a]));v=v_add(v,v_mul(rel->particle->vel,rel->coarsen[a]));}node->particles[a]->pos=node->particles[a]->prev_pos=node->particles[a]->predicted_pos=p;node->particles[a]->vel=v;}
         for(int c=0;c<8;++c){int child=node->children[c];if(child==VGS_CHILD_EMPTY)continue;if(child>=0)vgsHierarchy.nodes[child].active=false;else voxels[-child-1].simulate_dofs=false;}
@@ -13852,7 +13864,7 @@ static bool vgs_hierarchy_adapt(bool use_deformation)
         float threshold = vgs_adaptive_threshold_for_node(node);
         bool own_deformed = use_deformation && vgs_adaptive_node_deformed(node);
         if (!has_children) {
-            refine[i] = node->force_refined || (!node->refinement_floor && (own > threshold || own_deformed));
+            refine[i] = node->force_refined || node->subcell_users || (!node->refinement_floor && (own > threshold || own_deformed));
             continue;
         }
         float child_mean = 0.0f; int child_count = 0;
@@ -13881,7 +13893,7 @@ static bool vgs_hierarchy_adapt(bool use_deformation)
                 active_grandchildren = true;
         }
         if (child_count) child_mean /= (float)child_count;
-        coarsen[i] = !node->force_refined && !own_deformed && !deformed_child && own < threshold &&
+        coarsen[i] = !node->force_refined && !node->subcell_users && !own_deformed && !deformed_child && own < threshold &&
                      child_mean < VGS_ADAPTIVE_THRESHOLD_LEVEL_FACTOR * threshold &&
                      !active_grandchildren && !broken_child;
     }
@@ -18126,9 +18138,11 @@ static bool simulate_voxel_pbd_cpu_adaptive_steps(float sub_dt, int substeps)
     return true;
 }
 
+#include "amr_subcells.inc"
+
 static void simulate_voxel_pbd_steps_counted(float dt, int fixed_steps, int substeps) {
     /* Animated constraints need a committed body between fixed ticks. */
-    if((trapLabCase||goActive||weak_tether_any())&&fixed_steps>1){for(int i=0;i<fixed_steps;i++)simulate_voxel_pbd_steps_counted(dt,1,substeps);return;}
+    if((trapLabCase||goActive||weak_tether_any()||amrSubcellCount||amrMaxScale<VOXEL_SIZE)&&fixed_steps>1){for(int i=0;i<fixed_steps;i++)simulate_voxel_pbd_steps_counted(dt,1,substeps);return;}
     if(fixed_steps>0 && trapLabCase)trap_lab_tick(dt);
     if (fixed_steps > 0) { go_combat_prepare(dt);foundry_traps_prepare();golem_physics_prepare(); }
     if(fixed_steps<=0)return;
@@ -18150,6 +18164,7 @@ static void simulate_voxel_pbd_steps_counted(float dt, int fixed_steps, int subs
             amrRegistryDirty = false;
         }
     }
+    amr_subcell_prepare(dt);
     if (pbdProfileEnabled) pbdCpuProfile.t_metadata_ms += pbd_time_now_ms() - t_meta;
     /* Prepare the paired impulse once, outside the GPU attempt/fallback. The
      * same immutable force is integrated on either backend; recoil cannot replay. */
@@ -18182,6 +18197,7 @@ static void simulate_voxel_pbd_steps_counted(float dt, int fixed_steps, int subs
             physics_mark_gpu_recovered();
             resolve_tether_throw_ccd_snapshots(tether_ccd_snapshots,
                                                tether_ccd_snapshot_count, fixed_steps);
+            amr_subcell_finish(true);
             go_combat_commit(dt);
             fluid_note_completed_step(dt);
             advance_gold_release_grace(fixed_steps);
@@ -18203,6 +18219,7 @@ static void simulate_voxel_pbd_steps_counted(float dt, int fixed_steps, int subs
         }
         resolve_tether_throw_ccd_snapshots(tether_ccd_snapshots,
                                            tether_ccd_snapshot_count, fixed_steps);
+        amr_subcell_finish(false);
         go_combat_commit(dt);
         fluid_note_completed_step(dt);
         advance_gold_release_grace(fixed_steps);
@@ -18226,6 +18243,7 @@ static void simulate_voxel_pbd_steps_counted(float dt, int fixed_steps, int subs
     }
     resolve_tether_throw_ccd_snapshots(tether_ccd_snapshots,
                                        tether_ccd_snapshot_count, fixed_steps);
+    amr_subcell_finish(false);
     go_combat_commit(dt);
     fluid_note_completed_step(dt);
     advance_gold_release_grace(fixed_steps);
@@ -20175,7 +20193,13 @@ static void start_tether(int idx) {
             play_sfx_at(SFX_TETHER,p->pos,idx,1,1);return;
         }
     }
-    if(wall)acquire_tether_hit(idx,hit.id,hit.normal);
+    if (wall) {
+        acquire_tether_hit(idx, hit.id, hit.normal);
+        if (p->tetherHolding) {
+            Vector3 contact = world_wrap(v_add(ray.position, v_mul(ray.direction, hit.t)));
+            amr_subcell_request(&voxels[p->tetherVoxel], contact, 1, (Vector3){0});
+        }
+    }
 }
 
 static void measure_tether_cluster(int player_idx, const int *cluster, int cluster_count)
@@ -25738,33 +25762,33 @@ static bool run_ai_awareness_smoke_test(void) {
     players[1].respawn_timer = 0.0f;
     playerInput[1] = INPUT_TYPE_KEYBOARD;
 
-    // 1. Base awareness test (clear LOS, 10m ahead)
+    // 1. Base awareness test (clear LOS, 40 m ahead)
     float dist = 0.0f;
     if (!check_ai_awareness_of_player(0, 1, &dist)) {
-        fprintf(stderr, "ai-smoke FAIL: Bot should be aware of target 10m directly ahead in open air!\n");
+        fprintf(stderr, "ai-smoke FAIL: Bot should be aware of target 40 m directly ahead in open air!\n");
         return false;
     }
-    fprintf(stderr, "ai-smoke PASS: Bot aware of target in front at 10m (dist=%.2f)\n", dist);
+    fprintf(stderr, "ai-smoke PASS: Bot aware of target in front at 40 m (dist=%.2f m)\n", world_metres(dist));
 
     // 2. Test Check 1: Distance check
     // Standard bot maxDist is AI_MAX_AWARENESS_DIST = 32.0f
     players[1].pos = (Vector3){ 0.0f, 1.0f, -40.0f };
     if (check_ai_awareness_of_player(0, 1, &dist)) {
-        fprintf(stderr, "ai-smoke FAIL: Bot should NOT be aware of target at 40m (> 32m limit)!\n");
+        fprintf(stderr, "ai-smoke FAIL: Bot should NOT be aware of target at 160 m (> 128 m limit)!\n");
         return false;
     }
-    fprintf(stderr, "ai-smoke PASS: Bot ignores target beyond max distance (dist=%.2f > 32m)\n", dist);
+    fprintf(stderr, "ai-smoke PASS: Bot ignores target beyond max distance (dist=%.2f > 128 m)\n", world_metres(dist));
 
     // Difficulty scaling check:
     playerInput[0] = INPUT_TYPE_BOT_EASY; // maxDist = 24.0m
     players[1].pos = (Vector3){ 0.0f, 1.0f, -28.0f };
     if (check_ai_awareness_of_player(0, 1, &dist)) {
-        fprintf(stderr, "ai-smoke FAIL: Easy bot should NOT detect target at 28m (> 24m)!\n");
+        fprintf(stderr, "ai-smoke FAIL: Easy bot should NOT detect target at 112 m (> 96 m)!\n");
         return false;
     }
     playerInput[0] = INPUT_TYPE_BOT_HARD; // maxDist = 42.0m
     if (!check_ai_awareness_of_player(0, 1, &dist)) {
-        fprintf(stderr, "ai-smoke FAIL: Hard bot SHOULD detect target at 28m (< 42m)!\n");
+        fprintf(stderr, "ai-smoke FAIL: Hard bot SHOULD detect target at 112 m (< 168 m)!\n");
         return false;
     }
     fprintf(stderr, "ai-smoke PASS: Awareness distance scales with difficulty\n");
@@ -25800,7 +25824,7 @@ static bool run_ai_awareness_smoke_test(void) {
     ai_reset(0);
 
     // 4. Test Check 3: Ray trace occlusion
-    // Target 10m in front
+    // Target 40 m in front
     players[1].pos = (Vector3){ 0.0f, 1.0f, -10.0f };
     int wall_v1 = addVoxel(0.0f, 1.0f, -5.0f, false, true, RED, 0); // Head height
     int wall_v2 = addVoxel(0.0f, 0.5f, -5.0f, false, true, RED, 0); // Chest height

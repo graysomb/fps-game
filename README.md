@@ -710,17 +710,17 @@ places a solid reinforced 5x5x5 block for the same Matter cost as the standard
 3x3x3 block (10 Matter). Hold the build button to aim
 a wireframe preview, then release to build. Invalid placement is red and spends
 nothing; menus, downing, focus loss, and device disconnect cancel the preview.
-The cutter has a 24-metre range and cuts 24 voxels/second for 4 Matter/second, with a thicker visible beam.
+The cutter has a 96-metre range and cuts 24 voxels/second for 4 Matter/second, with a thicker visible beam.
 The sword alternates two 100-degree diagonal slashes (fire/trigger), costing 25 Matter per successful swing, with a
 0.8-second attack cycle and 0.6-second animation. A blue wave grows from the blade
-and reaches six metres, killing unprotected enemies and cutting terrain when it
+and reaches 24 metres, killing unprotected enemies and cutting terrain when it
 arrives. Each wave cuts at most 96 voxels and hits each actor once. Intact cover
 blocks sections that cannot be cut. Switching and revives preserve the next swing
 direction; true death resets it. Emitted waves finish even if their owner dies.
 The luminous blade edge leads both swing directions; all viewports and LAN peers
 share the same swing direction and wave state.
 Invulnerability, friendly fire and closed Foundry cores retain their protection.
-Railgun shots bore through terrain along their 100-metre path and leave a luminous trail.
+Railgun shots bore through terrain along their 400-metre path and leave a luminous trail.
 Hold to charge the railgun and release to defeat aligned non-boss hostiles. Bosses take 50 damage through their normal shield and core phases. Hold the cutter to cut. Rockets kill when their damage depletes Matter. Shotgun and cutter damage now also kills
 on Matter depletion, while retaining armor, cover, invulnerability and team protection. Equipment survives downs, revives and
 intermissions; true death and new matches reset it. Bots retain their old loadouts.
@@ -880,13 +880,13 @@ approaches or any solid physics particle becomes active.
 
 The implementation follows the density constraint, artificial-pressure surface
 correction, and XSPH viscosity stages from Macklin and Mueller's *Position Based
-Fluids*. A 0.5 m fluid cell contains eight independent particles on a 0.25 m
+Fluids*. A 2 m fluid cell contains eight independent particles on a 1 m
 lattice. Each physics substep runs two PBF Jacobi iterations with rest density
 1000 kg/m3, `k=0.2`, `n=4`, `dq=0.2h`, and XSPH viscosity 0.15. The same stages
 run through the normal GPU -> CPU MT -> CPU ST fallback chain.
 
 Press `F5` to switch between low-poly particle spheres and a faceted approximate
-hull. Surface mode bins particles into 0.25 m cells, builds a coarse scalar density
+hull. Surface mode bins particles into 1 m cells, builds a coarse scalar density
 field, averages its edge crossings into one surface-net vertex per boundary cell,
 and connects those vertices with flat-shaded triangles. With GPU physics the four
 surface-net passes consume the resident particle SSBO and write renderable vertex
@@ -942,8 +942,8 @@ simulation, capture diagnostic PNGs, write a JSON report, and exit without requi
 gameplay input. The window is hidden by default but a graphics context is still
 created for off-screen rendering.
 
-AMR activation is bounded by the hierarchy's representable region: at most 32 finest
-cells per axis and 32^3 real leaves. Activation is collected and checked before the
+AMR activation is bounded by the hierarchy's representable region: at most 32 authored
+cells per axis and 32³ occupied map cells. Activation is collected and checked before the
 static cells are removed, so the boundary stays attached when a connected structure
 would exceed one hierarchy.
 
@@ -953,10 +953,15 @@ voxel solver. A tether grab can wake a whole connected region within the admissi
 limits above. Empty cells in a partial hierarchy stay empty.
 
 Set `FPS_AMR_MIN_SCALE` and `FPS_AMR_MAX_SCALE` to select the range of intact
-terminal edge lengths in metres. Gameplay levels are 0.5, 1, 2, 4, 8 and 16 m.
-For example, setting both to 2 pins an intact full 8³ group to eight terminals.
-The defaults span the finest voxel to the group root. Fracture and partial
-geometry that cannot coarsen can expose finer cells.
+terminal edge lengths in metres. Each authored map voxel spans 2 m. An active
+AMR voxel can refine to eight 1 m cells or sixty-four 0.5 m cells. Coarser
+levels span 4, 8, 16, 32 and 64 m. For example, setting both limits to 8
+pins an intact full 8³ group to eight terminals. Partial geometry can require
+finer cells. Map files and gameplay coordinates retain their original grid.
+One simulation unit now represents 4 m for map geometry, movement and range.
+Refinement adds internal material deformation and feeds forces back to the
+welded corners. The authored voxel remains the unit of collision, destruction
+and map editing.
 
 AMR bodies sleep from mass-weighted kinetic energy and volume-weighted deformation,
 with hard per-particle and per-cell ceilings. After ten calm frames, a body whose
@@ -1028,10 +1033,10 @@ Available scenarios are:
 * `active-cube-drop`: creates a static 10×10×10 cube above the floor, converts
   the entire cube to PBD cells, and drops it for 120 steps by default. Compile
   with `-DDEBUG_PBD_VOXEL_SIZE=0.25f` to change only this scenario's target PBD
-  size; the default is 0.5. The cells per axis round up to the next power of two
+  size in simulation units. The default is 0.5 units (2 m). The cells per axis round up to the next power of two
   so they form a complete VGS octree. The effective cell size is
-  `5 / next_power_of_two(ceil(5 / requested size))`; for example, a 2 m request
-  uses a 4×4×4 grid with 1.25 m cells. On CPU and GPU, all active VGS scales
+  `5 / next_power_of_two(ceil(5 / requested size))`; for example, a request for 2 units (8 m)
+  uses a 4×4×4 grid with 5 m cells. On CPU and GPU, all active VGS scales
   and parent-child weld constraints scatter corrections from the same position
   snapshot, followed by one apply pass per solver iteration. Each active
   parent welds its 19 noncorner fine-grid points to trilinear parent positions
@@ -1151,17 +1156,17 @@ Available scenarios are:
   `FPS_AMR_COLLISION_PARTICLES=1` for particle-only AMR collisions. The two
   legacy AABB comparison switches apply to CPU and Metal; resident OpenGL uses
   the production nine-sphere hierarchy.
-* `adaptive-large-corner-drop`: builds a connected 64×64×64 AMR cube with 0.5 m
+* `adaptive-large-corner-drop`: builds a connected 64×64×64 AMR cube with 2 m
   finest voxels as a debug-only stress case beyond the 32³ gameplay admission
   limit, rotates it 45° about X and Z, and drops it in a debug-only
-  64 m half-width arena. Build with `CPPFLAGS=-DFPS_MAX_VOXELS=280000` on
+  256 m half-width arena. Build with `CPPFLAGS=-DFPS_MAX_VOXELS=280000` on
   macOS or Linux to fit its 262,144 leaves. The default capacity is 131,072.
-  The ordinary gameplay arena remains 20 m. Run with
+  The standard 20-unit arena half-width represents 80 m. Run with
   `--physics=gpu --debug-scenario=adaptive-large-corner-drop --debug-steps=480
   --debug-gif --debug-gif-fps=20`; set `FPS_DEBUG_GIF_ALL_FRAMES=1` to retain
   all 481 simulation frames and `FPS_AMR_RECORD_TIMINGS=1` for a per-frame CSV.
 * `adaptive-32-corner-drop`: runs the same corner-drop setup with a 32×32×32
-  cube, 0.5 m finest voxels, and the same adaptive solver settings.
+  cube, 2 m finest voxels, and the same adaptive solver settings.
 * `adaptive-cube-gameplay-drop`: uses the ordinary adaptive cube drop with the
   gameplay renderer. AMR bodies draw their occupied, unbroken fine voxels at
   every refinement level; dormant fine positions are reconstructed once per frame.
@@ -1169,15 +1174,15 @@ Available scenarios are:
   sparse and the topology did not change during the frame. Set
   `FPS_AMR_FULL_STATE_READBACK=1` to force bulk state readback for comparison;
   `FPS_AMR_ACTIVE_LIST_DIAGNOSTICS=1` prints the active stage count.
-* `amr-projectile-impact`: fires one finest-scale voxel at 40 m/s into an initially
+* `amr-projectile-impact`: fires one finest-scale voxel at 160 m/s into an initially
   coarse adaptive cube. The check requires a nine-ray DDA impact, projectile slowdown,
   target momentum transfer, no far-face tunneling, and no traversal overflow.
   `FPS_AMR_PROJECTILE_SPEED`, `FPS_AMR_PROJECTILE_START_X`, and
   `FPS_AMR_PROJECTILE_OFFSET_Y/Z` provide deterministic traversal probes.
   `FPS_AMR_PROJECTILE_L_SHAPE=1` uses the occupancy-masked L hierarchy so the probe
   must descend partial nodes.
-* `rip-test`: activates the same 5 m cube, starts with its eight root children,
-  and translates every particle in the outer 1.25 m on each X side symmetrically,
+* `rip-test`: activates the same 20 m cube, starts with its eight root children,
+  and translates every particle in the outer 5 m on each X side symmetrically,
   including dormant particles that may become simulated after refinement. AMR
   remains free to refine and coarsen. The grip prescribes only X position and
   X velocity; Y/Z motion and particle mass remain dynamic. Gravity is disabled. Over the default
@@ -1186,8 +1191,8 @@ Available scenarios are:
   displacement at step 240. Normal adaptive refinement and fracture remain
   active. `rip-history.csv` records grip positions, measured VGS strain,
   refinement, and broken constraints; the JSON report records the first break.
-* `vgs-refinement`: drops a 5 m cube with one root VGS constraint and eight
-  dormant 2.5 m child cells. At fixed step 120 (2 seconds), it enables the
+* `vgs-refinement`: drops a 20 m cube with one root VGS constraint and eight
+  dormant 10 m child cells. At fixed step 120 (2 seconds), it enables the
   eight child constraints while keeping the root constraint active. The children
   share a 3×3×3 grid of 27 particles. Before refinement, only the root's eight
   corners have mass and the fine grid follows their positions and velocities by
@@ -1196,9 +1201,9 @@ Available scenarios are:
   shared grid, mobile particle count, child constraints, and total mass at the
   transition. Run `fps_ray --physics=cpu-mt --debug-scenario=vgs-refinement
   --debug-gif` (or choose `--physics=gpu` for Metal).
-* `vgs-coarsening`: starts with the eight 2.5 m child VGS constraints and
+* `vgs-coarsening`: starts with the eight 10 m child VGS constraints and
   their shared 27-particle grid. At fixed step 120 (2 seconds), it fits one
-  5 m root cube to all fine positions and velocities using the precomputed
+  20 m root cube to all fine positions and velocities using the precomputed
   left pseudoinverse `R = (A^T A)^-1 A^T` of the 27×8 trilinear refinement
   matrix. The children stop solving and rendering; the root starts solving and
   renders as one cube. The demo verifies `R A` reproduces root corners and
@@ -1295,7 +1300,7 @@ three footstep WAV samples under `artifacts/`.
 ### Chunk regeneration and destruction profiling
 
 Terrain retains its existing restoration deadlines. Eligible missing cells are grouped
-by the 32-cell (16-metre) rendering chunk, previewed with a 0.6-second reconstruction
+by the 32-cell (64-metre) rendering chunk, previewed with a 0.6-second reconstruction
 scan, then restored together. Newer damage waits for its own deadline. Intact terrain
 and construction are preserved. Actors and dynamic debris can delay an overlapping
 chunk without preventing free chunks from regenerating. Collision, support and mesh
@@ -1498,11 +1503,11 @@ restock the new supplies.
 
 | Item | Initial gameplay tuning |
 | --- | --- |
-| Glob Gun | Full auto, 6 shots/s, 1 Matter/shot, 18 damage, 60 m range. Body hits block all Matter restoration for 5 seconds; further hits refresh the timer. |
-| Glock | Semi-auto, up to 4 shots/s, 1 Matter/shot, 15 damage, 60 m range. Can execute exposed targets. |
-| DMR | Semi-auto, 2.5 shots/s, 3 Matter/shot, 25 damage, 75 m range, clear-view 3x zoom. Four hits kill an unprotected 100-Matter target. Cuts one contacted voxel and stops; activates adjacent terrain and shares a quarter of normal tether impulse across nearby loose islands. |
-| Black Hole Bomb | Regular minimum/bounce fuse, then a stationary 6 m field for 5 seconds. Pulls everyone, including its owner, with no direct damage. Pulled debris uses normal collision damage. Goliaths resist pull; Foundries are immovable. |
-| Igloo Grenade | Deploys a connected 0.5 m voxel shelter, entrance facing the launch position, with an open square chimney. Reinforced shell persists until destroyed. Requires a supported footprint and clear shell/doorway; failed placement refunds one grenade to the same living player incarnation. |
+| Glob Gun | Full auto, 6 shots/s, 1 Matter/shot, 18 damage, 240 m range. Body hits block all Matter restoration for 5 seconds; further hits refresh the timer. |
+| Glock | Semi-auto, up to 4 shots/s, 1 Matter/shot, 15 damage, 240 m range. Can execute exposed targets. |
+| DMR | Semi-auto, 2.5 shots/s, 3 Matter/shot, 25 damage, 300 m range, clear-view 3x zoom. Four hits kill an unprotected 100-Matter target. Cuts one contacted voxel and stops; activates adjacent terrain and shares a quarter of normal tether impulse across nearby loose islands. |
+| Black Hole Bomb | Regular minimum/bounce fuse, then a stationary 24 m field for 5 seconds. Pulls everyone, including its owner, with no direct damage. Pulled debris uses normal collision damage. Goliaths resist pull; Foundries are immovable. |
+| Igloo Grenade | Deploys a connected 2 m voxel shelter, entrance facing the launch position, with an open square chimney. Reinforced shell persists until destroyed. Requires a supported footprint and clear shell/doorway; failed placement refunds one grenade to the same living player incarnation. |
 
 Grenade counts are separate: up to two regular, two gravity and two igloo.
 **D-pad Down / Tab / semicolon** cycles stocked types. Existing throw controls
@@ -1548,10 +1553,10 @@ cells, and the spring damps relative motion rather than world velocity. The
 existing grab range, activation, face attachment and powered release remain.
 
 Loose cubes retain normal ground braking. A heavy or fixed anchor uses finite
-12 m/s² ground drag so it can overcome braking; there is no friction exemption
+48 m/s² ground drag so it can overcome braking; there is no friction exemption
 for standing with a loose cube. Grapple momentum carries through an airborne
-release until landing restores walking brakes. Pull is limited to 30 m/s² player
-acceleration, 60 m/s² free-group acceleration and 12 m/s relative closing speed.
+release until landing restores walking brakes. Pull is limited to 120 m/s² player
+acceleration, 240 m/s² free-group acceleration and 48 m/s relative closing speed.
 Gold grabs and Matter-drain links do not grapple. Unaffordable gold grabs still
 fall back to the free weak tether.
 
@@ -1569,7 +1574,7 @@ restarts. The duck glides on a solid floor with folded wings, no visible feet,
 a small paddling roll, counterbalanced head, and tail sway.
 
 Four ambient mallards swim in the open perimeter spaces between repeated arenas
-on Foundry Holdout and Crosscut. Their six-metre-wide loops cross the periodic
+on Foundry Holdout and Crosscut. Their 24-metre-wide loops cross the periodic
 seams smoothly; bounded maps keep the loops inside the walls.
 Weapon/tether hits, explosions, player/enemy
 contact, and moving debris make them disappear into a short puff of feathers.
