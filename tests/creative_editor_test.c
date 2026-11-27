@@ -69,6 +69,12 @@ static void check_landmark_size(const CmMap *map, int kind)
     int lo[3] = {512,512,512}, hi[3] = {-512,-512,-512};
     for (int i = 0; i < map->count; ++i) {
         const CmCell *c = &map->cells[i];
+        if (kind == 1) {
+            // A 6 m clear span and four 3.5 m approach spans pass under the whole deck.
+            int a = c->x <= 0 ? -c->x : c->x - 1;
+            if (a < 6) assert(c->y >= 5);
+            if (abs(a - 16) < 4 || abs(a - 26) < 4) assert(c->y >= 3);
+        }
         int xyz[] = {c->x,c->y,c->z};
         for (int j = 0; j < 3; ++j) {
             if (xyz[j] < lo[j]) lo[j] = xyz[j];

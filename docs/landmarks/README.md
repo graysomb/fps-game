@@ -1,6 +1,6 @@
 # Walk the landmarks
 
-From the main menu, open **Creative editor**, choose **Walk a landmark**, and select a building. Walk through the entrance using your usual movement controls. Press **F10** or **Back + Start** to return to the picker. The bridge has a ground passage and stairs on both banks. Use jump to climb to the deck.
+From the main menu, open **Creative editor**, choose **Walk a landmark**, and select a building. Walk through the entrance using your usual movement controls. Press **F10** or **Back + Start** to return to the picker. The 41 m bridge has a 6 m central arch and six smaller openings under its approaches. Together, 23 m of its length are clear at ground level across the full deck width. Use jump to climb to the deck.
 
 Each landmark is twice its original width, height and depth. The map still uses 0.5 m voxels. The finer geometry includes a riveted bridge truss, a ribbed dome with a copper lantern, a timber-framed gable roof and recessed courses on the pyramid.
 
@@ -21,13 +21,19 @@ Each landmark is twice its original width, height and depth. The map still uses 
 
 ## What passed
 
-The ten maps contain 38,837 cells, up from 4,543. Each map runs for 600 fixed steps (ten seconds) on both Metal and single-threaded CPU. The harness releases every authored cell through gameplay activation and counts broken cell constraints, AMR parent constraints and glued faces cumulatively. It walks the player route before release and at the end of the simulation. On the bridge it also walks and jumps the 46 m approach, deck and descent.
+The ten maps contain 36,437 cells, up from 4,543. Each map runs for 600 fixed steps (ten seconds) on both Metal and single-threaded CPU. The harness releases every authored cell through gameplay activation and counts broken cell constraints, AMR parent constraints and glued faces cumulatively. It walks the player route before release and at the end of the simulation. On the bridge it also walks and jumps the 46 m approach, deck and descent.
 
 The larger structures flex under gravity. The harness records each cell’s greatest displacement and checks whether the building settles. It requires at least 85% of authored height to remain and limits each cell’s motion during the final second to 0.125 m from its position at the start of that second. The original tests used a 0.5 m cap on peak displacement throughout activation.
 
-All twenty release runs finished with zero breaks and walkable routes. The regular voxel solver handled every building under the default AMR admission rules. The largest transient displacement was 1.55 m on the 18 m spire.
+All twenty release runs finished with zero breaks and walkable routes. The regular voxel solver handled every building under the default AMR admission rules. The largest transient displacement was 1.75 m on the bridge.
 
 [Per-building dimensions and physics measurements](stability.json)
+
+## Why the landmarks use fixed-scale physics
+
+Gameplay tries to build one AMR body per connected group of active, glued cells. A body can span 32 cells (16 m) on each axis. The bridge spans 82 cells, the aqueduct 70, and the spire 36. They exceed that limit. Gameplay falls back for the whole group.
+
+The other seven landmarks fit. In each one, the AMR builder finds two separate physics particles at one rest-grid corner. The regular solver can represent both, while the AMR lattice stores one particle per vertex. It rejects the group to preserve its connectivity. Empty cells and hollow interiors are supported. Set `FPS_AMR_BODY_DIAGNOSTICS=1` when running the checks to see the first rejected vertex or extent.
 
 ## Repeat the stability checks
 

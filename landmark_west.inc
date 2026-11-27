@@ -1,3 +1,11 @@
+// Height of the clear opening above the ground in each approach arch.
+static inline int bridge_arch_clearance(int a, int center, int radius, int height)
+{
+    int offset = abs(a - center);
+    if (offset >= radius) return 0;
+    return height - (height - 1) * offset * offset / (radius * radius);
+}
+
 // Mirrored cell pairs keep both halves of the enlarged footprint the same size.
 static inline int landmark_west(int kind, int x, int y, int z, int base)
 {
@@ -15,11 +23,14 @@ static inline int landmark_west(int kind, int x, int y, int z, int base)
         if (base && y == 11 && (a+b)%2 == 0) return LM_LIMESTONE;
         return base;
     }
-    case 1: { /* Riveted through-truss with a vaulted stone underpass. */
+    case 1: { /* Riveted through-truss on stone piers with open approach arches. */
         if (a > 40 || b > 4 || y > 25) return LM_AIR;
         int deck = landmark_bridge_floor_cells(x);
         if (y < deck) {
-            if (a < 2 && y < 8) return LM_AIR;
+            int clearance = a < 6 ? 11 - 9*a*a/36 : 0;
+            if (y < clearance || y < bridge_arch_clearance(a,16,4,8) ||
+                y < bridge_arch_clearance(a,26,4,5) || y < bridge_arch_clearance(a,33,2,2))
+                return LM_AIR;
             if (y == deck-1) return b == 4 ? LM_RUST : a%4 == 0 ? LM_ASH : LM_STEEL;
             return y%4 == 0 ? LM_LIMESTONE : LM_ASH;
         }

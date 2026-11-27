@@ -13023,6 +13023,9 @@ static bool vgs_build_empty_forest(const int *leaf_voxel_ids,
                 size_t vertex = ((size_t)vy * vertex_side + (size_t)vz) * vertex_side + (size_t)vx;
                 Particle *p = voxels[world_id].particles[c];
                 if (!p || (vertices[vertex] && vertices[vertex] != p)) {
+                    if (getenv("FPS_AMR_BODY_DIAGNOSTICS"))
+                        fprintf(stderr, "amr-body lattice vertex %zu at leaf (%d,%d,%d) corner %d: %s\n",
+                                vertex, x, y, z, c, p ? "distinct particles share a lattice vertex" : "missing corner particle");
                     free(vertices);
                     goto fail;
                 }
