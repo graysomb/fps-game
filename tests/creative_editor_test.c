@@ -84,6 +84,58 @@ static void check_landmark_size(const CmMap *map, int kind)
     for (int j = 0; j < 3; ++j) assert(hi[j] - lo[j] + 1 == 2 * original[kind][j]);
 }
 
+static void walk_bridge_routes(void)
+{
+    Player *p = &players[0];
+    float start = p->pos.z;
+    bool passed_under_center = false;
+    ct_frame(PBD_MAX_STEP_DT);
+    kd[KEY_W] = true;
+    for (int frame = 0; frame < 600 && p->pos.z < 4.0f; ++frame) {
+        ct_frame(PBD_MAX_STEP_DT);
+        HandleKeyboardInput(0, PBD_MAX_STEP_DT);
+        net_integrate_player(p, PBD_MAX_STEP_DT, true);
+        assert(fabsf(p->pos.x - 0.25f) < 0.25f);
+        assert(p->onGround && fabsf(p->pos.y - BASE_EYE_HEIGHT) < 0.01f);
+        if (fabsf(p->pos.z) < 0.25f) passed_under_center = true;
+    }
+    kd[KEY_W] = false;
+    assert(start < -3.0f && passed_under_center && p->pos.z >= 4.0f);
+    printf("Bridge central arch, walking forward from spawn: z %.2f to %.2f m\n", start, p->pos.z);
+
+    // Walk the other route lengthwise. Jump on the approach and back up for a run-up if blocked.
+    p->pos = (Vector3){-22.75f, BASE_EYE_HEIGHT, 0.25f};
+    p->yaw = -90.0f;
+    p->vel = (Vector3){0};
+    bool landed_on_deck = false, backing_up = false;
+    float turn_at = 0, jump_from = -22.45f;
+    int jumps = 0;
+    for (int frame = 0; frame < 2400 && p->pos.x < 23.25f; ++frame) {
+        float before = p->pos.x;
+        if (backing_up && before <= turn_at) backing_up = false;
+        bool jump = !backing_up && p->onGround && before >= jump_from &&
+                    before < -6.0f && !kd[KEY_SPACE];
+        kd[KEY_W] = !backing_up;
+        kd[KEY_S] = backing_up;
+        kd[KEY_SPACE] = jump;
+        if (jump) ++jumps;
+        ct_frame(PBD_MAX_STEP_DT);
+        HandleKeyboardInput(0, PBD_MAX_STEP_DT);
+        net_integrate_player(p, PBD_MAX_STEP_DT, true);
+        if (!backing_up && !jump && p->onGround && p->pos.x == before && before < -6.0f) {
+            backing_up = true;
+            turn_at = before - 0.75f;
+            jump_from = turn_at + 0.1f;
+        }
+        if (fabsf(p->pos.x) < 3.0f && p->onGround &&
+            fabsf(p->pos.y - BASE_EYE_HEIGHT - 7.0f) < 0.05f) landed_on_deck = true;
+    }
+    kd[KEY_W] = kd[KEY_S] = kd[KEY_SPACE] = false;
+    assert(landed_on_deck && p->pos.x >= 23.25f);
+    printf("Bridge deck, walking and jumping from the bank: %.2f m, %d jumps\n",
+           p->pos.x + 22.75f, jumps);
+}
+
 static void landmark_tours(void){
  base();
  testInput=true;
@@ -112,6 +164,7 @@ static void landmark_tours(void){
   assert(players[0].pos.z<0&&player_forward(&players[0]).z>.99f);
   assert(!player_aabb_hits_world_ex(players[0].pos,PLAYER_SIZE*.5f,0));
   kp[KEY_DOWN]=kp[KEY_ENTER]=false;
+  if (kind == 1) walk_bridge_routes();
   ct_frame(1.f/60);
   kd[KEY_F10]=true;
   ct_frame(1.f/60);
