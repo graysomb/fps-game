@@ -370,19 +370,19 @@
 		<dict>
 			<key>cdhash</key>
 			<data>
-			/bbAi8uLBJ15nSankAAgeyGIL1o=
+			z0VSF9RX1rxsFnIdWtv5chZ2DSI=
 			</data>
 			<key>requirement</key>
-			<string>cdhash H"fdb6c08bcb8b049d799d26a79000207b21882f5a"</string>
+			<string>cdhash H"cf455217d457d6bc6c16721d5adbf97216760d22"</string>
 		</dict>
 		<key>MacOS/fps_ray_gpu</key>
 		<dict>
 			<key>cdhash</key>
 			<data>
-			mPM2IYjUFp+4c/gXLdcV8vrSe1g=
+			MKbQPVhkUq5YIDGkVocoxYI44BE=
 			</data>
 			<key>requirement</key>
-			<string>cdhash H"98f3362188d4169fb873f8172dd715f2fad27b58"</string>
+			<string>cdhash H"30a6d03d586452ae582031a4568728c58238e011"</string>
 		</dict>
 		<key>MacOS/game_song.mp3</key>
 		<dict>

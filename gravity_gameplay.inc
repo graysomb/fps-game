@@ -7,7 +7,7 @@ static void ex_gravity_activate(GravityField *f,int *budget){
     for(int scans=0;scans<512 && *budget>0 && f->activated<256 && f->cursor<25*25*25;scans++){
         int n=f->cursor++,x=world_grid(cx+n%25-12),y=cy+(n/25)%25-12,z=world_grid(cz+n/625-12);
         if(y<=0)continue;Vector3 at={(x+.5f)*VOXEL_SIZE,(y+.5f)*VOXEL_SIZE,(z+.5f)*VOXEL_SIZE};if(v_length(world_delta(at,f->pos))>6)continue;
-        int v=table_get_static_only(x,y,z);if(v<0||voxel_is_fluid(&voxels[v])||voxels[v].pendingActivation||voxels[v].activationCooldownFrames>0)continue;
+        int v=table_get_static_only(x,y,z);if(v<0||voxels[v].type==VOXEL_TYPE_BEDROCK||voxel_is_fluid(&voxels[v])||voxels[v].pendingActivation||voxels[v].activationCooldownFrames>0)continue;
         Voxel *cell=&voxels[v];int x0,x1,y0,y1,z0,z1;voxel_grid_bounds(cell,&x0,&x1,&y0,&y1,&z0,&z1);
         int count=(x1-x0+1)*(y1-y0+1)*(z1-z0+1);if(y0<=0||count>*budget||count>256-f->activated)continue;
         if(voxel_count+units.count+count>=MAX_VOXELS || particle_pool_count-free_particle_count+8*(units.count+count)>=MAX_PARTICLES || recycleQueueCount+32>=MAX_VOXELS)break;

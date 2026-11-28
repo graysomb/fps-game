@@ -34,6 +34,31 @@ static void files(void){base();CmMap *m=cmDocument;assert(cm_reserve(m,4));ce_ad
  assert(restored>=0&&voxels[restored].type==VOXEL_TYPE_STRUCTURAL);
  cm_free(r);
  FILE *f=fopen("artifacts/creative-bad.map","w");fputs("FPSMAP2\nNAME Bad\nWORLD 80 1\nVOXELS 100\n",f);fclose(f);assert(!cm_read("artifacts/creative-bad.map"));assert(cmDocument==m&&voxel_count==3);assert(!cm_write(m,"artifacts/missing-directory/map.map"));f=fopen("artifacts/creative-legacy.map","w");fputs("FPSMAP1\nVOXELS 1\n0 0 0 1 2 3 255 0\nPICKUPS 0\n",f);fclose(f);r=cm_read("artifacts/creative-legacy.map");assert(r&&r->width==40&&!r->periodic&&r->count==1);cm_free(r);puts("Map serialization, legacy import, malformed input and trap metadata: PASS");}
+static void bedrock(void)
+{
+    base();
+    assert(cm_reserve(cmDocument,2));
+    CeSeat *seat = &ceSeats[0];
+    ce_property(seat,6,-1);
+    ce_property(seat,6,-1);
+    assert(!strcmp(ce_item_name(seat),"Bedrock"));
+    ce_add_cell(cmDocument,0,4,0,GRAY,seat->material,false,0,0);
+    ce_add_cell(cmDocument,1,4,0,BLUE,VOXEL_TYPE_SOLID,false,0,0);
+    assert(cm_write(cmDocument,"artifacts/creative-bedrock.map"));
+    CmMap *loaded = cm_read("artifacts/creative-bedrock.map");
+    assert(loaded && cm_apply(loaded,true));
+    int fixed = table_get_static_only(0,4,0);
+    assert(fixed>=0 && voxels[fixed].type==VOXEL_TYPE_BEDROCK);
+    assert(!ce_release_structure(fixed));
+    players[0].matter = 0;
+    assert(!melee_hit_voxels(&players[0],(Vector3){.25f,2.25f,-1},(Vector3){0,0,1},2));
+    assert(players[0].matter==0);
+    assert(activate_all_static_voxels(0));
+    assert(table_get_static_only(0,4,0)>=0 && table_get_static_only(1,4,0)<0);
+    assert(!activate_all_static_voxels(0));
+    cm_free(loaded);
+    puts("Bedrock placement, reload, resisted harvest and selective bulk activation: PASS");
+}
 static void editing(void){base();
  ce_property(&ceSeats[0],0,-1);
  assert(ce_edit(0,false));ce_commit();assert(cmDocument->count==27&&voxel_count==27);
@@ -313,7 +338,7 @@ static void seven_arches_firefight(void)
     };
     for (size_t i=0;i<sizeof(frame)/sizeof(frame[0]);++i) {
         int id=table_get_static_only(frame[i][0],frame[i][1],frame[i][2]);
-        assert(id>=0 && voxels[id].type==VOXEL_TYPE_STRUCTURAL);
+        assert(id>=0 && voxels[id].type==VOXEL_TYPE_BEDROCK);
     }
     int railing=table_get_static_only(21,9,26);
     assert(railing>=0 && voxels[railing].type==VOXEL_TYPE_SOLID);
@@ -351,8 +376,8 @@ static void seven_arches_firefight(void)
     ResetGame();
     spillway_enemy_crossings();
 
-    // A normal tether wake must hand the supported center span to the AMR solver.
-    int girder=table_get_static_only(0,6,28);
+    // Wake the side landing, then traverse both routes in the damaged map.
+    int girder=table_get_static_only(0,6,22);
     assert(girder>=0 && activate_static_voxel_for_tether(girder,0,ACTIVATION_TETHER_BELIEF));
     assert(amr_reconcile_body_registry());
     int coarse_frame_nodes=0;
@@ -363,7 +388,10 @@ static void seven_arches_firefight(void)
             ++coarse_frame_nodes;
     }
     assert(coarse_frame_nodes>0);
-    puts("Spillway service bridge wake engages coarse structural constraints: PASS");
+    assert(activate_static_voxel_for_tether(table_get_static_only(21,9,26),0,ACTIVATION_TETHER_BELIEF));
+    enemy_blast_terrain((EnemyCharge){.owner=0,.pos={2.75f,10.25f,-8.75f}});
+    walk_spillway();
+    puts("Spillway crossings after landing and rail activation and a crest blast: PASS");
 }
 
 static void sandbox(void){base();ce_play(0);assert(cmTesting&&ce.sandbox&&enemyLab&&ce.menu==7);int count=cmDocument->count;enemy_lab_spawn(4,ENEMY_TYPE_SWARMER,(Vector3){0,1,-6});assert(players[4].respawn_timer==0);ce_return();assert(!cmTesting&&!enemyLab&&cmDocument->count==count);puts("Sandbox enemy preview and restoration: PASS");}
@@ -376,4 +404,4 @@ static void scenes(void){base();weaponRenderingReady=weapon_renderer_init();char
  double times[90];for(int f=0;f<100;f++){double start=GetTime();ce_thumbnails();render_gameplay_view(screens,&rp,&rw,&rh,true);glFinish();if(f>=10)times[f-10]=(GetTime()-start)*1000;}for(int a=0;a<90;a++)for(int b=a+1;b<90;b++)if(times[b]<times[a]){double t=times[a];times[a]=times[b];times[b]=t;}printf("Editor %dm four-view: median %.3f ms, p95 %.3f ms\n",(int)cmDocument->width,times[45],times[85]);TakeScreenshot(scenario?"artifacts/creative-256-scene.png":"artifacts/creative-foundry-scene.png");assert(activePlayers==4);}
  for(int i=0;i<rp;i++)UnloadRenderTexture(screens[i]);character_renderer_shutdown();weapon_renderer_shutdown();shutdown_world_visuals();}
 static void captures(void){base();ceSeats[0].panel=1;for(int size=0;size<2;size++){int w=size?640:1280,h=size?360:720;RenderTexture2D rt=LoadRenderTexture(w,h);BeginTextureMode(rt);ClearBackground(DARKGRAY);ce_hud(0,w,h);EndTextureMode();Image im=LoadImageFromTexture(rt.texture);ImageFlipVertical(&im);ExportImage(im,size?"artifacts/creative-four-player.png":"artifacts/creative-full.png");UnloadImage(im);UnloadRenderTexture(rt);}}
-int main(int argc,char **argv){SetLoggingEnabled(false);SetTraceLogLevel(LOG_WARNING);SetConfigFlags(FLAG_WINDOW_HIDDEN);InitWindow(1280,720,"Creative tests");MakeDirectory("artifacts");if(argc>1){if(!strcmp(argv[1],"seven-arches")){seven_arches_firefight();CloseWindow();return 0;}if(!strcmp(argv[1],"bench")){scenes();ce_shutdown();CloseWindow();return 0;}return lan(!strcmp(argv[1],"host"));}landmark_tours();physics_button();files();editing();templates();gameplay();custom_trap();object_moves();controls();file_menu();sandbox();captures();ce_shutdown();clear_world_voxels();CloseWindow();puts("Creative regression tests passed");return 0;}
+int main(int argc,char **argv){SetLoggingEnabled(false);SetTraceLogLevel(LOG_WARNING);SetConfigFlags(FLAG_WINDOW_HIDDEN);InitWindow(1280,720,"Creative tests");MakeDirectory("artifacts");if(argc>1){if(!strcmp(argv[1],"seven-arches")){seven_arches_firefight();CloseWindow();return 0;}if(!strcmp(argv[1],"bench")){scenes();ce_shutdown();CloseWindow();return 0;}return lan(!strcmp(argv[1],"host"));}landmark_tours();physics_button();files();bedrock();editing();templates();gameplay();custom_trap();object_moves();controls();file_menu();sandbox();captures();ce_shutdown();clear_world_voxels();CloseWindow();puts("Creative regression tests passed");return 0;}

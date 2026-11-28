@@ -200,7 +200,7 @@ static float enemy_knockback_scale(int i) {
 }
 static bool enemy_scrap_eligible(int v,int i) {
     Voxel *x=&voxels[v];
-    if(!x->simulate || x->isBullet || x->goliathProjectile || !voxel_type_is_solid(x->type) || tetherTag[v]>0 || tetherHoldClusterTag[v]>0 || enemy_equipment_owner(v)>=0 ||
+    if(!x->simulate || x->isBullet || x->goliathProjectile || !voxel_type_is_movable_solid(x->type) || tetherTag[v]>0 || tetherHoldClusterTag[v]>0 || enemy_equipment_owner(v)>=0 ||
        get_goliath_owner_of_voxel(v)>=0 || v_length(x->vel)>1.0f || x->rest_edge>VOXEL_SIZE*1.1f) return false;
     return v_length(world_delta(x->pos,players[i].pos))<=16;
 }
@@ -246,12 +246,12 @@ static void enemy_blast_terrain_with_cover(EnemyCharge c,const RocketBlastCover 
     static UnitVoxelBuffer shell;unit_voxel_buffer_clear(&shell);
     for(int v=0;v<voxel_count && shell.count<VOXEL_ACTIVATION_UNIT_BUDGET;v++) {
         Voxel *x=&voxels[v];float distance=v_length(world_delta(x->pos,c.pos));
-        if(!x->simulate && voxel_type_is_solid(x->type) && distance>=2 && distance<4 && !rocket_cover_blocks(cover,x->pos,x->identity,-1))
+        if(!x->simulate && voxel_type_is_movable_solid(x->type) && distance>=2 && distance<4 && !rocket_cover_blocks(cover,x->pos,x->identity,-1))
             unit_voxel_buffer_push_payload(&shell,x->gx,x->gy,x->gz,x->color,x->type,false,v,x->debugClusterTag,c.owner);
     }
     remove_buffered_static_voxels(&shell);emit_unit_voxels_from_units(&shell,false,true,-1);
     init_static_hash();rebuild_voxel_hash();
-    for(int v=voxel_count-1;v>=0;v--)if(v_length(world_delta(voxels[v].pos,c.pos))<2 && !rocket_cover_blocks(cover,voxels[v].pos,voxels[v].identity,-1) && enemy_equipment_owner(v)<0 && !go_shield_hit(v,0))remove_voxel_index(v);
+    for(int v=voxel_count-1;v>=0;v--)if(voxels[v].type!=VOXEL_TYPE_BEDROCK && v_length(world_delta(voxels[v].pos,c.pos))<2 && !rocket_cover_blocks(cover,voxels[v].pos,voxels[v].identity,-1) && enemy_equipment_owner(v)<0 && !go_shield_hit(v,0))remove_voxel_index(v);
     int stamp=++particle_sync_stamp;
     for(int v=0;v<voxel_count;v++) {
         Voxel *x=&voxels[v];float distance=v_length(world_delta(x->pos,c.pos));
@@ -290,13 +290,13 @@ static void enemy_stock_scrap(bool initial) {
     }
 }
 static bool enemy_payload(int i,int v,int *count,Vector3 *center,Vector3 *extent) {
-    if(v<0 || v>=voxel_count || !voxels[v].simulate || voxels[v].isBullet || !voxel_type_is_solid(voxels[v].type) || enemy_equipment_owner(v)>=0)return false;
+    if(v<0 || v>=voxel_count || !voxels[v].simulate || voxels[v].isBullet || !voxel_type_is_movable_solid(voxels[v].type) || enemy_equipment_owner(v)>=0)return false;
     int n=build_glue_cluster_indices(v,glueClusterIndices);
     if(n<8 || n>ENEMY_LOB_MAX_VOXELS)return false;
     Vector3 lo={1e6f,1e6f,1e6f},hi={-1e6f,-1e6f,-1e6f};*center=(Vector3){0};
     for(int k=0;k<n;k++) {
         int id=glueClusterIndices[k];Voxel *x=&voxels[id];
-        if(!x->simulate || !voxel_type_is_solid(x->type) || x->isBullet || enemy_equipment_owner(id)>=0 ||
+        if(!x->simulate || !voxel_type_is_movable_solid(x->type) || x->isBullet || enemy_equipment_owner(id)>=0 ||
             (tetherTag[id]>0 && tetherTag[id]!=i+1) || (tetherHoldClusterTag[id]>0 && tetherHoldClusterTag[id]!=i+1))return false;
         if(!players[i].tetherHolding && (x->goliathProjectile || v_length(x->vel)>1))return false;
         *center=v_add(*center,x->pos);
@@ -318,7 +318,7 @@ static int enemy_extract_payload(int owner,int seed) {
         for(int side=0;side<2;side++)for(int step=1;step<=3;step++){
             int cell[3]={origin.gx,origin.gy,origin.gz};cell[axis]+=(side?1:-1)*step;
             int part=table_get_static_only(cell[0],cell[1],cell[2]);
-            if(part<0 || !voxel_type_is_solid(voxels[part].type) || voxels[part].pendingActivation)break;
+            if(part<0 || !voxel_type_is_movable_solid(voxels[part].type) || voxels[part].pendingActivation)break;
             ends[side]=step;
         }
         int min=seedCell[axis]-ends[0],max=seedCell[axis]+ends[1];
@@ -331,7 +331,7 @@ static int enemy_extract_payload(int owner,int seed) {
     while(head<tail){
         int x=queue[head][0],y=queue[head][1],z=queue[head++][2];
         int v=table_get_static_only(x,y,z);
-        if(v<0 || !voxel_type_is_solid(voxels[v].type) || voxels[v].pendingActivation || voxels[v].rest_edge>VOXEL_SIZE+.001f)continue;
+        if(v<0 || !voxel_type_is_movable_solid(voxels[v].type) || voxels[v].pendingActivation || voxels[v].rest_edge>VOXEL_SIZE+.001f)continue;
         Voxel *part=&voxels[v];
         unit_voxel_buffer_push_payload(&units,x,y,z,part->color,part->type,false,v,part->debugClusterTag,owner);
         for(int d=0;d<6;d++){
@@ -365,14 +365,14 @@ static bool enemy_payload_reachable(int owner,int v) {
 static uint64_t enemy_find_payload(int i) {
     float best=20;uint64_t found=0;
     if(players[i].enemyType==ENEMY_TYPE_LOBBER && enemySpecial[i].payloadFallback<=0)for(int v=0;v<voxel_count;v++){
-        Voxel *x=&voxels[v];if(x->simulate || !voxel_type_is_solid(x->type) || x->pendingActivation || x->rest_edge>VOXEL_SIZE+.001f)continue;
+        Voxel *x=&voxels[v];if(x->simulate || !voxel_type_is_movable_solid(x->type) || x->pendingActivation || x->rest_edge>VOXEL_SIZE+.001f)continue;
         float d=v_length(world_delta(x->pos,players[i].pos));
         if(d<best){found=x->identity;best=d;}
     }
     if(found)return found;
     static unsigned visited[MAX_VOXELS],stamp; if(!++stamp){memset(visited,0,sizeof(visited));stamp=1;}
     for(int v=0;v<voxel_count;v++) {
-        if(visited[v]==stamp || !voxels[v].simulate || !voxel_type_is_solid(voxels[v].type) || voxels[v].isBullet)continue;
+        if(visited[v]==stamp || !voxels[v].simulate || !voxel_type_is_movable_solid(voxels[v].type) || voxels[v].isBullet)continue;
         float d=v_length(world_delta(voxels[v].pos,players[i].pos));if(d>=best)continue;
         int members=build_glue_cluster_indices(v,glueClusterIndices);
         for(int k=0;k<members;k++)visited[glueClusterIndices[k]]=stamp;

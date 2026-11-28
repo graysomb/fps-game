@@ -35,7 +35,7 @@ static void ce_normalize_traps(void){for(int t=cmDocument->trapCount;t>=1;t--){b
 static void ce_commit(void){ce_normalize_traps();qsort(cmDocument->cells,cmDocument->count,sizeof(CmCell),cm_compare);ce.dirty=true;ce_history();}
 static void ce_undo(int seat,bool redo){for(int i=0;i<4;i++)if(ceSeats[i].stroke){ce_commit();ceSeats[i].stroke=false;}int next=ce.cursor+(redo?1:-1);if(next<1||next>ce.historyCount)return;CmMap *m=cm_clone(ce.history[next-1]);if(!m)return;cm_free(cmDocument);cmDocument=m;ce.cursor=next;for(int n=0;n<4;n++)ceSeats[n].objectKind=0;cm_apply(m,true);ce.dirty=true;ce_notice(TextFormat("P%d %s shared edit history",seat+1,redo?"redid":"undid"));}
 static const struct {int type;const char *name;} ceMaterials[]={
- {VOXEL_TYPE_SOLID,"Solid"}, {1,"Fluid"}, {VOXEL_TYPE_STRUCTURAL,"Structural"}
+ {VOXEL_TYPE_SOLID,"Solid"}, {1,"Fluid"}, {VOXEL_TYPE_BEDROCK,"Bedrock"}, {VOXEL_TYPE_STRUCTURAL,"Structural"}
 };
 enum {CE_MATERIAL_COUNT=sizeof(ceMaterials)/sizeof(*ceMaterials)};
 static int ce_material_index(int material){
@@ -77,13 +77,14 @@ static bool ce_release_structure(int first){
  static const int offsets[6][3]={{1,0,0},{-1,0,0},{0,1,0},{0,-1,0},{0,0,1},{0,0,-1}};
  cells.count=0;
  Voxel *v=&voxels[first];
+ if(!voxel_type_is_movable_solid(v->type))return false;
  unit_voxel_buffer_push(&cells,v->gx,v->gy,v->gz,v->color,v->type,false,first,0,-1);
  seen[first]=true;
  for(int head=0;head<cells.count;head++){
   UnitVoxelSeed *seed=&cells.voxels[head];
   for(int d=0;d<6;d++){
    int id=table_get_static_only(seed->gx+offsets[d][0],seed->gy+offsets[d][1],seed->gz+offsets[d][2]);
-   if(id<0||seen[id]||!voxel_type_is_solid(voxels[id].type))continue;
+   if(id<0||seen[id]||!voxel_type_is_movable_solid(voxels[id].type))continue;
    seen[id]=true;
    v=&voxels[id];
    unit_voxel_buffer_push(&cells,v->gx,v->gy,v->gz,v->color,v->type,false,id,0,-1);
@@ -108,7 +109,7 @@ static void ce_toggle_physics(int seat){
  if(ce.physicsPreview){ce_reset_physics();return;}
  Player *p=&players[seat];
  VoxelHit hit;
- if(!first_voxel_hit_detailed((Ray){p->pos,player_forward(p)},cmDocument->width*2,-1,true,&hit)||!voxel_type_is_solid(voxels[hit.id].type)){
+ if(!first_voxel_hit_detailed((Ray){p->pos,player_forward(p)},cmDocument->width*2,-1,true,&hit)||!voxel_type_is_movable_solid(voxels[hit.id].type)){
   ce_notice("Aim at a solid structure");return;
  }
  bool released=false,trap=false;
@@ -163,9 +164,9 @@ static bool ce_edit(int i,bool erase){
    int t=++m->trapCount;s->trap=t;unsigned seed=0x12345u+t*9781u;m->seeds[t-1]=seed;int first=-1;
    bool crackMask[64][64]={0};foundry_crack_path(crackMask,0,30,32,32,&seed);foundry_crack_path(crackMask,32,32,63,30,&seed);foundry_crack_path(crackMask,32,32,12,63,&seed);foundry_crack_path(crackMask,32,32,52,0,&seed);
    float minx=fminf(s->a.x,s->b.x),miny=fminf(s->a.y,s->b.y),spanx=fmaxf(VOXEL_SIZE,fabsf(s->b.x-s->a.x)),spany=fmaxf(VOXEL_SIZE,fabsf(s->b.y-s->a.y));
-   for(int n=0;n<m->count;n++){CmCell *c=&m->cells[n];if(!ce_in_box(*c,s->a,s->b))continue;if(first<0)first=n;c->trap=t;c->flags=CM_BODY;if(!voxel_type_is_solid(c->material))c->material=VOXEL_TYPE_SOLID;int u=clampi((int)roundf(((c->x+.5f)*VOXEL_SIZE-minx)/spanx*63),0,63),v=clampi((int)roundf(((c->y+.5f)*VOXEL_SIZE-miny)/spany*63),0,63);bool crack=false;int pad=(int)ceilf(32*VOXEL_SIZE/fminf(spanx,spany));for(int x=clampi(u-pad,0,63);x<=clampi(u+pad,0,63);x++)for(int y=clampi(v-pad,0,63);y<=clampi(v+pad,0,63);y++)crack|=crackMask[x][y];if(crack){c->flags=CM_REMOVE|CM_TRIGGER;c->color=ORANGE;}}
+   for(int n=0;n<m->count;n++){CmCell *c=&m->cells[n];if(!ce_in_box(*c,s->a,s->b))continue;if(first<0)first=n;c->trap=t;c->flags=CM_BODY;if(!voxel_type_is_movable_solid(c->material))c->material=VOXEL_TYPE_SOLID;int u=clampi((int)roundf(((c->x+.5f)*VOXEL_SIZE-minx)/spanx*63),0,63),v=clampi((int)roundf(((c->y+.5f)*VOXEL_SIZE-miny)/spany*63),0,63);bool crack=false;int pad=(int)ceilf(32*VOXEL_SIZE/fminf(spanx,spany));for(int x=clampi(u-pad,0,63);x<=clampi(u+pad,0,63);x++)for(int y=clampi(v-pad,0,63);y<=clampi(v+pad,0,63);y++)crack|=crackMask[x][y];if(crack){c->flags=CM_REMOVE|CM_TRIGGER;c->color=ORANGE;}}
    if(first>=0){m->cells[first].flags=CM_REMOVE|CM_TRIGGER;m->cells[first].color=ORANGE;for(int n=m->count-1;n>=0;n--)if(n!=first&&m->cells[n].trap==t){m->cells[n].flags=CM_BODY;m->cells[n].color=creative_block_palette(s->color);break;}}
-  }else {if(s->trap<1||s->trap>m->trapCount){ce_notice("Choose a trap in Properties");return false;}CmCell key={.x=floorf(at.x/VOXEL_SIZE),.y=floorf(at.y/VOXEL_SIZE),.z=floorf(at.z/VOXEL_SIZE)};CmCell *c=bsearch(&key,m->cells,m->count,sizeof(CmCell),cm_compare);if(!c)return false;if(c->trap&&c->trap!=s->trap)return false;c->trap=s->trap;if(!voxel_type_is_solid(c->material))c->material=VOXEL_TYPE_SOLID;c->flags=s->item==2?CM_REMOVE|CM_TRIGGER:CM_BODY;c->color=s->item==2?ORANGE:creative_block_palette(s->color);}
+  }else {if(s->trap<1||s->trap>m->trapCount){ce_notice("Choose a trap in Properties");return false;}CmCell key={.x=floorf(at.x/VOXEL_SIZE),.y=floorf(at.y/VOXEL_SIZE),.z=floorf(at.z/VOXEL_SIZE)};CmCell *c=bsearch(&key,m->cells,m->count,sizeof(CmCell),cm_compare);if(!c)return false;if(c->trap&&c->trap!=s->trap)return false;c->trap=s->trap;if(!voxel_type_is_movable_solid(c->material))c->material=VOXEL_TYPE_SOLID;c->flags=s->item==2?CM_REMOVE|CM_TRIGGER:CM_BODY;c->color=s->item==2?ORANGE:creative_block_palette(s->color);}
   ce_refresh();return true;
  }
  // Terrain brush: batch the document change, then update only affected runtime cells.

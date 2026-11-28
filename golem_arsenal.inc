@@ -101,7 +101,7 @@ static bool go_arsenal_grab(void){
     size_t count = 0;
     for (int v = 0; v < voxel_count; ++v) {
         Voxel *x = &voxels[v];
-        if (x->golemOwned || x->isBullet || !voxel_type_is_solid(x->type)) continue;
+        if (x->golemOwned || x->isBullet || !voxel_type_is_movable_solid(x->type)) continue;
         float distance = Vector3Distance(origin, x->pos);
         if (distance > GOLD_TETHER_RANGE || distance < 1 || go_held(v)) continue;
         float score = x->rest_volume - distance * .01f;
