@@ -29,7 +29,7 @@ static void foundry_trap_release(int n) {
     for(int z=t->z0;z<=t->z1;z++)for(int y=t->fourPosts?t->ry+1:t->y0;y<=t->y1;y++)for(int x=t->x0;x<=t->x1;x++) {
         if(!foundry_trap_contains(t,x,y,z))continue;
         int id=table_get_static_only(x,y,z);
-        if(id>=0)unit_voxel_buffer_push_payload(&buffer,x,y,z,voxels[id].color,0,false,id,0,t->owner);
+        if(id>=0)unit_voxel_buffer_push_payload(&buffer,x,y,z,voxels[id].color,voxels[id].type,false,id,0,t->owner);
     }
     for(int k=0;k<t->originalCount;k++){const Voxel *v=&t->original[k];if(t->explicitCells ? !(foundry_explicit_flags(t,v->gx,v->gy,v->gz)&2) : (!foundry_trap_trigger(t,v->gx,v->gy,v->gz) && !(t->fourPosts && v->gy>=t->ry && v->gy<t->y0)))continue;
         int release=table_get_static_only(v->gx,v->gy,v->gz);
@@ -38,7 +38,7 @@ static void foundry_trap_release(int n) {
     // A blast may have activated orange supports before the linked release.
     if(t->fourPosts || foundry_fractured(t))for(int id=voxel_count-1;id>=0;id--){
         Voxel *v=&voxels[id];
-        if(v->simulate && !v->isBullet && v->type==0 &&
+        if(v->simulate && !v->isBullet && voxel_type_is_solid(v->type) &&
            ((t->explicitCells ? (foundry_explicit_flags(t,v->orig_min_gx,v->orig_min_gy,v->orig_min_gz)&2) : (foundry_fractured(t) && foundry_trap_trigger(t,v->orig_min_gx,v->orig_min_gy,v->orig_min_gz))) ||
            (t->fourPosts && v->orig_min_gy>=t->ry && v->orig_min_gy<t->y0 &&
            (v->orig_min_gx==t->x0 || v->orig_min_gx==t->x1) &&
@@ -49,7 +49,7 @@ static void foundry_trap_release(int n) {
     remove_buffered_static_voxels(&buffer);
     for(int k=0;k<buffer.count;k++) {
         UnitVoxelSeed *s=&buffer.voxels[k];
-        int id=addVoxel((s->gx+.5f)*VOXEL_SIZE,(s->gy+.5f)*VOXEL_SIZE,(s->gz+.5f)*VOXEL_SIZE,false,true,s->color,0);
+        int id=addVoxel((s->gx+.5f)*VOXEL_SIZE,(s->gy+.5f)*VOXEL_SIZE,(s->gz+.5f)*VOXEL_SIZE,false,true,s->color,s->type);
         if(id<0)continue;
         Voxel *v=&voxels[id];v->foundryTrapId=n+1;v->owner=v->activator=t->owner;
         v->restorationQueued=s->restorationQueued;v->restorationDeadlineFrame=s->restorationDeadlineFrame;
@@ -60,7 +60,7 @@ static void foundry_trap_release(int n) {
     int members[FOUNDRY_TRAP_PAYLOAD],count=0;
     for(int id=0;id<voxel_count;id++) {
         Voxel *v=&voxels[id];
-        if(!v->simulate || v->isBullet || v->type || !foundry_trap_contains(t,v->orig_min_gx,v->orig_min_gy,v->orig_min_gz))continue;
+        if(!v->simulate || v->isBullet || !voxel_type_is_solid(v->type) || !foundry_trap_contains(t,v->orig_min_gx,v->orig_min_gy,v->orig_min_gz))continue;
         if(count>=FOUNDRY_TRAP_PAYLOAD)break;
         v->foundryTrapId=n+1;v->owner=v->activator=t->owner;members[count++]=id;
         for(int f=0;f<6;f++) {

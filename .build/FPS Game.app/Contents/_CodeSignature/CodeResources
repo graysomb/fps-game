@@ -16,6 +16,10 @@
 		<data>
 		Lz3v4KeTxC4OZe2qgCCLZWs2zTY=
 		</data>
+		<key>Resources/controls.cfg</key>
+		<data>
+		CtRPfQVQy49+OQuKzs3ERrqxAwM=
+		</data>
 		<key>Resources/game_song.mp3</key>
 		<data>
 		aMlqL9l+Xdgs72wqhoGkaj9RvBg=
@@ -198,11 +202,11 @@
 		</data>
 		<key>Resources/shaders/pbd/pbd_pipeline.comp</key>
 		<data>
-		DhjsxX9liQqsomnrWWCxMW4d6Ho=
+		IWKdfALv6thmDyS/3+DFNwxcj/M=
 		</data>
 		<key>Resources/shaders/pbd/pbd_pipeline.metal</key>
 		<data>
-		Hg3W6H5Mz+913R3/gVyjxXz51zM=
+		ZLtNx0XsnW4r3c5Fu2lYcbX5UPo=
 		</data>
 		<key>Resources/shaders/regeneration.frag</key>
 		<data>
@@ -366,19 +370,19 @@
 		<dict>
 			<key>cdhash</key>
 			<data>
-			GW06xzKfc71AOrY/2KCiJ2kccvk=
+			/bbAi8uLBJ15nSankAAgeyGIL1o=
 			</data>
 			<key>requirement</key>
-			<string>cdhash H"196d3ac7329f73bd403ab63fd8a0a227691c72f9"</string>
+			<string>cdhash H"fdb6c08bcb8b049d799d26a79000207b21882f5a"</string>
 		</dict>
 		<key>MacOS/fps_ray_gpu</key>
 		<dict>
 			<key>cdhash</key>
 			<data>
-			1Lbp6ke8POuOsw3uCOHWFIxfQNg=
+			mPM2IYjUFp+4c/gXLdcV8vrSe1g=
 			</data>
 			<key>requirement</key>
-			<string>cdhash H"d4b6e9ea47bc3ceb8eb30dee08e1d6148c5f40d8"</string>
+			<string>cdhash H"98f3362188d4169fb873f8172dd715f2fad27b58"</string>
 		</dict>
 		<key>MacOS/game_song.mp3</key>
 		<dict>
@@ -408,6 +412,13 @@
 			<key>hash2</key>
 			<data>
 			q/v+2/SSgKcgUbx+jaDpRIK794ri8xPEpanC5Gfqtrs=
+			</data>
+		</dict>
+		<key>Resources/controls.cfg</key>
+		<dict>
+			<key>hash2</key>
+			<data>
+			9OP41RZW2dSWY0pHbs4AuYrpL8x9XwN6XYV4xBKLko8=
 			</data>
 		</dict>
 		<key>Resources/game_song.mp3</key>
@@ -722,14 +733,14 @@
 		<dict>
 			<key>hash2</key>
 			<data>
-			Wyqn1+AUyRylecxblEHJVacc61ojlDrEgaiOMkmBdWM=
+			6LfXogsUkdnQt92DihlCWku4AfraonGk2wwka9BS0zQ=
 			</data>
 		</dict>
 		<key>Resources/shaders/pbd/pbd_pipeline.metal</key>
 		<dict>
 			<key>hash2</key>
 			<data>
-			hPv2ivvnAlOEEqiWMahQSTyjzCCbm+WDljIWM5rtbV8=
+			W7zqxwoAnThRxdP7vikOp204udRw0JjY4sk+EuZF0hA=
 			</data>
 		</dict>
 		<key>Resources/shaders/regeneration.frag</key>

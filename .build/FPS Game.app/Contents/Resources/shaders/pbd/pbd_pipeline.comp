@@ -185,6 +185,8 @@ const uint AMR_FORCE_REFINED = 1u << 10u;
 const uint AMR_PARTIAL_EMBEDDED = 1u << 11u;
 const uint AMR_REFINEMENT_FLOOR = 1u << 12u;
 const uint AMR_BODY_MEMBER = 1u << 13u;
+const uint AMR_STRUCTURAL = 1u << 14u;
+const uint AMR_MIXED = 1u << 15u;
 const uint AMR_REAL_MASK_SHIFT = 16u;
 const uint AMR_DECISION_REFINE = 1u;
 const uint AMR_DECISION_COARSEN = 2u;
@@ -504,7 +506,7 @@ void solveVgs(uint stage, bool hierarchyNode) {
     float vgsAlpha = uVgsAlpha;
     float vgsBeta = v.rest_shape.w > 0.0 ? v.rest_shape.w : uVgsBeta;
     float vgsVolume = uVgsVolume;
-    if (hierarchyNode) {
+    if (hierarchyNode && (v.lifecycle.w & AMR_STRUCTURAL) == 0u) {
         float restEdge = v.pos_rest_edge.w;
         float sizeRatio = clamp(uParticleHashStep / restEdge, 0.0, 1.0);
         float strengthScale = sizeRatio * sizeRatio;
@@ -740,7 +742,7 @@ void gatherBreakMask(uint gid) {
     }
     VoxelState v = voxel[voxelId];
     if (v.flags.x == 0 || v.flags.w == 0 || v.flags.y != 0 ||
-        v.flags.z != 0 || (v.lifecycle.w & 0x80000000u) != 0u || v.pos_rest_edge.w <= 0.0) {
+        v.flags.z != 0 || (v.lifecycle.w & (0x80000000u | AMR_MIXED)) != 0u || v.pos_rest_edge.w <= 0.0) {
         voxel[voxelId] = v; return;
     }
     for (int i=0; i<8; ++i) {
@@ -963,8 +965,10 @@ uint amrRealMask(VoxelState v) {
     return (v.lifecycle.w >> AMR_REAL_MASK_SHIFT) & 0xffu;
 }
 bool amrPartial(VoxelState v){return (v.lifecycle.w&AMR_PARTIAL_EMBEDDED)!=0u;}
-bool amrRepresented(VoxelState v){return (amrOccupancy(v)==2u||amrPartial(v))&&
-    amrRealMask(v)==0xffu;}
+bool amrRepresented(VoxelState v) {
+    return (v.lifecycle.w & AMR_MIXED) == 0u &&
+           (amrOccupancy(v) == 2u || amrPartial(v)) && amrRealMask(v) == 0xffu;
+}
 uint partialNodeBase(uint stage){return (stage-uint(uVoxelCount))*PARTIAL_NODE_WORDS;}
 uint partialRelationBase(uint relation){return amrControl.hierarchy_count*PARTIAL_NODE_WORDS+
     relation*PARTIAL_REL_WORDS;}

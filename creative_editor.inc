@@ -34,9 +34,20 @@ static void ce_history(void){
 static void ce_normalize_traps(void){for(int t=cmDocument->trapCount;t>=1;t--){bool exists=false;for(int n=0;n<cmDocument->count;n++)exists|=cmDocument->cells[n].trap==t;if(exists)continue;for(int n=0;n<cmDocument->count;n++)if(cmDocument->cells[n].trap>t)cmDocument->cells[n].trap--;memmove(cmDocument->seeds+t-1,cmDocument->seeds+t,(cmDocument->trapCount-t)*sizeof(unsigned));cmDocument->trapCount--;}}
 static void ce_commit(void){ce_normalize_traps();qsort(cmDocument->cells,cmDocument->count,sizeof(CmCell),cm_compare);ce.dirty=true;ce_history();}
 static void ce_undo(int seat,bool redo){for(int i=0;i<4;i++)if(ceSeats[i].stroke){ce_commit();ceSeats[i].stroke=false;}int next=ce.cursor+(redo?1:-1);if(next<1||next>ce.historyCount)return;CmMap *m=cm_clone(ce.history[next-1]);if(!m)return;cm_free(cmDocument);cmDocument=m;ce.cursor=next;for(int n=0;n<4;n++)ceSeats[n].objectKind=0;cm_apply(m,true);ce.dirty=true;ce_notice(TextFormat("P%d %s shared edit history",seat+1,redo?"redid":"undid"));}
-static int ce_item_count(int tool){const int c[]={2,9,6,4,4,7,1,5};return c[clampi(tool,0,7)];}
+static const struct {int type;const char *name;} ceMaterials[]={
+ {VOXEL_TYPE_SOLID,"Solid"}, {1,"Fluid"}, {VOXEL_TYPE_STRUCTURAL,"Structural"}
+};
+enum {CE_MATERIAL_COUNT=sizeof(ceMaterials)/sizeof(*ceMaterials)};
+static int ce_material_index(int material){
+ for(int i=0;i<CE_MATERIAL_COUNT;i++)if(ceMaterials[i].type==material)return i;
+ return 0;
+}
+static int ce_next_material(int material,int delta){
+ return ceMaterials[(ce_material_index(material)+delta+CE_MATERIAL_COUNT)%CE_MATERIAL_COUNT].type;
+}
+static int ce_item_count(int tool){const int c[]={CE_MATERIAL_COUNT,9,6,4,4,7,1,5};return c[clampi(tool,0,7)];}
 static int ce_pickup(CeSeat *s){return s->tool==1?ceWeapons[s->item%9]:s->tool==2?ceUpgrades[s->item%6]:ceSupplies[s->item%4];}
-static const char *ce_item_name(CeSeat *s){if(s->tool==0)return s->material?"Fluid":"Solid";if(s->tool<4)return pickup_type_label(ce_pickup(s));if(s->tool==4)return ceSpawns[s->item%4];if(s->tool==5){static const char *n[]={"Select trap region","Generate branching crack","Paint removed + trigger cells","Paint body cells","Drop slab preset","Cracked pillar preset","Cracked bay preset"};return n[s->item%7];}if(s->tool==6)return "Duck home";static const char *n[]={"Select two corners","Move selection here","Copy selection here","Rotate 90 degrees","Delete selection"};return n[s->item%5];}
+static const char *ce_item_name(CeSeat *s){if(s->tool==0)return ceMaterials[ce_material_index(s->material)].name;if(s->tool<4)return pickup_type_label(ce_pickup(s));if(s->tool==4)return ceSpawns[s->item%4];if(s->tool==5){static const char *n[]={"Select trap region","Generate branching crack","Paint removed + trigger cells","Paint body cells","Drop slab preset","Cracked pillar preset","Cracked bay preset"};return n[s->item%7];}if(s->tool==6)return "Duck home";static const char *n[]={"Select two corners","Move selection here","Copy selection here","Rotate 90 degrees","Delete selection"};return n[s->item%5];}
 static Vector3 ce_target(int i){CeSeat *s=&ceSeats[i];Player *p=&players[i];if(s->previewValid&&Vector3Equals(s->lastPos,p->pos)&&s->lastYaw==p->yaw&&s->lastPitch==p->pitch)return s->preview;
  Ray ray={p->pos,player_forward(p)};VoxelHit h;Vector3 at=v_add(p->pos,v_mul(ray.direction,s->distance));if(first_voxel_hit_detailed(ray,s->distance,-1,true,&h))at=v_add((Vector3){(h.x+.5f)*VOXEL_SIZE,(h.y+.5f)*VOXEL_SIZE,(h.z+.5f)*VOXEL_SIZE},v_mul(h.normal,s->tool==0?VOXEL_SIZE:0));else if(ray.direction.y<-.001f){float t=-p->pos.y/ray.direction.y;if(t>=0&&t<s->distance)at=v_add(p->pos,v_mul(ray.direction,t));}
  at=world_wrap(at);at.x=(floorf(at.x/VOXEL_SIZE)+.5f)*VOXEL_SIZE;at.y=fmaxf(.25f,(floorf(at.y/VOXEL_SIZE)+.5f)*VOXEL_SIZE);at.z=(floorf(at.z/VOXEL_SIZE)+.5f)*VOXEL_SIZE;s->lastPos=p->pos;s->lastYaw=p->yaw;s->lastPitch=p->pitch;s->preview=at;s->previewValid=true;return at;
@@ -72,7 +83,7 @@ static bool ce_release_structure(int first){
   UnitVoxelSeed *seed=&cells.voxels[head];
   for(int d=0;d<6;d++){
    int id=table_get_static_only(seed->gx+offsets[d][0],seed->gy+offsets[d][1],seed->gz+offsets[d][2]);
-   if(id<0||seen[id]||voxels[id].type!=0)continue;
+   if(id<0||seen[id]||!voxel_type_is_solid(voxels[id].type))continue;
    seen[id]=true;
    v=&voxels[id];
    unit_voxel_buffer_push(&cells,v->gx,v->gy,v->gz,v->color,v->type,false,id,0,-1);
@@ -97,7 +108,7 @@ static void ce_toggle_physics(int seat){
  if(ce.physicsPreview){ce_reset_physics();return;}
  Player *p=&players[seat];
  VoxelHit hit;
- if(!first_voxel_hit_detailed((Ray){p->pos,player_forward(p)},cmDocument->width*2,-1,true,&hit)||voxels[hit.id].type!=0){
+ if(!first_voxel_hit_detailed((Ray){p->pos,player_forward(p)},cmDocument->width*2,-1,true,&hit)||!voxel_type_is_solid(voxels[hit.id].type)){
   ce_notice("Aim at a solid structure");return;
  }
  bool released=false,trap=false;
@@ -152,9 +163,9 @@ static bool ce_edit(int i,bool erase){
    int t=++m->trapCount;s->trap=t;unsigned seed=0x12345u+t*9781u;m->seeds[t-1]=seed;int first=-1;
    bool crackMask[64][64]={0};foundry_crack_path(crackMask,0,30,32,32,&seed);foundry_crack_path(crackMask,32,32,63,30,&seed);foundry_crack_path(crackMask,32,32,12,63,&seed);foundry_crack_path(crackMask,32,32,52,0,&seed);
    float minx=fminf(s->a.x,s->b.x),miny=fminf(s->a.y,s->b.y),spanx=fmaxf(VOXEL_SIZE,fabsf(s->b.x-s->a.x)),spany=fmaxf(VOXEL_SIZE,fabsf(s->b.y-s->a.y));
-   for(int n=0;n<m->count;n++){CmCell *c=&m->cells[n];if(!ce_in_box(*c,s->a,s->b))continue;if(first<0)first=n;c->trap=t;c->flags=CM_BODY;c->material=0;int u=clampi((int)roundf(((c->x+.5f)*VOXEL_SIZE-minx)/spanx*63),0,63),v=clampi((int)roundf(((c->y+.5f)*VOXEL_SIZE-miny)/spany*63),0,63);bool crack=false;int pad=(int)ceilf(32*VOXEL_SIZE/fminf(spanx,spany));for(int x=clampi(u-pad,0,63);x<=clampi(u+pad,0,63);x++)for(int y=clampi(v-pad,0,63);y<=clampi(v+pad,0,63);y++)crack|=crackMask[x][y];if(crack){c->flags=CM_REMOVE|CM_TRIGGER;c->color=ORANGE;}}
+   for(int n=0;n<m->count;n++){CmCell *c=&m->cells[n];if(!ce_in_box(*c,s->a,s->b))continue;if(first<0)first=n;c->trap=t;c->flags=CM_BODY;if(!voxel_type_is_solid(c->material))c->material=VOXEL_TYPE_SOLID;int u=clampi((int)roundf(((c->x+.5f)*VOXEL_SIZE-minx)/spanx*63),0,63),v=clampi((int)roundf(((c->y+.5f)*VOXEL_SIZE-miny)/spany*63),0,63);bool crack=false;int pad=(int)ceilf(32*VOXEL_SIZE/fminf(spanx,spany));for(int x=clampi(u-pad,0,63);x<=clampi(u+pad,0,63);x++)for(int y=clampi(v-pad,0,63);y<=clampi(v+pad,0,63);y++)crack|=crackMask[x][y];if(crack){c->flags=CM_REMOVE|CM_TRIGGER;c->color=ORANGE;}}
    if(first>=0){m->cells[first].flags=CM_REMOVE|CM_TRIGGER;m->cells[first].color=ORANGE;for(int n=m->count-1;n>=0;n--)if(n!=first&&m->cells[n].trap==t){m->cells[n].flags=CM_BODY;m->cells[n].color=creative_block_palette(s->color);break;}}
-  }else {if(s->trap<1||s->trap>m->trapCount){ce_notice("Choose a trap in Properties");return false;}CmCell key={.x=floorf(at.x/VOXEL_SIZE),.y=floorf(at.y/VOXEL_SIZE),.z=floorf(at.z/VOXEL_SIZE)};CmCell *c=bsearch(&key,m->cells,m->count,sizeof(CmCell),cm_compare);if(!c)return false;if(c->trap&&c->trap!=s->trap)return false;c->trap=s->trap;c->flags=s->item==2?CM_REMOVE|CM_TRIGGER:CM_BODY;c->color=s->item==2?ORANGE:creative_block_palette(s->color);}
+  }else {if(s->trap<1||s->trap>m->trapCount){ce_notice("Choose a trap in Properties");return false;}CmCell key={.x=floorf(at.x/VOXEL_SIZE),.y=floorf(at.y/VOXEL_SIZE),.z=floorf(at.z/VOXEL_SIZE)};CmCell *c=bsearch(&key,m->cells,m->count,sizeof(CmCell),cm_compare);if(!c)return false;if(c->trap&&c->trap!=s->trap)return false;c->trap=s->trap;if(!voxel_type_is_solid(c->material))c->material=VOXEL_TYPE_SOLID;c->flags=s->item==2?CM_REMOVE|CM_TRIGGER:CM_BODY;c->color=s->item==2?ORANGE:creative_block_palette(s->color);}
   ce_refresh();return true;
  }
  // Terrain brush: batch the document change, then update only affected runtime cells.
@@ -212,7 +223,7 @@ static void ce_action(int action){
 }
 static bool ce_pad_press(int i,int button){return playerInput[i]==INPUT_TYPE_GAMEPAD&&IsGamepadAvailable(seat_device(i))&&IsGamepadButtonPressed(seat_device(i),button);}
 static bool ce_pad_down(int i,int button){return playerInput[i]==INPUT_TYPE_GAMEPAD&&IsGamepadAvailable(seat_device(i))&&IsGamepadButtonDown(seat_device(i),button);}
-static void ce_property(CeSeat *s,int row,int delta){switch(row){case 0:s->objectKind=0;s->item=(s->item+delta+ce_item_count(s->tool))%ce_item_count(s->tool);if(s->tool==0)s->material=s->item;break;case 1:case 2:case 3:s->brush[row-1]=clampi(s->brush[row-1]+delta,1,20);break;case 4:s->distance=clampf(s->distance+delta,1,CM_MAX_WIDTH);break;case 5:s->color=(s->color+delta+6)%6;break;case 6:s->material=!s->material;break;case 7:s->reinforced=!s->reinforced;break;case 8:s->yaw=remainderf(s->yaw+delta*90,360);break;case 9:s->group=clampi(s->group+delta,0,31);break;case 10:s->trap=clampi(s->trap+delta,1,cmDocument->trapCount?cmDocument->trapCount:1);break;}s->previewValid=false;}
+static void ce_property(CeSeat *s,int row,int delta){switch(row){case 0:s->objectKind=0;if(s->tool==0)s->material=ce_next_material(s->material,delta);else s->item=(s->item+delta+ce_item_count(s->tool))%ce_item_count(s->tool);break;case 1:case 2:case 3:s->brush[row-1]=clampi(s->brush[row-1]+delta,1,20);break;case 4:s->distance=clampf(s->distance+delta,1,CM_MAX_WIDTH);break;case 5:s->color=(s->color+delta+6)%6;break;case 6:s->material=ce_next_material(s->material,delta);break;case 7:s->reinforced=!s->reinforced;break;case 8:s->yaw=remainderf(s->yaw+delta*90,360);break;case 9:s->group=clampi(s->group+delta,0,31);break;case 10:s->trap=clampi(s->trap+delta,1,cmDocument->trapCount?cmDocument->trapCount:1);break;}s->previewValid=false;}
 static void ce_update(float dt){
  if(ce.menu||ce.testing)return;
  if(!IsWindowFocused()){for(int n=0;n<4;n++){if(ceSeats[n].stroke)ce_commit();ceSeats[n].stroke=ceSeats[n].latched=false;}return;}
@@ -239,7 +250,7 @@ static void ce_update(float dt){
    if(kind==1){int type=cmDocument->supplies[index].type;for(int tool=1;tool<=3;tool++)for(int item=0;item<ce_item_count(tool);item++){CeSeat probe={.tool=tool,.item=item};if(ce_pickup(&probe)==type){s->tool=tool;s->item=item;}}}
    else if(kind==2){CmSpawn *spawn=&cmDocument->spawns[index];s->tool=4;s->item=spawn->kind;s->group=spawn->group;s->yaw=spawn->yaw;}
    else if(kind==3){s->tool=6;s->item=0;}
-   else {VoxelHit hit;if(first_voxel_hit_detailed(ray,s->distance,-1,true,&hit)){Voxel *v=&voxels[hit.id];s->material=v->type;s->reinforced=v->reinforced;for(int n=0;n<6;n++)if(ColorToInt(creative_block_palette(n))==ColorToInt(v->color))s->color=n;}}
+   else {VoxelHit hit;if(first_voxel_hit_detailed(ray,s->distance,-1,true,&hit)){Voxel *v=&voxels[hit.id];if(cm_valid_material(v->type))s->material=v->type;s->reinforced=v->reinforced;for(int n=0;n<6;n++)if(ColorToInt(creative_block_palette(n))==ColorToInt(v->color))s->color=n;}}
    if(kind)ce_notice("Object selected: aim and apply to move it. Palette selects a new object.");
   }
   bool apply=ct_down(i,CT_PLACE);bool erase=ct_down(i,CT_ERASE);
@@ -256,7 +267,7 @@ static void ce_world(int i){if(!ce.active||ce.testing||!cmDocument||i<0||i>=4)re
 }
 static void ce_hud(int i,int w,int h){if(!ce.active||!cmDocument)return;CeSeat *s=&ceSeats[i];int font=w<700?13:18;DrawRectangle(0,0,w,58,Fade(BLACK,.85f));DrawText(TextFormat("P%d %s%s | %d/%d voxels",i+1,cmDocument->name,ce.dirty?" *":"",cmDocument->count,MAX_VOXELS),8,6,font,WHITE);DrawText(TextFormat("%s: %s | %.0fm | %dx%dx%d",ceTools[s->tool],ce_item_name(s),s->distance,s->brush[0],s->brush[1],s->brush[2]),8,28,font,SKYBLUE);
  DrawRectangle(0,h-64,w,64,Fade(BLACK,.8f));DrawText(TextFormat("%s  %s",ct_hint(i,CT_ACTIVATE_STRUCTURE),ce.physicsPreview?"Reset physics":"Activate structure physics"),8,h-60,font,SKYBLUE);DrawText(TextFormat("%s apply | %s erase | %s palette | %s properties",ct_hint(i,CT_PLACE),ct_hint(i,CT_ERASE),ct_hint(i,CT_PALETTE),ct_hint(i,CT_PROPERTIES)),8,h-40,font,WHITE);DrawText(TextFormat("%s",ce.notice),8,h-21,font-2,GOLD);
- if(s->panel){int rows=s->panel==1?8:11;DrawRectangle(6,65,w-12,rows*(font+5)+36,Fade((Color){15,24,32,255},.97f));for(int n=0;n<rows;n++){const char *label;if(s->panel==1)label=ceTools[n];else {switch(n){case 0:label=ce_item_name(s);break;case 1:case 2:case 3:label=TextFormat("Brush %s: %d",n==1?"width":n==2?"height":"depth",s->brush[n-1]);break;case 4:label=TextFormat("Distance: %.0f m",s->distance);break;case 5:label=TextFormat("Color: %d",s->color+1);break;case 6:label=s->material?"Material: fluid":"Material: solid";break;case 7:label=s->reinforced?"Reinforced: yes":"Reinforced: no";break;case 8:label=TextFormat("Rotation: %.0f",s->yaw);break;case 9:label=TextFormat("Entrance group: %d",s->group);break;default:label=TextFormat("Linked trap: %d",s->trap);}}
+ if(s->panel){int rows=s->panel==1?8:11;DrawRectangle(6,65,w-12,rows*(font+5)+36,Fade((Color){15,24,32,255},.97f));for(int n=0;n<rows;n++){const char *label;if(s->panel==1)label=ceTools[n];else {switch(n){case 0:label=ce_item_name(s);break;case 1:case 2:case 3:label=TextFormat("Brush %s: %d",n==1?"width":n==2?"height":"depth",s->brush[n-1]);break;case 4:label=TextFormat("Distance: %.0f m",s->distance);break;case 5:label=TextFormat("Color: %d",s->color+1);break;case 6:label=TextFormat("Material: %s",ceMaterials[ce_material_index(s->material)].name);break;case 7:label=s->reinforced?"Reinforced: yes":"Reinforced: no";break;case 8:label=TextFormat("Rotation: %.0f",s->yaw);break;case 9:label=TextFormat("Entrance group: %d",s->group);break;default:label=TextFormat("Linked trap: %d",s->trap);}}
  DrawText(label,16,75+n*(font+5),font,n==s->row?GOLD:WHITE);}DrawText("Up/down select | Left/right change | B / Tab close",16,80+rows*(font+5),font-2,SKYBLUE);if(s->panel==2&&ceThumb[i].id&&s->tool>=1&&s->tool<=3)DrawTexturePro(ceThumb[i].texture,(Rectangle){0,0,240,-140},(Rectangle){w-220,90,210,123},(Vector2){0},0,WHITE);}
 }
 static void ce_overlay(void){if(ce.testing)DrawText(cmTour?TextFormat("%s | F10 / Back+Start: landmarks",landmarkNames[ceTourKind]):ce.sandbox?"SANDBOX | F5 / Start: tools | F10 / Back+Start: editor":"PLAYTEST | F10 / Back+Start: return to editor",16,GetScreenHeight()-55,18,GOLD);}

@@ -10,7 +10,7 @@ static bool weak_tether_sample(int i,WeakTetherCoupling *c){
     c->active=false;c->force=c->impulse=(Vector3){0};c->count=0;
     if(!weak_tether_enabled(i)||!resolve_tether_voxel(&players[i]))return false;
     Player *p=&players[i];Voxel *v=&voxels[p->tetherVoxel];
-    if(v->isBullet||v->type!=0||voxel_is_fluid(v)||(v->simulate&&!v->vgs_active))return false;
+    if(v->isBullet||!voxel_type_is_solid(v->type)||(v->simulate&&!v->vgs_active))return false;
     if(v->sleeping){wake_sleeping_cluster_in_place(p->tetherVoxel);c->identity=0;}
     if(c->identity!=v->identity||c->generation!=collisionMetadataGeneration||c->voxelCount!=voxel_count||collisionTopologyDirty){
         int count=build_glue_cluster_indices(p->tetherVoxel,glueClusterIndices);

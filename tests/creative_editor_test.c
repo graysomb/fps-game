@@ -19,9 +19,26 @@ static bool tkd(int k){return testInput?kd[k]:IsKeyDown(k);}static bool tkp(int 
 #include <assert.h>
 bool ffTestReviveHeld[4];
 static void base(void){ce_shutdown();ce=(typeof(ce)){0};clear_world_voxels();clear_pickups();worldFloorHalfSize=40;worldPeriodic=true;netTransport.role=NET_ROLE_OFFLINE;gameState=GAME_STATE_CREATIVE;gameMode=GAME_MODE_DEATHMATCH;creativeModeActive=true;enemyLab=false;activePlayers=multiplayerActivePlayers=1;for(int i=0;i<4;i++){players[i]=(Player){.pos={0,5,0},.matter=100,.matterMax=100};playerInput[i]=multiplayerPlayerInput[i]=INPUT_TYPE_KEYBOARD;localSeats[i].sensitivity=1;}cmDocument=cm_new();ce_defaults(cmDocument);ce.active=true;ce.seats=1;for(int i=0;i<4;i++)ceSeats[i]=(CeSeat){.brush={3,3,3},.distance=8};ce_history();}
-static void files(void){base();CmMap *m=cmDocument;assert(cm_reserve(m,4));ce_add_cell(m,0,0,0,ORANGE,0,false,1,CM_REMOVE|CM_TRIGGER);ce_add_cell(m,0,1,0,BLUE,0,true,1,CM_BODY);ce_add_cell(m,3,0,3,RED,1,false,0,0);m->trapCount=1;m->seeds[0]=123;for(int i=0;i<PICKUP_TYPE_COUNT;i++)m->supplies[m->pickupCount++]=(Pickup){.type=i,.pos={i-10,1,10},.active=true};m->ducks[m->duckCount++]=(Vector3){20,0,20};assert(cm_validate(m));assert(cm_write(m,"artifacts/creative-roundtrip.map"));CmMap *r=cm_read("artifacts/creative-roundtrip.map");assert(r&&r->count==3&&r->pickupCount==PICKUP_TYPE_COUNT&&r->cells[1].reinforced&&r->trapCount==1&&r->duckCount==1);assert(cm_apply(r,true));assert(foundryTrapCount==1&&foundryTraps[0].explicitCells);assert(foundry_trap_trigger(&foundryTraps[0],0,0,0));assert(!foundry_trap_contains(&foundryTraps[0],0,0,0));assert(foundry_trap_contains(&foundryTraps[0],0,1,0));cm_free(r);
+static void files(void){base();CmMap *m=cmDocument;assert(cm_reserve(m,4));ce_add_cell(m,0,0,0,ORANGE,0,false,1,CM_REMOVE|CM_TRIGGER);ce_property(&ceSeats[0],6,-1);assert(!strcmp(ce_item_name(&ceSeats[0]),"Structural"));ce_add_cell(m,0,1,0,BLUE,ceSeats[0].material,true,1,CM_BODY);ce_add_cell(m,3,0,3,RED,1,false,0,0);m->trapCount=1;m->seeds[0]=123;for(int i=0;i<PICKUP_TYPE_COUNT;i++)m->supplies[m->pickupCount++]=(Pickup){.type=i,.pos={i-10,1,10},.active=true};m->ducks[m->duckCount++]=(Vector3){20,0,20};assert(cm_validate(m));assert(cm_write(m,"artifacts/creative-roundtrip.map"));CmMap *r=cm_read("artifacts/creative-roundtrip.map");assert(r&&r->count==3&&r->pickupCount==PICKUP_TYPE_COUNT&&r->cells[1].reinforced&&r->cells[1].material==VOXEL_TYPE_STRUCTURAL&&r->trapCount==1&&r->duckCount==1);assert(cm_apply(r,true));assert(foundryTrapCount==1&&foundryTraps[0].explicitCells);assert(foundry_trap_trigger(&foundryTraps[0],0,0,0));assert(!foundry_trap_contains(&foundryTraps[0],0,0,0));assert(foundry_trap_contains(&foundryTraps[0],0,1,0));
+ foundry_trap_release(0);
+ int released=0;
+ for(int n=voxel_count-1;n>=0;n--)if(voxels[n].foundryTrapId){
+  assert(voxels[n].type==VOXEL_TYPE_STRUCTURAL);
+  remove_voxel_index(n);
+  released++;
+ }
+ assert(released==1);
+ recycleFrameCounter+=RECYCLE_STATIC_RESTORE_DELAY+1;
+ for(int frame=0;frame<120&&recycleQueueCount;frame++){++recycleFrameCounter;regeneration_step(1.f/60);}
+ int restored=table_get_static_only(0,1,0);
+ assert(restored>=0&&voxels[restored].type==VOXEL_TYPE_STRUCTURAL);
+ cm_free(r);
  FILE *f=fopen("artifacts/creative-bad.map","w");fputs("FPSMAP2\nNAME Bad\nWORLD 80 1\nVOXELS 100\n",f);fclose(f);assert(!cm_read("artifacts/creative-bad.map"));assert(cmDocument==m&&voxel_count==3);assert(!cm_write(m,"artifacts/missing-directory/map.map"));f=fopen("artifacts/creative-legacy.map","w");fputs("FPSMAP1\nVOXELS 1\n0 0 0 1 2 3 255 0\nPICKUPS 0\n",f);fclose(f);r=cm_read("artifacts/creative-legacy.map");assert(r&&r->width==40&&!r->periodic&&r->count==1);cm_free(r);puts("Map serialization, legacy import, malformed input and trap metadata: PASS");}
-static void editing(void){base();assert(ce_edit(0,false));ce_commit();assert(cmDocument->count==27&&voxel_count==27);ce_undo(1,false);assert(cmDocument->count==0&&voxel_count==0);ce_undo(2,true);assert(cmDocument->count==27);CmMap *r=cm_clone(cmDocument);r->width=256;assert(cm_validate(r));cm_free(r);int old=cmDocument->count;assert(cm_reserve(cmDocument,old+1));ce_add_cell(cmDocument,100,0,0,WHITE,0,false,0,0);cmDocument->width=256;assert(cm_validate(cmDocument));r=cm_clone(cmDocument);r->width=40;assert(!cm_validate(r));assert(cmDocument->width==256);cm_free(r);puts("Editing, shared undo/redo, size and bounds: PASS");}
+static void editing(void){base();
+ ce_property(&ceSeats[0],0,-1);
+ assert(ce_edit(0,false));ce_commit();assert(cmDocument->count==27&&voxel_count==27);
+ for(int n=0;n<27;n++)assert(cmDocument->cells[n].material==VOXEL_TYPE_STRUCTURAL&&voxels[n].type==VOXEL_TYPE_STRUCTURAL);
+ ce_undo(1,false);assert(cmDocument->count==0&&voxel_count==0);ce_undo(2,true);assert(cmDocument->count==27);CmMap *r=cm_clone(cmDocument);r->width=256;assert(cm_validate(r));cm_free(r);int old=cmDocument->count;assert(cm_reserve(cmDocument,old+1));ce_add_cell(cmDocument,100,0,0,WHITE,0,false,0,0);cmDocument->width=256;assert(cm_validate(cmDocument));r=cm_clone(cmDocument);r->width=40;assert(!cm_validate(r));assert(cmDocument->width==256);cm_free(r);puts("Editing, shared undo/redo, size and bounds: PASS");}
 static void templates(void){base();ce.dirty=false;ce_action(11);assert(cmDocument->count>1000);if(!cm_validate(cmDocument))fprintf(stderr,"Foundry: %s\n",cmError);assert(cm_validate(cmDocument));if(!ce_ready(cmDocument,ce.seats,true))fprintf(stderr,"Foundry ready: %s\n",ce.notice);assert(ce_ready(cmDocument,ce.seats,true));assert(cm_write(cmDocument,"artifacts/creative-foundry.map"));printf("Foundry: %d cells, %d traps\n",cmDocument->count,cmDocument->trapCount);ce.dirty=false;ce_action(12);if(!cm_validate(cmDocument))fprintf(stderr,"Crosscut: %s\n",cmError);assert(cm_validate(cmDocument));if(!ce_ready(cmDocument,ce.seats,true))fprintf(stderr,"Crosscut ready: %s\n",ce.notice);assert(ce_ready(cmDocument,ce.seats,true));printf("Crosscut: %d cells, %d traps\n",cmDocument->count,cmDocument->trapCount);}
 static void gameplay(void){base();ce_play(2);assert(cmTesting&&gameState==GAME_STATE_PLAYING&&cmRuntime&&useCustomMap);assert(activePlayers==MAX_COMBATANTS);Vector3 p;assert(cm_spawn(CM_ENTRANCE,0,&p,NULL));assert(ff_spawn_position(4,&p));add_static_voxel_at_grid(1,0,1,RED,0);ce_return();assert(!cmTesting&&voxel_count==0&&cmDocument->count==0&&activePlayers==1);puts("Firefight test and exact editor restoration: PASS");}
 static void custom_trap(void){base();CeSeat *s=&ceSeats[0];s->tool=5;s->item=5;assert(ce_edit(0,false));assert(cmDocument->trapCount==1);assert(cm_validate(cmDocument));ce_commit();int orange=0;for(int n=0;n<cmDocument->count;n++)orange+=(cmDocument->cells[n].flags&CM_REMOVE)!=0;assert(orange>1);assert(cm_apply(cmDocument,false));int trigger=-1;for(int n=0;n<voxel_count;n++)if(foundry_trap_trigger(&foundryTraps[0],voxels[n].gx,voxels[n].gy,voxels[n].gz)){trigger=n;break;}assert(trigger>=0);assert(foundry_trap_hit(trigger,0,false));foundry_trap_release(0);assert(foundryTraps[0].active);for(int n=0;n<cmDocument->count;n++){CmCell *c=&cmDocument->cells[n];if(c->flags&CM_REMOVE)assert(table_get_static_only(c->x,c->y,c->z)<0);}puts("Custom branching trap activation: PASS");}
@@ -288,6 +305,18 @@ static void seven_arches_firefight(void)
     kp[KEY_ENTER] = false;
     assert(!strcmp(cmRuntime->name,"The Spillway") && !cmRuntime->periodic);
     assert(firefightWave == 1 && fpCheckpoint.valid);
+    const int frame[][3] = {
+        {9,20,55},  // Dam outlet pier
+        {0,18,-16}, // Crest arch rib
+        {0,6,28},   // Service bridge girder
+        {18,3,30}   // Service bridge pile
+    };
+    for (size_t i=0;i<sizeof(frame)/sizeof(frame[0]);++i) {
+        int id=table_get_static_only(frame[i][0],frame[i][1],frame[i][2]);
+        assert(id>=0 && voxels[id].type==VOXEL_TYPE_STRUCTURAL);
+    }
+    int railing=table_get_static_only(21,9,26);
+    assert(railing>=0 && voxels[railing].type==VOXEL_TYPE_SOLID);
     walk_spillway();
     for (int i = 0; i < 4; ++i) {
         Vector3 marker, position;
@@ -321,12 +350,26 @@ static void seven_arches_firefight(void)
     puts("Spillway lobby, four entrances, wave spawn, camp and boss: PASS");
     ResetGame();
     spillway_enemy_crossings();
+
+    // A normal tether wake must hand the supported center span to the AMR solver.
+    int girder=table_get_static_only(0,6,28);
+    assert(girder>=0 && activate_static_voxel_for_tether(girder,0,ACTIVATION_TETHER_BELIEF));
+    assert(amr_reconcile_body_registry());
+    int coarse_frame_nodes=0;
+    for (int i=0;i<vgsHierarchy.node_count;++i) {
+        VgsHierarchyNode *node=&vgsHierarchy.nodes[i];
+        if (node->material_mask==VGS_MATERIAL_STRUCTURAL &&
+            vgs_node_constraints_enabled(node) && !vgs_node_has_active_children(node))
+            ++coarse_frame_nodes;
+    }
+    assert(coarse_frame_nodes>0);
+    puts("Spillway service bridge wake engages coarse structural constraints: PASS");
 }
 
 static void sandbox(void){base();ce_play(0);assert(cmTesting&&ce.sandbox&&enemyLab&&ce.menu==7);int count=cmDocument->count;enemy_lab_spawn(4,ENEMY_TYPE_SWARMER,(Vector3){0,1,-6});assert(players[4].respawn_timer==0);ce_return();assert(!cmTesting&&!enemyLab&&cmDocument->count==count);puts("Sandbox enemy preview and restoration: PASS");}
 static bool lanJoined,lanOkay;
-static void lan_receive(NetTransport *t,int peer,uint8_t channel,const uint8_t *data,size_t len,void *user){NetReader r;NetPacketHeader h;net_reader_init(&r,data,len);if(!net_read_header(&r,&h))return;net_on_receive(t,peer,channel,data,len,user);if(t->role==NET_ROLE_HOST&&h.type==NET_MSG_HELLO&&netPeerPlayerMask[peer]){lanJoined=true;net_host_start_match();}if(t->role==NET_ROLE_CLIENT&&netWorldReady){lanOkay=useCustomMap&&FLOOR_SIZE==128&&cmRuntime&&cmRuntime->spawnCount==8&&cmRuntime->duckCount==1&&foundryTrapCount==1&&foundryTraps[0].originalCount==2&&voxel_count>=2;}}
-static int lan(bool host){base();gameMode=GAME_MODE_DEATHMATCH;creativeModeActive=false;ce.active=false;currentWorldType=WORLD_TYPE_TEST;assert(net_transport_global_init());if(host){cmDocument->width=256;assert(cm_reserve(cmDocument,2));ce_add_cell(cmDocument,0,0,0,ORANGE,0,false,1,CM_REMOVE|CM_TRIGGER);ce_add_cell(cmDocument,0,1,0,BLUE,0,true,1,CM_BODY);cmDocument->trapCount=1;cmDocument->ducks[cmDocument->duckCount++]=(Vector3){30,0,30};assert(cm_write(cmDocument,"artifacts/creative-lan.map"));strcpy(cmSelectedPath,"artifacts/creative-lan.map");useCustomMap=true;assert(net_transport_host(&netTransport,27957));net_set_host_local_players(1);netLobbyStarted=false;gameState=GAME_STATE_LOBBY;}else{cmSelectedPath[0]=0;netRequestedLocalPlayers=1;net_prepare_client_local_players(1);assert(net_transport_connect(&netTransport,"127.0.0.1",27957));}
+static void lan_receive(NetTransport *t,int peer,uint8_t channel,const uint8_t *data,size_t len,void *user){NetReader r;NetPacketHeader h;net_reader_init(&r,data,len);if(!net_read_header(&r,&h))return;net_on_receive(t,peer,channel,data,len,user);if(t->role==NET_ROLE_HOST&&h.type==NET_MSG_HELLO&&netPeerPlayerMask[peer]){lanJoined=true;net_host_start_match();}if(t->role==NET_ROLE_CLIENT&&netWorldReady){lanOkay=useCustomMap&&FLOOR_SIZE==128&&cmRuntime&&cmRuntime->spawnCount==8&&cmRuntime->duckCount==1&&foundryTrapCount==1&&foundryTraps[0].originalCount==2&&foundryTraps[0].original[1].type==VOXEL_TYPE_STRUCTURAL&&table_get_static_only(0,1,0)>=0&&voxels[table_get_static_only(0,1,0)].type==VOXEL_TYPE_STRUCTURAL;}}
+static int lan(bool host){base();gameMode=GAME_MODE_DEATHMATCH;creativeModeActive=false;ce.active=false;currentWorldType=WORLD_TYPE_TEST;assert(net_transport_global_init());if(host){cmDocument->width=256;assert(cm_reserve(cmDocument,2));ce_add_cell(cmDocument,0,0,0,ORANGE,0,false,1,CM_REMOVE|CM_TRIGGER);ce_add_cell(cmDocument,0,1,0,BLUE,VOXEL_TYPE_STRUCTURAL,true,1,CM_BODY);cmDocument->trapCount=1;cmDocument->ducks[cmDocument->duckCount++]=(Vector3){30,0,30};assert(cm_write(cmDocument,"artifacts/creative-lan.map"));strcpy(cmSelectedPath,"artifacts/creative-lan.map");useCustomMap=true;assert(net_transport_host(&netTransport,27957));net_set_host_local_players(1);netLobbyStarted=false;gameState=GAME_STATE_LOBBY;}else{cmSelectedPath[0]=0;netRequestedLocalPlayers=1;net_prepare_client_local_players(1);assert(net_transport_connect(&netTransport,"127.0.0.1",27957));}
  double start=GetTime();while(GetTime()-start<12){net_transport_pump(&netTransport,lan_receive,net_on_connect,NULL);if(!host&&!netTransport.connected)net_send_hello();if(!host&&lanOkay)break;WaitTime(.01);}assert(host?lanJoined:lanOkay);puts(host?"Custom map LAN host: PASS":"Custom map LAN client without map file: PASS");net_transport_shutdown(&netTransport);return 0;}
 static void scenes(void){base();weaponRenderingReady=weapon_renderer_init();character_renderer_init();voxel_ca_init();voxel_ca_update(1);ce.dirty=false;ce_action(11);RenderTexture2D screens[4]={0};int rp=0,rw=0,rh=0;
  for(int scenario=0;scenario<2;scenario++){if(scenario){cmDocument->width=256;assert(cm_validate(cmDocument));ce_refresh();}activePlayers=multiplayerActivePlayers=ce.seats=4;for(int i=0;i<4;i++){players[i].pos=(Vector3){(i-1.5f)*8,6,22};players[i].yaw=0;players[i].pitch=-12;ceSeats[i].panel=i==0?2:0;ceSeats[i].tool=i==0?1:0;ceSeats[i].item=2;}

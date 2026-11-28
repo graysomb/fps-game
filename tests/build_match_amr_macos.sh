@@ -1,5 +1,6 @@
 #!/bin/bash
 # Build the same match tests against this checkout or a reference engine.
+# Pass material as the third argument to build the AMR material regression.
 # RAYLIB_SRC must contain libraylib.a, raylib.h and the raylib internal headers.
 set -euo pipefail
 tests=$(cd "$(dirname "$0")" && pwd)
@@ -22,6 +23,13 @@ clang "${flags[@]}" -fobjc-arc -c macos/macos_gamepad.m -o "$stage/gamepad.o"
 modes=("${@:3}")
 if (( ${#modes[@]} == 0 )); then modes=(firefight versus lan); fi
 for mode in "${modes[@]}"; do
-    case "$mode" in firefight|versus|lan) ;; *) echo "Unknown mode $mode" >&2; exit 2 ;; esac
-    clang "${flags[@]}" "$stage/match_${mode}_amr.c" weapon_renderer.c character_renderer.c duck_renderer.c physics_gpu_metal.m "$stage/gamepad.o" net_protocol.c net_transport.c third_party/enet/{callbacks,compress,host,list,packet,peer,protocol,unix}.c "$ray/libraylib.a" -pthread -lm "${frameworks[@]}" -o "$out/$mode"
+    case "$mode" in
+        firefight|versus|lan) source="$stage/match_${mode}_amr.c" ;;
+        material)
+            source="$stage/amr_material_test.c"
+            cp "$tests/amr_material_test.c" "$source"
+            ;;
+        *) echo "Unknown mode $mode" >&2; exit 2 ;;
+    esac
+    clang "${flags[@]}" "$source" weapon_renderer.c character_renderer.c duck_renderer.c physics_gpu_metal.m "$stage/gamepad.o" net_protocol.c net_transport.c third_party/enet/{callbacks,compress,host,list,packet,peer,protocol,unix}.c "$ray/libraylib.a" -pthread -lm "${frameworks[@]}" -o "$out/$mode"
 done

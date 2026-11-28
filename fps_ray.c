@@ -765,6 +765,12 @@ static float pbdSolidVoxelSize = VOXEL_SIZE;
 
 #define VOXEL_TYPE_SOLID 0
 #define VOXEL_TYPE_FLUID 3
+#define VOXEL_TYPE_STRUCTURAL 4
+
+static inline bool voxel_type_is_solid(int type) {
+    return type == VOXEL_TYPE_SOLID || type == VOXEL_TYPE_STRUCTURAL;
+}
+
 #define PBF_PARTICLE_SPACING (VOXEL_SIZE * 0.5f)
 #define PBF_PARTICLE_RADIUS (PBF_PARTICLE_SPACING * 0.45f)
 #define PBF_SMOOTHING_RADIUS VOXEL_SIZE
@@ -1359,6 +1365,12 @@ typedef enum {
 
 #define VGS_CHILD_EMPTY INT_MIN
 
+enum {
+    VGS_MATERIAL_ORDINARY = 1,
+    VGS_MATERIAL_STRUCTURAL = 2,
+    VGS_MATERIAL_MIXED = VGS_MATERIAL_ORDINARY | VGS_MATERIAL_STRUCTURAL
+};
+
 typedef struct {
     Particle *particles[8];
     int children[8]; // Internal node, -(world voxel + 1) leaf, or VGS_CHILD_EMPTY.
@@ -1370,6 +1382,7 @@ typedef struct {
     float rest_edge;
     float rest_volume;
     uint8_t occupancy;
+    uint8_t material_mask; // Union of the materials in occupied descendants.
     uint8_t real_corner_mask;
     uint8_t embedding_rank;
     bool partial_coarsenable;
@@ -1483,7 +1496,8 @@ static bool vgs_node_representation_active(const VgsHierarchyNode *node)
     bool represented = node->occupancy == VGS_OCCUPANCY_FULL ||
                        (node->occupancy == VGS_OCCUPANCY_PARTIAL &&
                         node->partial_coarsenable);
-    return node->active && represented && node->real_corner_mask == 0xffu;
+    return node->active && node->material_mask != VGS_MATERIAL_MIXED &&
+           represented && node->real_corner_mask == 0xffu;
 }
 static bool vgs_node_constraints_enabled(const VgsHierarchyNode *node)
 {
@@ -2279,8 +2293,9 @@ static void unit_voxel_buffer_clear(UnitVoxelBuffer *buffer) {
     }
     for (int i = 0; i < existing; ++i) {
         int idx = buffer->voxels[i].voxelIndex;
-        if (idx >= 0 && idx < voxel_count) {
-            voxels[idx].pendingActivation = false;
+        if (idx >= 0 && idx < MAX_VOXELS) {
+            // The world can shrink before this activation buffer is reused.
+            if (idx < voxel_count) voxels[idx].pendingActivation = false;
             atomic_store_explicit(&activationClaims[idx], 0, memory_order_release);
         }
     }
@@ -4302,7 +4317,8 @@ static void vgs_hierarchy_sample_curvature(float dt)
     float inv_dt_squared = 1.0f / (dt * dt);
     for (int i = 0; i < vgsHierarchy.node_count; ++i) {
         VgsHierarchyNode *node = &vgsHierarchy.nodes[i];
-        if ((node->occupancy != VGS_OCCUPANCY_FULL && !node->partial_coarsenable) ||
+        if (node->material_mask == VGS_MATERIAL_MIXED ||
+            (node->occupancy != VGS_OCCUPANCY_FULL && !node->partial_coarsenable) ||
             node->real_corner_mask != 0xffu) continue;
         Vector3 corners[8];
         if (!vgs_node_corners(node,false,corners)) continue;
@@ -4311,7 +4327,7 @@ static void vgs_hierarchy_sample_curvature(float dt)
                                      vgsHierarchy.sample_count, inv_dt_squared);
     }
     for (int i = 0; i < voxel_count; ++i) {
-        if (!voxels[i].simulate || voxels[i].type != 0 || voxels[i].isBullet) continue;
+        if (!voxels[i].simulate || !voxel_type_is_solid(voxels[i].type) || voxels[i].isBullet) continue;
         VgsDeformation deformation;
         if (!voxel_vgs_deformation(&voxels[i], &deformation)) continue;
         vgs_sample_curvature_history(&vgsHierarchy.leaf_history[i], &deformation,
@@ -4349,7 +4365,7 @@ static void debug_sample_vgs_temporal_curvature(float dt)
     float maximum = 0.0f;
     for (int i = 0; i < debugVgsTemporalVoxelCount; ++i) {
         const Voxel *voxel = &voxels[i];
-        if (!voxel->simulate || voxel->type != 0 || voxel->isBullet) continue;
+        if (!voxel->simulate || !voxel_type_is_solid(voxel->type) || voxel->isBullet) continue;
         VgsDeformation d;
         if (!voxel_vgs_deformation(voxel, &d)) continue;
         float current[6] = {
@@ -4396,12 +4412,12 @@ static Color voxel_display_color(const Voxel *voxel)
         return voxel_belief_debug_color(voxel);
     }
     if (debugAdaptiveOctree && !debugUseGameplayAmrRendering &&
-        voxel->simulate && voxel->type == 0)
+        voxel->simulate && voxel_type_is_solid(voxel->type))
         return ColorFromHSV(235.0f - 235.0f *
                             ((float)vgsHierarchy.levels / fmaxf(1.0f, (float)vgsHierarchy.levels)),
                             0.8f, 0.9f);
     if (debugColorVoxelsByVgsTemporalCurvature && voxel->simulate &&
-        voxel->type == 0 && !voxel->isBullet) {
+        voxel_type_is_solid(voxel->type) && !voxel->isBullet) {
         return voxel_vgs_temporal_curvature_color(voxel);
     }
     Color base = voxel->color;
@@ -7373,7 +7389,7 @@ static bool build_recycle_physical_island_graph(void)
     bool has_islands = false;
     for (int i = 0; i < voxel_count; ++i) {
         const Voxel *voxel = &voxels[i];
-        bool eligible = voxel->simulate && voxel->type == 0 && !voxel->isBullet &&
+        bool eligible = voxel->simulate && voxel_type_is_solid(voxel->type) && !voxel->isBullet &&
                         !recycle_has_attachment(voxel, attachments);
         recycleLifetimeParent[i] = eligible ? i : -1;
         has_islands = has_islands || eligible;
@@ -8562,7 +8578,7 @@ static void evaluate_voxel_calm_range(int start, int end, int worker_id, void *u
             continue;
         }
 
-        if (voxel->type != 0) {
+        if (!voxel_type_is_solid(voxel->type)) {
             voxel->sleepFrames = 0;
             voxelCalmFlags[i] = 0;
             continue;
@@ -8609,7 +8625,7 @@ static bool deactivate_calm_amr_bodies(bool *restored_static)
             Voxel *voxel = &voxels[world];
             glueClusterIndices[cluster_count++] = world;
             if (voxel->sleepFrames < min_leaf_sleep) min_leaf_sleep = voxel->sleepFrames;
-            if (!voxel_is_awake_dynamic(voxel) || voxel->type != 0 || voxel->isBullet ||
+            if (!voxel_is_awake_dynamic(voxel) || !voxel_type_is_solid(voxel->type) || voxel->isBullet ||
                 voxel->wake_timer > 0 || tetherTag[world] > 0) eligible = false;
 
             VgsDeformation d;
@@ -8749,7 +8765,7 @@ static bool deactivate_sleeping_voxels(void)
         for(int v=recycleLifetimeHead[root];v>=0;v=recycleLifetimeNext[v]){
             Voxel *a=&voxels[v];glueClusterIndices[count++]=v;
             awake|=voxel_is_awake_dynamic(a);hasSleeping|=a->sleeping;
-            eligible &= a->amr_body_id < 0 && voxel_is_awake_dynamic(a) && a->type==0 && !a->isBullet &&
+            eligible &= a->amr_body_id < 0 && voxel_is_awake_dynamic(a) && voxel_type_is_solid(a->type) && !a->isBullet &&
                 !a->persistentConstruction && !recycle_voxel_held(v) &&
                 get_goliath_owner_of_voxel(v)<0 && enemy_equipment_owner(v)<0;
             calm &= voxelCalmFlags[v]!=0;if(a->sleepFrames<min_sleep)min_sleep=a->sleepFrames;
@@ -11647,7 +11663,7 @@ static void rebuild_voxel_hash(void) {
     for (int i = 0; i < voxel_count; i++) {
         Voxel *v = &voxels[i];
         if (!v->simulate) continue; // Skip static voxels
-        if (!v->vgs_active || v->isBullet || v->type != 0 || voxel_is_fluid(v)) continue;
+        if (!v->vgs_active || v->isBullet || !voxel_type_is_solid(v->type)) continue;
 
         v->gx = (int)floorf(v->pos.x / VOXEL_SIZE);
         v->gy = (int)floorf(v->pos.y / VOXEL_SIZE);
@@ -11667,7 +11683,7 @@ static void update_projectiles(float dt)
     int i = 0;
     while (i < voxel_count) {
         Voxel *v = &voxels[i];
-        if (!v->simulate || voxel_is_fluid(v) || (v->type == 0 && !v->isBullet)) {
+        if (!v->simulate || voxel_is_fluid(v) || (voxel_type_is_solid(v->type) && !v->isBullet)) {
             ++i;
             continue;
         }
@@ -12025,7 +12041,7 @@ static void handle_pbd_projectile_hits(void)
             ++i;
             continue;
         }
-        if (v->type == 0 && v->isBullet) {
+        if (voxel_type_is_solid(v->type) && v->isBullet) {
             ++i;
             continue;
         }
@@ -12228,7 +12244,7 @@ static inline bool vgs_fracture_probability_accepts(uint32_t identity,
 
 static void evaluate_voxel_fracture(Voxel *voxel) {
     if (PBD_DISABLE_VGS_DEACTIVATION || !voxel->simulate || !voxel->vgs_active || voxel->isBullet ||
-        voxel->goliathProjectile || clarity_is_remains(voxel->identity) || voxel->type != 0 ||
+        voxel->goliathProjectile || clarity_is_remains(voxel->identity) || !voxel_type_is_solid(voxel->type) ||
         voxel->debugClusterTag == DEBUG_CONTAINER_TAG) {
         return;
     }
@@ -12302,7 +12318,7 @@ static void evaluate_voxel_fracture(Voxel *voxel) {
             int neighbor_idx = voxel->glued_neighbors[face];
             if (neighbor_idx < 0 || neighbor_idx >= voxel_count) continue;
             Voxel *neighbor = &voxels[neighbor_idx];
-            if (!neighbor->simulate || neighbor->isBullet || neighbor->type != 0) continue;
+            if (!neighbor->simulate || neighbor->isBullet || !voxel_type_is_solid(neighbor->type)) continue;
             Vector3 q[8];
             for (int corner = 0; corner < 8; ++corner) {
                 Particle *np = neighbor->particles[corner];
@@ -12449,7 +12465,7 @@ static void integrate_particles(float dt) {
 
     for (int i = 0; i < voxel_count; ++i) {
         Voxel *voxel = &voxels[i];
-        if (!voxel_is_awake_dynamic(voxel) || voxel->type != 0 || voxel->isBullet || !voxel->vgs_active) {
+        if (!voxel_is_awake_dynamic(voxel) || !voxel_type_is_solid(voxel->type) || voxel->isBullet || !voxel->vgs_active) {
             continue;
         }
         if (tetherTag[i] <= 0) {
@@ -12556,12 +12572,15 @@ static inline void vgs_modulus_fit(float rest_edge, float *shear, float *compres
 
 // Voxel Gram-Schmidt shape matching (Algorithm 1 in the paper) gathers corrections for Jacobi updates.
 static void gather_shape_constraints(Particle *const corners[8], float rest_edge,
-                                     float rest_volume, bool simulate_dofs, const Voxel *voxel) {
-    // Anchor the original strengths at the finest PBD cell and soften coarse nodes.
-    float size_ratio = voxel ? 1.0f : fminf(1.0f, pbdSolidVoxelSize / fmaxf(rest_edge, VGS_EPS));
-    float strength_scale = size_ratio * size_ratio;
+                                     float rest_volume, bool simulate_dofs, const Voxel *voxel,
+                                     bool scale_by_level) {
+    float strength_scale = 1.0f;
     float shear_fit = 1.0f, compression_fit = 1.0f;
-    if (!voxel) vgs_modulus_fit(rest_edge, &shear_fit, &compression_fit);
+    if (scale_by_level) {
+        float size_ratio = fminf(1.0f, pbdSolidVoxelSize / fmaxf(rest_edge, VGS_EPS));
+        strength_scale = size_ratio * size_ratio;
+        vgs_modulus_fit(rest_edge, &shear_fit, &compression_fit);
+    }
     float vgs_alpha = VGS_ALPHA * strength_scale * shear_fit;
     float vgs_beta = 1.0f - (1.0f - VGS_BETA) * strength_scale * compression_fit;
     float vgs_volume = VGS_VOLUME * strength_scale * compression_fit;
@@ -12702,7 +12721,7 @@ static void gather_shape_constraints(Particle *const corners[8], float rest_edge
 static void gather_voxel_shape_constraints(Voxel *voxel) {
     if (voxel->simulate && voxel->vgs_active)
         gather_shape_constraints(voxel->particles, voxel->rest_edge, voxel->rest_volume,
-                                 voxel->simulate_dofs, voxel);
+                                 voxel->simulate_dofs, voxel, false);
 }
 
 static void gather_partial_shape_constraints(VgsHierarchyNode *node)
@@ -12714,7 +12733,8 @@ static void gather_partial_shape_constraints(VgsHierarchyNode *node)
         temporary[c].predicted_pos=p;temporary[c].inv_mass=1.0f;temporary[c].base_inv_mass=1.0f;
         atomic_init(&temporary[c].corr_sum_x,float_to_bits(0));atomic_init(&temporary[c].corr_sum_y,float_to_bits(0));
         atomic_init(&temporary[c].corr_sum_z,float_to_bits(0));atomic_init(&temporary[c].corr_weight_bits,float_to_bits(0));corner[c]=&temporary[c];}
-    gather_shape_constraints(corner,node->rest_edge,node->rest_volume,true,NULL);
+    gather_shape_constraints(corner, node->rest_edge, node->rest_volume, true, NULL,
+                             node->material_mask != VGS_MATERIAL_STRUCTURAL);
     for(int c=0;c<8;++c)cage_delta[c]=(Vector3){
         bits_to_float(atomic_load_explicit(&temporary[c].corr_sum_x,memory_order_relaxed)),
         bits_to_float(atomic_load_explicit(&temporary[c].corr_sum_y,memory_order_relaxed)),
@@ -13083,7 +13103,13 @@ static bool vgs_build_empty_forest(const int *leaf_voxel_ids,
         VgsHierarchyNode *node = &vgsHierarchy.nodes[i];
         int full = 0, empty = 0;
         for (int c = 0; c < 8; ++c) {
-            VgsOccupancy occupancy = vgs_child_occupancy(node->children[c]);
+            int child = node->children[c];
+            VgsOccupancy occupancy = vgs_child_occupancy(child);
+            if (occupancy != VGS_OCCUPANCY_EMPTY) {
+                node->material_mask |= child >= 0 ? vgsHierarchy.nodes[child].material_mask :
+                    (voxels[-child - 1].type == VOXEL_TYPE_STRUCTURAL ?
+                     VGS_MATERIAL_STRUCTURAL : VGS_MATERIAL_ORDINARY);
+            }
             full += occupancy == VGS_OCCUPANCY_FULL;
             empty += occupancy == VGS_OCCUPANCY_EMPTY;
         }
@@ -13094,7 +13120,8 @@ static bool vgs_build_empty_forest(const int *leaf_voxel_ids,
             ++vgsHierarchy.full_node_count;
         } else if (node->occupancy == VGS_OCCUPANCY_PARTIAL) {
             ++vgsHierarchy.partial_node_count;
-            if (!vgs_build_partial_embedding(node, leaf_voxel_ids, side, leaf_edge)) {
+            if (node->material_mask != VGS_MATERIAL_MIXED &&
+                !vgs_build_partial_embedding(node, leaf_voxel_ids, side, leaf_edge)) {
                 free(vertices);
                 goto fail;
             }
@@ -13103,7 +13130,8 @@ static bool vgs_build_empty_forest(const int *leaf_voxel_ids,
             ++vgsHierarchy.empty_node_count;
         }
         if (node->occupancy != VGS_OCCUPANCY_EMPTY) {
-            node->force_refined = node->rest_edge > amrMaxScale;
+            node->force_refined = node->material_mask == VGS_MATERIAL_MIXED ||
+                                  node->rest_edge > amrMaxScale;
             node->refinement_floor = 0.5f * node->rest_edge < amrMinScale;
             if (node->force_refined) ++vgsHierarchy.forced_refined_node_count;
         }
@@ -13384,8 +13412,8 @@ static bool vgs_hierarchy_grid_points(const VgsHierarchyNode *node, Particle *gr
 static void vgs_hierarchy_transfer_refine(VgsHierarchyNode *node, bool activate)
 {
     if (!node) return;
-    if (node->occupancy == VGS_OCCUPANCY_PARTIAL &&
-        !node->partial_coarsenable) {
+    if (node->material_mask == VGS_MATERIAL_MIXED ||
+        (node->occupancy == VGS_OCCUPANCY_PARTIAL && !node->partial_coarsenable)) {
         if (activate) {
             VgsCurvatureHistory history =
                 vgsHierarchy.node_history[node - vgsHierarchy.nodes];
@@ -13928,7 +13956,7 @@ static bool amr_voxel_is_body_candidate(int world)
     bool unowned = v->amr_body_id == -1;
     bool stale_fallback = v->amr_body_id == -2 &&
         v->amr_leaf_slot != (int)collisionMetadataGeneration;
-    return v->simulate && !v->golemOwned && !v->goliathProjectile && v->type == 0 && !v->isBullet && v->glueEligible &&
+    return v->simulate && !v->golemOwned && !v->goliathProjectile && voxel_type_is_solid(v->type) && !v->isBullet && v->glueEligible &&
            (unowned || stale_fallback) && v->rest_edge > VGS_EPS;
 }
 
@@ -14410,7 +14438,8 @@ static void gather_vgs_hierarchy_range(int start, int end, int worker_id, void *
         if (!vgs_node_constraints_enabled(node)) continue;
         if(node->occupancy==VGS_OCCUPANCY_PARTIAL)
             gather_partial_shape_constraints(node);
-        else gather_shape_constraints(node->particles, node->rest_edge, node->rest_volume, true, NULL);
+        else gather_shape_constraints(node->particles, node->rest_edge, node->rest_volume, true, NULL,
+                                      node->material_mask != VGS_MATERIAL_STRUCTURAL);
         uint8_t mask = vgsHierarchy.adaptive ? vgs_terminal_child_mask(node) :
             vgs_enabled_child_mask(node);
         if (node->occupancy == VGS_OCCUPANCY_PARTIAL && node->partial_coarsenable &&
@@ -14614,7 +14643,7 @@ static bool cpu_rebuild_aabb_proxies(void) {
         int id = active_voxels[slot];
         Voxel *voxel = &voxels[id];
         bool embedded=cpu_partial_relation_for_particle(voxel->particles[0],NULL)!=NULL;
-        if ((!voxel->simulate_dofs&&!embedded) || !voxel->vgs_active || voxel->isBullet || voxel->type != 0)
+        if ((!voxel->simulate_dofs&&!embedded) || !voxel->vgs_active || voxel->isBullet || !voxel_type_is_solid(voxel->type))
             continue;
         bool amr_owned = cpuAabbLeafParent[id] >= 0;
         if (!cpu_aabb_append(voxel->particles, voxel->rest_edge, id + 1,
@@ -15152,7 +15181,7 @@ static bool cpu_rebuild_sphere_proxies(void)
                 if (id >= 0 && id < particle_pool_count) cpu_aabb_covered[id] = 1;
             }
         }
-        if (!voxel->simulate_dofs || !voxel->vgs_active || voxel->isBullet || voxel->type != 0)
+        if (!voxel->simulate_dofs || !voxel->vgs_active || voxel->isBullet || !voxel_type_is_solid(voxel->type))
             continue;
         if (!owned && !cpu_aabb_append(voxel->particles, voxel->rest_edge, world + 1,
                                     false, true, false)) return false;
@@ -15662,7 +15691,7 @@ static void gather_voxel_shape_constraints_range(int start, int end, int worker_
     for (int i = start; i < end; ++i) {
         int v_idx = active_voxels[i];
         Voxel *voxel = &voxels[v_idx];
-        if (voxel->isBullet || voxel->type != 0) {
+        if (voxel->isBullet || !voxel_type_is_solid(voxel->type)) {
             continue;
         }
         gather_voxel_shape_constraints(voxel);
@@ -15738,7 +15767,7 @@ static int gather_glued_neighbors_symmetric(int voxel_idx, int *out, int max_out
             continue;
         }
         Voxel *neighbor = &voxels[nidx];
-        if (!neighbor->simulate || neighbor->isBullet || neighbor->type != 0) {
+        if (!neighbor->simulate || neighbor->isBullet || !voxel_type_is_solid(neighbor->type)) {
             continue;
         }
         if (!neighbor->glued_faces[opposite_face[face]]) {
@@ -15866,7 +15895,7 @@ static bool dynamic_voxel_is_collision_shell(int voxel_index)
 {
     if (voxel_index < 0 || voxel_index >= voxel_count) return true;
     const Voxel *voxel = &voxels[voxel_index];
-    if (!voxel->simulate || voxel->isBullet || voxel->type != 0 || !voxel->glueEligible) {
+    if (!voxel->simulate || voxel->isBullet || !voxel_type_is_solid(voxel->type) || !voxel->glueEligible) {
         return true;
     }
 
@@ -15886,7 +15915,7 @@ static bool dynamic_voxel_is_collision_shell(int voxel_index)
         if (neighbor_index < 0 || neighbor_index >= voxel_count ||
             neighbor_index == voxel_index) return true;
         const Voxel *neighbor = &voxels[neighbor_index];
-        if (!neighbor->simulate || neighbor->isBullet || neighbor->type != 0 ||
+        if (!neighbor->simulate || neighbor->isBullet || !voxel_type_is_solid(neighbor->type) ||
             !neighbor->glueEligible ||
             !neighbor->glued_faces[opposite_face[face]] ||
             fabsf(neighbor->rest_edge - voxel->rest_edge) > edge_epsilon) return true;
@@ -16157,7 +16186,7 @@ static void rebuild_glue_topology_neighbors(void)
            (size_t)voxel_count * sizeof(collisionVoxelGlueNeighbors[0]));
     for (int i = 0; i < voxel_count; ++i) {
         Voxel *voxel = &voxels[i];
-        if (!voxel->simulate || voxel->isBullet || voxel->type != 0) continue;
+        if (!voxel->simulate || voxel->isBullet || !voxel_type_is_solid(voxel->type)) continue;
         int x = voxel->orig_min_gx;
         int y = voxel->orig_min_gy;
         int z = voxel->orig_min_gz;
@@ -16175,7 +16204,7 @@ static void rebuild_glue_topology_neighbors(void)
     }
     for (int i = 0; i < voxel_count; ++i) {
         Voxel *voxel = &voxels[i];
-        if (!voxel->simulate || voxel->isBullet || voxel->type != 0) continue;
+        if (!voxel->simulate || voxel->isBullet || !voxel_type_is_solid(voxel->type)) continue;
         for (int face = 0; face < 6; ++face) {
             if (!voxel->glued_faces[face]) continue;
             int nidx = voxel->glued_neighbors[face];
@@ -16202,7 +16231,7 @@ static void rebuild_dynamic_collision_particles(void)
 
     for (int voxel_index = 0; voxel_index < voxel_count; ++voxel_index) {
         const Voxel *voxel = &voxels[voxel_index];
-        if (!voxel->simulate || voxel->isBullet || voxel->type != 0) continue;
+        if (!voxel->simulate || voxel->isBullet || !voxel_type_is_solid(voxel->type)) continue;
         bool shell = dynamic_voxel_is_collision_shell(voxel_index);
         for (int corner = 0; corner < VOXEL_CORNER_COUNT; ++corner) {
             Particle *particle = voxel->particles[corner]; //pointer
@@ -16243,7 +16272,7 @@ static void rebuild_particle_collision_metadata(void)
     build_glue_cluster_ids(collisionVoxelClusterIds);
     for (int voxel_index = 0; voxel_index < voxel_count; ++voxel_index) {
         Voxel *voxel = &voxels[voxel_index];
-        if (!voxel->simulate || voxel->type != 0) continue;
+        if (!voxel->simulate || !voxel_type_is_solid(voxel->type)) continue;
         int group = collisionVoxelClusterIds[voxel_index];
         if (group < 0) group = voxel_index;
         for (int corner = 0; corner < 8; ++corner) {
@@ -17224,7 +17253,7 @@ static bool project_fluid_out_of_dynamic_voxel(Particle *fluid, Voxel *solid,
                                                 const Vector3 *cached_bmax,
                                                 bool accumulate_reaction) {
     if (!fluid || !solid || !solid->simulate || solid->isBullet ||
-        solid->type != VOXEL_TYPE_SOLID) return false;
+        !voxel_type_is_solid(solid->type)) return false;
 
     Vector3 bounds_min, bounds_max;
     if (cached_bmin && cached_bmax) {
@@ -17390,7 +17419,7 @@ static void rebuild_fluid_dynamic_voxel_list(void) {
     fluidDynamicVoxelCount = 0;
     for (int voxel_index = 0; voxel_index < voxel_count; ++voxel_index) {
         const Voxel *solid = &voxels[voxel_index];
-        if (!solid->simulate || solid->isBullet || solid->type != VOXEL_TYPE_SOLID) continue;
+        if (!solid->simulate || solid->isBullet || !voxel_type_is_solid(solid->type)) continue;
         fluidDynamicVoxelIndices[fluidDynamicVoxelCount++] = voxel_index;
     }
 }
@@ -17500,7 +17529,7 @@ static void update_voxel_velocity_range(int start, int end, int worker_id, void 
     for (int i = start; i < end; ++i) {
         int v_idx = active_voxels[i];
         Voxel *voxel = &voxels[v_idx];
-        if ((voxel->type != VOXEL_TYPE_SOLID && !voxel_is_fluid(voxel)) || voxel->isBullet) {
+        if ((!voxel_type_is_solid(voxel->type) && !voxel_is_fluid(voxel)) || voxel->isBullet) {
             continue;
         }
         bool skipVelocity = (voxel->skipCollisionVelocityFrames > 0);
@@ -19270,7 +19299,7 @@ static int find_closest_dynamic_voxel(Vector3 pos, float radius) {
     int best_idx = -1;
     for (int i = 0; i < voxel_count; ++i) {
         Voxel *v = &voxels[i];
-        if (!v->simulate || !v->vgs_active || v->type != 0 || v->isBullet || voxel_is_fluid(v)) {
+        if (!v->simulate || !v->vgs_active || !voxel_type_is_solid(v->type) || v->isBullet) {
             continue;
         }
         Vector3 delta = world_delta(v->pos, pos);
@@ -20083,7 +20112,7 @@ static void acquire_tether_hit(int idx,int hit_id,Vector3 normal) {
     if(p->respawn_timer>0 || p->tetherHolding || hit_id<0 || hit_id>=voxel_count)return;
     if(go_shielded(hit_id))return; // Intact golem shields still protect physical parts.
     Voxel *hit = &voxels[hit_id];
-    if (hit->simulate && (!hit->vgs_active || hit->isBullet || hit->type != 0 || voxel_is_fluid(hit))) {
+    if (hit->simulate && (!hit->vgs_active || hit->isBullet || !voxel_type_is_solid(hit->type))) {
         return;
     }
     if (hit->simulate && hit->sleeping) {
@@ -20108,7 +20137,7 @@ static void acquire_tether_hit(int idx,int hit_id,Vector3 normal) {
             return;
         int new_idx = table_get(h_gx, h_gy, h_gz);
         if (new_idx >= 0 && new_idx < voxel_count && voxels[new_idx].simulate &&
-            voxels[new_idx].vgs_active && !voxels[new_idx].isBullet && voxels[new_idx].type == 0) {
+            voxels[new_idx].vgs_active && !voxels[new_idx].isBullet && voxel_type_is_solid(voxels[new_idx].type)) {
             tether_idx = new_idx;
         } else {
             tether_idx = find_closest_dynamic_voxel(hit_pos, 2.5f);
@@ -20121,7 +20150,7 @@ static void acquire_tether_hit(int idx,int hit_id,Vector3 normal) {
         return;
     }
     if (voxels[tether_idx].simulate &&
-        (!voxels[tether_idx].vgs_active || voxels[tether_idx].isBullet || voxels[tether_idx].type != 0 || voxel_is_fluid(&voxels[tether_idx]))) {
+        (!voxels[tether_idx].vgs_active || voxels[tether_idx].isBullet || !voxel_type_is_solid(voxels[tether_idx].type))) {
         return;
     }
 
@@ -20272,7 +20301,7 @@ static void prepare_tether_forces(void) {
             continue;
         }
         Voxel *v = &voxels[p->tetherVoxel];
-        if (v->simulate && (!v->vgs_active || v->isBullet || v->type != 0 || voxel_is_fluid(v))) {
+        if (v->simulate && (!v->vgs_active || v->isBullet || !voxel_type_is_solid(v->type))) {
             p->tetherHolding = false;
             p->goldTetherHolding = false;
             p->tetherVoxel = -1;
@@ -20288,7 +20317,7 @@ static void prepare_tether_forces(void) {
             activate_static_voxel_for_tether(p->tetherVoxel, i, ACTIVATION_TETHER_BELIEF);
             int new_idx = table_get(h_gx, h_gy, h_gz);
             if (new_idx >= 0 && new_idx < voxel_count && voxels[new_idx].simulate &&
-                voxels[new_idx].vgs_active && !voxels[new_idx].isBullet && voxels[new_idx].type == 0) {
+                voxels[new_idx].vgs_active && !voxels[new_idx].isBullet && voxel_type_is_solid(voxels[new_idx].type)) {
                 p->tetherVoxel = new_idx;
                 p->tetherVoxelIdentity = voxels[new_idx].identity;
                 v = &voxels[new_idx];
@@ -20724,7 +20753,7 @@ static bool goliath_armor_ray(Ray ray,float reach,int ignore,int ignore_owner,
             if(skip)continue;
             int id=enemy_voxel(identity);if(id<0 || id==ignore)continue;
             Voxel *v=&voxels[id];
-            if(!v->simulate || !v->vgs_active || v->isBullet || v->type!=0)continue;
+            if(!v->simulate || !v->vgs_active || v->isBullet || !voxel_type_is_solid(v->type))continue;
             if(tetherCcdTracing && tetherCcdIgnore[id]==tetherCcdStamp)continue;
             Vector3 center=world_image(v->pos,ray.position);
             // Match the default projectile's expanded actor collision volume.
@@ -20797,7 +20826,7 @@ static bool first_voxel_hit_filtered_owner(Ray ray, float t_max, int ignore_id,
             } else if (!v->simulate) {
                 valid = true;
             } else {
-                valid = (voxel_is_visible_gameplay_leaf(v) && !v->isBullet && v->type == 0 && !voxel_is_fluid(v));
+                valid = (voxel_is_visible_gameplay_leaf(v) && !v->isBullet && voxel_type_is_solid(v->type));
             }
             if(v->golemOwned || (sight && spawn_glass(id)))valid=false;
             for(int n=0;valid && n<ignore_count;n++)if(v->identity==ignored[n])valid=false;
@@ -21991,7 +22020,7 @@ static void prepare_shard_transforms(void) {
     int broken_count = 0;
     for (int i = 0; i < dynamic_voxel_count; ++i) {
         const Voxel *v = &voxels[dynamic_voxels[i]];
-        if (v->simulate && !v->vgs_active && !v->isBullet && v->type == 0 && !voxel_is_fluid(v)) ++broken_count;
+        if (v->simulate && !v->vgs_active && !v->isBullet && voxel_type_is_solid(v->type)) ++broken_count;
     }
     if (!ensure_shard_capacity(broken_count)) return;
     int next_count = 0;
@@ -21999,7 +22028,7 @@ static void prepare_shard_transforms(void) {
     float spin_decay = powf(0.985f, dt * 60.0f);
     for (int i = 0; i < dynamic_voxel_count; ++i) {
         const Voxel *v = &voxels[dynamic_voxels[i]];
-        if (!v->simulate || v->vgs_active || v->isBullet || v->type != 0 || voxel_is_fluid(v)) continue;
+        if (!v->simulate || v->vgs_active || v->isBullet || !voxel_type_is_solid(v->type)) continue;
         bool valid = true;
         for (int corner = 0; corner < 8; ++corner) valid &= v->particles[corner] && v->particles[corner]->active;
         if (!valid) continue;
@@ -22109,7 +22138,7 @@ static void prepare_dynamic_voxel_transforms(void) {
 
         if(clarity_shield_voxel(i))continue;
         // Collect Bullet with Orb Shader
-        if (v->isBullet && v->type == 0) {
+        if (v->isBullet && voxel_type_is_solid(v->type)) {
             if (bullet_voxel_count < MAX_VOXELS) {
                 bullet_voxel_indices[bullet_voxel_count++] = i;
             }
@@ -23369,7 +23398,7 @@ static bool ray_hit_solid_voxel(Ray ray, float t_max) {
         int id = table_get(x, y, z);
         if (id >= 0 && id < voxel_count) {
             Voxel *v = &voxels[id];
-            bool solid = (!v->simulate || (v->vgs_active && !v->isBullet && v->type == 0 && !voxel_is_fluid(v)));
+            bool solid = (!v->simulate || (v->vgs_active && !v->isBullet && voxel_type_is_solid(v->type)));
             if (solid && !spawn_glass(id) && get_goliath_owner_of_voxel(id) < 0 && tetherTag[id] <= 0) {
                 return true;
             }
@@ -23575,7 +23604,7 @@ static int find_nearest_static_voxel(const Vector3 *pos, float *out_dist_sq) {
         if (v->simulate || v->isBullet) {
             continue;
         }
-        if (v->type != 0 || v->pendingActivation || v->towerTag) {
+        if (!voxel_type_is_solid(v->type) || v->pendingActivation || v->towerTag) {
             continue;
         }
         float dx = v->pos.x - pos->x;
@@ -23598,7 +23627,7 @@ static int find_goliath_harvest_voxel(const Player *bot, float *out_dist_sq) {
     float best_dist_sq = FLT_MAX;
     for (int i = 0; i < voxel_count; ++i) {
         const Voxel *voxel = &voxels[i];
-        if (voxel->simulate || voxel->isBullet || voxel->type != 0 ||
+        if (voxel->simulate || voxel->isBullet || !voxel_type_is_solid(voxel->type) ||
             voxel->pendingActivation) continue;
         /* Underfoot floor cells are close to the eye but outside the melee arc. */
         if (voxel->pos.y + VOXEL_SIZE * 0.5f < bot->pos.y - 0.25f)
@@ -24672,7 +24701,7 @@ static void net_on_receive(NetTransport *transport, int peer_slot, uint8_t chann
             int gx = net_read_i32(&reader), gy = net_read_i32(&reader), gz = net_read_i32(&reader);
             Color color = { net_read_u8(&reader), net_read_u8(&reader), net_read_u8(&reader), net_read_u8(&reader) };
             int type = net_read_u8(&reader),reinforced=net_read_u8(&reader);
-            if(reader.failed||reinforced>1||type>1||gx< -512||gx>512||gy<0||gy>512||gz< -512||gz>512)return;
+            if(reader.failed||reinforced>1||!cm_valid_material(type)||gx< -512||gx>512||gy<0||gy>512||gz< -512||gz>512)return;
             int index = add_static_voxel_at_grid(gx, gy, gz, color, type);
             if (index >= 0) {
                 voxels[index].reinforced=reinforced!=0;

@@ -25,7 +25,7 @@ static bool lobber_cover(int i,float dt,Vector3 *move){
 static bool lobber_mineable(int i,int v){
  if(v<0 || v>=voxel_count)return false;
  Voxel *cell=&voxels[v];Player *p=&players[i];
- return !cell->simulate && !cell->isBullet && !cell->pendingActivation && !cell->towerTag && cell->type==0 &&
+ return !cell->simulate && !cell->isBullet && !cell->pendingActivation && !cell->towerTag && voxel_type_is_solid(cell->type) &&
   cell->pos.y+VOXEL_SIZE*.5f>=p->pos.y-.25f && cell->pos.y-p->pos.y<=MELEE_RANGE*.8f &&
   v_length(world_delta(cell->pos,p->pos))<=lobberMineRange;
 }

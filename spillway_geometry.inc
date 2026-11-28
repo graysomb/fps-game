@@ -4,7 +4,7 @@ enum { SW_RADIUS=72, SW_WIDTH=SW_RADIUS*2, SW_HEIGHT=80 };
 enum {
     SW_AIR, SW_ROCK, SW_SHALE, SW_LICHEN, SW_ASHLAR, SW_COPING,
     SW_DARK, SW_METAL, SW_PATINA, SW_BRASS, SW_WOOD, SW_CANVAS,
-    SW_LIGHT, SW_WINDOW, SW_DRIP, SW_MOSS, SW_VAULT=128
+    SW_LIGHT, SW_WINDOW, SW_DRIP, SW_MOSS, SW_FRAME, SW_VAULT=128
 };
 typedef unsigned char SpillwayField[SW_HEIGHT][SW_WIDTH][SW_WIDTH];
 
@@ -74,6 +74,9 @@ static void sw_dam(SpillwayField *f)
                 int mat=(y>=crown-1 || (y>=arch && y<=arch+2 && d<=7)) ? SW_COPING : SW_ASHLAR;
                 if ((y==crown-4 || y==13) && z==front) mat=SW_DARK;
                 if (d>=8 && y<crown-4 && z==front) mat=SW_DRIP;
+                /* Continuous uprights and arch rings behind the dressed face. */
+                if (abs(x)<63 && z>front && z<=front+4 &&
+                    (d>=7 || (y>=arch && y<arch+4))) mat=SW_FRAME;
                 sw_put(f,x,y,z,mat);
             }
             if (d>=7 && y<crown-4)
@@ -90,8 +93,7 @@ static void sw_dam(SpillwayField *f)
     }
 }
 
-/* Both crossings have one uninterrupted walking surface. The piers,
-   spandrels and cutwaters narrow as they climb to the roadway. */
+/* The crest arches taper into a masonry roadway above the service bridge. */
 static void sw_crossings(SpillwayField *f)
 {
     for (int x=-38;x<=38;x++) {
@@ -105,17 +107,29 @@ static void sw_crossings(SpillwayField *f)
         }
         sw_box(f,x,x,18,19,-18,-2,SW_COPING);
         sw_box(f,x,x,19,19,-17,-3,SW_ASHLAR);
+        /* Twin ribs follow the masonry arch up into the deck. */
+        for (int z=-16;z<=-4;z+=8)
+            sw_box(f,x,x,d<9 ? opening : 0,19,z,z+3,SW_FRAME);
         for (int z=-18;abs(x)<28 && z<=-2;z+=16) {
             if (z==-18 || abs(x)>3) sw_put(f,x,20,z,SW_DARK);
             if (abs(x)>3 && x%9==0) sw_box(f,x,x+1,20,22,z,z,SW_COPING);
         }
+        // The independently supported center span can move at these two joints.
+        if (x==-8 || x==9) continue;
+        if (x>-8 && x<9) {
+            // A broad riverbed pier doubles as the maintenance landing.
+            sw_box(f,x,x,0,7,23,38,SW_FRAME);
+            continue;
+        }
         sw_box(f,x,x,6,7,27,33,SW_METAL);
         if (x%7==0) sw_box(f,x,x,5,6,26,34,SW_DARK);
+        sw_box(f,x,x,4,7,27,28,SW_FRAME);
+        sw_box(f,x,x,4,7,32,33,SW_FRAME);
         for (int z=26;z<=34;z+=8) {
             if (x%7==0) sw_box(f,x,x,7,9,z,z,SW_BRASS);
             sw_put(f,x,9,z,SW_METAL);
         }
-        if (abs(abs(x)-18)<=1) sw_box(f,x,x,0,5,27,33,SW_ASHLAR);
+        if (abs(abs(x)-18)<=1) sw_box(f,x,x,0,5,27,33,SW_FRAME);
     }
 }
 
@@ -247,7 +261,7 @@ static void sw_drainage_vaults(SpillwayField *f)
         for (int z=-69;z<70;z++) for (int x=-69;x<70;x++) {
             if (abs(x)%16==0 && (z+80)%18<=2) continue;
             int i=x+SW_RADIUS,k=z+SW_RADIUS;
-            if (!(*f)[y][k][i]) continue;
+            if (!(*f)[y][k][i] || (*f)[y][k][i]==SW_FRAME) continue;
             bool buried=(*f)[y+1][k][i] && (*f)[y+2][k][i] &&
                         (y<2 || (*f)[y-2][k][i]) &&
                         (*f)[y][k][i-2] && (*f)[y][k][i+2] &&
@@ -308,7 +322,7 @@ static Color sw_color(int mat,int x,int y,int z)
         {162,153,129,255},{196,181,145,255},{79,79,71,255},
         {105,113,109,255},{72,134,128,255},{181,145,87,255},
         {103,72,51,255},{184,119,66,255},{255,185,86,255},
-        {71,109,111,255},{125,119,100,255},{120,126,74,255}
+        {71,109,111,255},{125,119,100,255},{120,126,74,255},{88,107,109,255}
     };
     Color c=colors[mat];
     unsigned int block=(unsigned)((x+80+(y%4)*2)/4)*73856093u ^
@@ -344,7 +358,9 @@ static CmMap *seven_arches_map(void)
         for (int y=0;y<SW_HEIGHT;y++)
             for (int z=-71;z<=71;z++) {
                 int mat=(*field)[y][z+SW_RADIUS][x+SW_RADIUS];
-                if (mat!=SW_AIR && mat!=SW_VAULT && !landmark_add_cell(m,x,y,z,sw_color(mat,x,y,z))) goto fail;
+                if (mat==SW_AIR || mat==SW_VAULT) continue;
+                if (!landmark_add_cell(m,x,y,z,sw_color(mat,x,y,z))) goto fail;
+                if (mat==SW_FRAME) m->cells[m->count-1].material=VOXEL_TYPE_STRUCTURAL;
             }
     for (int i=0;i<4;i++)
         m->spawns[m->spawnCount++]=(CmSpawn){{-21+2*(i%2),11,-13+3*(i/2)},-126,CM_PLAYER,0};

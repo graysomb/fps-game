@@ -99,6 +99,8 @@ enum {
     GPU_AMR_META_PARTIAL_EMBEDDED = 1u << 11,
     GPU_AMR_META_REFINEMENT_FLOOR = 1u << 12,
     GPU_AMR_META_BODY_MEMBER = 1u << 13,
+    GPU_AMR_META_STRUCTURAL = 1u << 14,
+    GPU_AMR_META_MIXED = 1u << 15,
     GPU_AMR_META_REAL_MASK_SHIFT = 16,
     GPU_AMR_DECISION_REFINE = 1u,
     GPU_AMR_DECISION_COARSEN = 2u
@@ -905,7 +907,9 @@ static bool gpu_pack_world(void) {
         // flags.x is intact VGS state and flags.w is active DOF state.
         g->flags[0] = (v->sleeping || !v->vgs_active) ? 0 : 1;
         g->flags[1] = v->isBullet ? 1 : 0;
-        g->flags[2] = v->type; g->flags[3] = v->simulate_dofs ? 1 : 0;
+        // Both solid materials use the same collision, fracture and tether kernels.
+        g->flags[2] = voxel_type_is_solid(v->type) ? 0 : v->type;
+        g->flags[3] = v->simulate_dofs ? 1 : 0;
         VoxelWorldBounds bounds;
         voxel_world_bounds(v, &bounds);
         g->bounds_min[0] = bounds.minx; g->bounds_min[1] = bounds.miny; g->bounds_min[2] = bounds.minz;
@@ -920,6 +924,7 @@ static bool gpu_pack_world(void) {
                          (((uint32_t)v->orig_min_gz & 1u) << 2) |
                          ((uint32_t)VGS_OCCUPANCY_FULL << GPU_AMR_META_OCCUPANCY_SHIFT) |
                          (0xffu << GPU_AMR_META_REAL_MASK_SHIFT);
+        if (v->type == VOXEL_TYPE_STRUCTURAL) g->lifecycle[3] |= GPU_AMR_META_STRUCTURAL;
         if(v->reinforced)g->lifecycle[3]|=0x40000000u;
         if (v->goliathProjectile || clarity_is_remains(v->identity)) g->lifecycle[3] |= 0x80000000u;
         if (!vgsHierarchy.node_count) continue;
@@ -972,6 +977,8 @@ static bool gpu_pack_world(void) {
                    &child_stage, sizeof(child_stage));
         }
         g->lifecycle[3] = GPU_AMR_META_BODY_MEMBER |
+                          (node->material_mask == VGS_MATERIAL_STRUCTURAL ? GPU_AMR_META_STRUCTURAL : 0u) |
+                          (node->material_mask == VGS_MATERIAL_MIXED ? GPU_AMR_META_MIXED : 0u) |
                           (node->refinement_floor ? GPU_AMR_META_REFINEMENT_FLOOR : 0u) |
                           ((uint32_t)node->occupancy << GPU_AMR_META_OCCUPANCY_SHIFT) |
                           (node->force_refined ? GPU_AMR_META_FORCE_REFINED : 0u) |
@@ -1037,7 +1044,7 @@ static bool gpu_pack_world(void) {
     gpuPhysics.constraint_count = 0;
     for (int i = 0; vgsHierarchy.node_count && i < gpuPhysics.dynamic_voxel_count; ++i) {
         Voxel *v = &voxels[gpuPhysics.compact_to_voxel[i]];
-        if (v->sleeping || !v->vgs_active || !v->simulate_dofs || v->isBullet || v->type != 0) continue;
+        if (v->sleeping || !v->vgs_active || !v->simulate_dofs || v->isBullet || !voxel_type_is_solid(v->type)) continue;
         gpuPhysics.constraint_stage[gpuPhysics.constraint_count++] =
             (GpuConstraintState){0u, (uint32_t)i, 0u, 0u};
     }
@@ -1095,7 +1102,7 @@ static bool gpu_pack_world(void) {
 
     for (int i = 0; i < voxel_count; ++i) {
         Voxel *v = &voxels[i];
-        if (!v->simulate || v->type != 0 || v->isBullet || !v->vgs_active || tetherTag[i] <= 0) continue;
+        if (!v->simulate || !voxel_type_is_solid(v->type) || v->isBullet || !v->vgs_active || tetherTag[i] <= 0) continue;
         int player = tetherTag[i] - 1;
         if(weak_tether_enabled(player))continue;
         if (player < 0 || player >= MAX_COMBATANTS) continue;
@@ -1987,7 +1994,7 @@ static bool gpu_validate_and_commit(void) {
                 topology_changed = true;
             }
         }
-        if (v->type == 0 && !v->isBullet) {
+        if (voxel_type_is_solid(v->type) && !v->isBullet) {
             Vector3 centroid = { 0.0f, 0.0f, 0.0f };
             for (int c = 0; c < 8; ++c) {
                 if (v->particles[c]) centroid = v_add(centroid, v->particles[c]->pos);
@@ -2105,7 +2112,9 @@ static bool gpu_resident_matches_cpu(void) {
         GpuVoxelState *g = &gpuPhysics.voxel_stage[i];
         int expected_vgs = !v->sleeping && v->vgs_active;
         if (expected_vgs != g->flags[0] ||
-            v->type != g->flags[2] || (v->isBullet ? 1 : 0) != g->flags[1] ||
+            (voxel_type_is_solid(v->type) ? 0 : v->type) != g->flags[2] ||
+            (v->type == VOXEL_TYPE_STRUCTURAL) != ((g->lifecycle[3] & GPU_AMR_META_STRUCTURAL) != 0) ||
+            (v->isBullet ? 1 : 0) != g->flags[1] ||
             (v->simulate_dofs ? 1 : 0) != g->flags[3]) return false;
         uint32_t glue_mask = gpu_glued_face_mask(v);
         if ((g->lifecycle[2] & 0x3fu) != glue_mask) return false;
@@ -2136,7 +2145,7 @@ static bool gpu_refresh_tethers(void) {
         int world_id = gpuPhysics.compact_to_voxel[i];
         if (world_id < 0 || world_id >= voxel_count) return false;
         Voxel *v = &voxels[world_id];
-        if (v->type != 0 || v->isBullet || !v->vgs_active || tetherTag[world_id] <= 0) continue;
+        if (!voxel_type_is_solid(v->type) || v->isBullet || !v->vgs_active || tetherTag[world_id] <= 0) continue;
         int player = tetherTag[world_id] - 1;
         if(weak_tether_enabled(player))continue;
         if (player < 0 || player >= MAX_COMBATANTS) continue;

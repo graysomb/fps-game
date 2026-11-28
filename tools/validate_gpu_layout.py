@@ -68,7 +68,8 @@ for path, pattern in (
 ):
     flags = constants(ROOT / path, pattern)
     for name, shift in (("FORCE_REFINED", 10), ("PARTIAL_EMBEDDED", 11),
-                        ("REFINEMENT_FLOOR", 12), ("BODY_MEMBER", 13)):
+                        ("REFINEMENT_FLOOR", 12), ("BODY_MEMBER", 13),
+                        ("STRUCTURAL", 14), ("MIXED", 15)):
         if flags.get(name) != shift:
             errors.append(f"{path} AMR metadata {name} must occupy bit {shift}")
 

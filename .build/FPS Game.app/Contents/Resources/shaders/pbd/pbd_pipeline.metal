@@ -166,6 +166,8 @@ constant uint AMR_FORCE_REFINED = 1u << 10u;
 constant uint AMR_PARTIAL_EMBEDDED = 1u << 11u;
 constant uint AMR_REFINEMENT_FLOOR = 1u << 12u;
 constant uint AMR_BODY_MEMBER = 1u << 13u;
+constant uint AMR_STRUCTURAL = 1u << 14u;
+constant uint AMR_MIXED = 1u << 15u;
 constant uint AMR_REAL_MASK_SHIFT = 16u;
 constant uint AMR_DECISION_REFINE = 1u;
 constant uint AMR_DECISION_COARSEN = 2u;
@@ -528,7 +530,7 @@ inline void solveVgs(uint stage, bool hierarchyNode, device ParticleState *parti
     float vgsAlpha = u.vgs_alpha;
     float vgsBeta = v.rest_shape.w > 0.0 ? v.rest_shape.w : u.vgs_beta;
     float vgsVolume = u.vgs_volume;
-    if (hierarchyNode) {
+    if (hierarchyNode && (v.lifecycle.w & AMR_STRUCTURAL) == 0u) {
         float restEdge = v.pos_rest_edge.w;
         float sizeRatio = clamp(u.particle_hash_step / restEdge, 0.0f, 1.0f);
         float strengthScale = sizeRatio * sizeRatio;
@@ -608,7 +610,8 @@ inline bool amrPartial(VoxelState v) {
     return (v.lifecycle.w & AMR_PARTIAL_EMBEDDED) != 0u;
 }
 inline bool amrRepresented(VoxelState v) {
-    return (amrOccupancy(v) == 2u || amrPartial(v)) && amrRealMask(v) == 0xffu;
+    return (v.lifecycle.w & AMR_MIXED) == 0u &&
+           (amrOccupancy(v) == 2u || amrPartial(v)) && amrRealMask(v) == 0xffu;
 }
 inline uint partialNodeBase(uint stage, constant GpuUniforms &u) {
     return (stage - uint(u.voxel_count)) * PARTIAL_NODE_WORDS;
@@ -2361,7 +2364,7 @@ inline void gatherBreakMask(uint gid, device ParticleState *particle,
     }
     VoxelState v = voxel[id];
     if (v.flags.x == 0 || v.flags.w == 0 || v.flags.y != 0 || v.flags.z != 0 ||
-        (v.lifecycle.w & 0x80000000u) != 0u || v.pos_rest_edge.w <= 0.0f) {
+        (v.lifecycle.w & (0x80000000u | AMR_MIXED)) != 0u || v.pos_rest_edge.w <= 0.0f) {
         voxel[id] = v;
         return;
     }
