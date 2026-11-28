@@ -19,6 +19,12 @@ Each landmark is twice its original width, height and depth. The map still uses 
 | [Colossus GIF](animations/colossus.gif) | [![Colossus concept](concepts/colossus.jpg)](concepts/colossus.jpg) | [![Colossus in the physics test](captures/colossus.jpg)](captures/colossus.jpg) |
 | [Pyramid GIF](animations/pyramid.gif) | [![Pyramid concept](concepts/pyramid.jpg)](concepts/pyramid.jpg) | [![Pyramid in the physics test](captures/pyramid.jpg)](captures/pyramid.jpg) |
 
+## Seven Arches Firefight arena
+
+Choose **Firefight → New Game**, open the map library with **Tab** or the controller’s top face button, and select **Seven Arches**. Ready up to start. All ten landmarks share one bounded 96 m arena. Players spawn between the castle and the bridge. Take the stairs for the elevated route or pass under the central arch toward the camp and boss plaza. Four enemy entrances feed the surrounding streets.
+
+![Seven Arches arena overview](seven-arches.jpg)
+
 ## What passed
 
 The ten maps contain 36,437 cells, up from 4,543. Each map runs for 600 fixed steps (ten seconds) on both Metal and single-threaded CPU. The harness releases every authored cell through gameplay activation and counts broken cell constraints, AMR parent constraints and glued faces cumulatively. It walks the player route before release and at the end of the simulation. On the bridge it also walks and jumps the 46 m approach, deck and descent.

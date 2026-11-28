@@ -112,5 +112,67 @@ static CmMap *landmark_map(int kind)
     return m;
 }
 
+typedef struct {
+    CmMap *map;
+    int x, z;
+} LandmarkPlacement;
+
+static bool place_landmark_cell(void *context, int x, int y, int z, Color color)
+{
+    LandmarkPlacement *site = context;
+    return landmark_add_cell(site->map, site->x + x, y, site->z + z, color);
+}
+
+static CmMap *seven_arches_map(void)
+{
+    // Grid offsets follow landmarkNames order. The bridge divides the two plazas.
+    static const int sites[LANDMARK_COUNT][2] = {
+        {0,-70}, {0,0}, {54,50}, {-44,-48}, {48,-46},
+        {-46,48}, {0,64}, {-68,24}, {68,-12}, {-68,-14}
+    };
+    CmMap *m = cm_new();
+    if (!m) return NULL;
+    strcpy(m->name, "Seven Arches");
+    m->width = 96;
+    m->periodic = false;
+    for (int kind = 0; kind < LANDMARK_COUNT; ++kind) {
+        LandmarkPlacement site = {m,sites[kind][0],sites[kind][1]};
+        if (!landmark_emit(kind,&site,place_landmark_cell)) goto fail;
+    }
+
+    // Low masonry blocks shelter the exposed approaches to the deck.
+    for (int sx = -1; sx <= 1; sx += 2)
+        for (int sz = -1; sz <= 1; sz += 2)
+            for (int x = 0; x < 8; ++x)
+                for (int y = 0; y < 4; ++y)
+                    for (int z = 0; z < 4; ++z)
+                        if (!landmark_add_cell(m,sx*24+x-4,y,sz*22+z-2,
+                                y == 3 ? (Color){202,185,152,255} : (Color){148,158,170,255})) goto fail;
+    for (int i = 0; i < 4; ++i)
+        m->spawns[m->spawnCount++] = (CmSpawn){{(i%2)*2,BASE_EYE_HEIGHT,-20-(i/2)*2},180,CM_PLAYER,0};
+    m->spawns[m->spawnCount++] = (CmSpawn){{0,0,8},0,CM_CAMP,0};
+    m->spawns[m->spawnCount++] = (CmSpawn){{0,0,15},0,CM_BOSS,0};
+    static const Vector3 entrances[] = {{0,BASE_EYE_HEIGHT,42},{42,BASE_EYE_HEIGHT,8},
+                                        {-42,BASE_EYE_HEIGHT,6},{16,BASE_EYE_HEIGHT,-40}};
+    for (int i = 0; i < 4; ++i)
+        m->spawns[m->spawnCount++] = (CmSpawn){entrances[i],0,CM_ENTRANCE,i};
+    static const Pickup supplies[] = {
+        {.pos={8,1,7},.type=PICKUP_AMMO}, {.pos={-23,1,16},.type=PICKUP_HEALTH},
+        {.pos={24,1,-15},.type=PICKUP_HEALTH}, {.pos={22,1,0},.type=PICKUP_GRENADE},
+        {.pos={-22,1,0},.type=PICKUP_AMMO}, {.pos={0,1,24},.type=PICKUP_GRENADE}
+    };
+    memcpy(m->supplies,supplies,sizeof(supplies));
+    m->pickupCount = sizeof(supplies)/sizeof(supplies[0]);
+    if (cm_validate(m)) return m;
+fail:
+    cm_free(m);
+    return NULL;
+}
+
+static CmMap *cm_open_arena(const char *path)
+{
+    return !strcmp(path,SEVEN_ARCHES_MAP) ? seven_arches_map() : cm_read(path);
+}
+
 static CmMap *cmTour;
-static bool cm_load_selected(void){CmMap *m=cmTesting?cm_clone(cmTour?cmTour:cmDocument):cm_read(cmSelectedPath);if(!m)return false;if(!cm_apply(m,false)){cm_free(m);return false;}cm_free(cmRuntime);cmRuntime=m;return true;}
+static bool cm_load_selected(void){CmMap *m=cmTesting?cm_clone(cmTour?cmTour:cmDocument):cm_open_arena(cmSelectedPath);if(!m)return false;if(!cm_apply(m,false)){cm_free(m);return false;}cm_free(cmRuntime);cmRuntime=m;return true;}

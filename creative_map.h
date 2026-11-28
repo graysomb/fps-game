@@ -2,6 +2,7 @@
 #define CM_SPAWNS 64
 #define CM_NAME 64
 #define CM_PATH 512
+#define SEVEN_ARCHES_MAP "builtin:seven-arches"
 #define CM_MIN_WIDTH 40
 #define CM_MAX_WIDTH 256
 enum {CM_PLAYER,CM_ENTRANCE,CM_CAMP,CM_BOSS};

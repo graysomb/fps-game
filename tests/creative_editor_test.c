@@ -179,6 +179,68 @@ static void landmark_tours(void){
  testInput=false;
  puts("All ten landmark menu launches, grounded spawns and F10 returns: PASS");
 }
+static void seven_arches_firefight(void)
+{
+    base();
+    creativeModeActive = ce.active = false;
+    testInput = true;
+    gameState = GAME_STATE_MENU;
+    couchSelection = 0;
+    kp[KEY_ENTER] = true;
+    assert(couch_frame() && couchFirefightMenu);
+    couchSelection = 1;
+    assert(couch_frame() && couchLobby);
+    kp[KEY_ENTER] = false;
+    kp[KEY_TAB] = true;
+    assert(couch_frame() && ce.lobby);
+    kp[KEY_TAB] = false;
+    kp[KEY_DOWN] = kp[KEY_ENTER] = true;
+    assert(ce_frame() && !ce.lobby && useCustomMap && !strcmp(cmSelectedPath,SEVEN_ARCHES_MAP));
+    kp[KEY_DOWN] = kp[KEY_ENTER] = false;
+    kp[KEY_K] = true;
+    assert(couch_frame() && multiplayerActivePlayers == 2);
+    kp[KEY_K] = false;
+    for (int d = 0; d < 2; ++d) {
+        pads[d] = pp[d][GAMEPAD_BUTTON_MIDDLE_RIGHT] = true;
+        assert(couch_frame() && multiplayerActivePlayers == 3 + d);
+        pp[d][GAMEPAD_BUTTON_MIDDLE_RIGHT] = false;
+    }
+    kp[KEY_ENTER] = kp[KEY_RIGHT_SHIFT] = true;
+    pp[0][GAMEPAD_BUTTON_RIGHT_FACE_DOWN] = pp[1][GAMEPAD_BUTTON_RIGHT_FACE_DOWN] = true;
+    assert(couch_frame() && gameState == GAME_STATE_PLAYING && firefightHumans == 4);
+    kp[KEY_ENTER] = false;
+    assert(!strcmp(cmRuntime->name,"Seven Arches") && cmRuntime->count == 36437 + 4*128);
+    assert(firefightWave == 1 && fpCheckpoint.valid);
+    for (int i = 0; i < 4; ++i) {
+        Vector3 marker, position;
+        ffEntrance = i;
+        assert(cm_spawn(CM_ENTRANCE,i,&marker,NULL) && ff_spawn_position(MAX_PLAYERS,&position));
+        assert(Vector3Distance(position,marker) < 1.0f);
+    }
+    update_firefight_logic(3.0f);
+    assert(firefightEnemiesSpawned > 0);
+    for (int tick = 0; tick < 400 && firefightWaveState == FIREFIGHT_STATE_ACTIVE; ++tick) {
+        update_firefight_logic(0.5f);
+        for (int i = MAX_PLAYERS; i < MAX_COMBATANTS; ++i)
+            if (players[i].respawn_timer <= 0) kill_player(i,0,true,false);
+    }
+    assert(firefightWaveState == FIREFIGHT_STATE_LOOT);
+    update_firefight_logic(FF_LOOT_SECONDS + 1.0f);
+    assert(firefightWaveState == FIREFIGHT_STATE_INTERMISSION);
+    assert(camp.active && fabsf(camp.pos.z - 8) < 0.1f);
+    camp_end();
+    start_firefight_wave(12);
+    update_firefight_logic(3.0f);
+    assert(goActive && goCombatEnabled && fabsf(goFight.position.z - 15) < 0.1f);
+    if (getenv("FPS_FIREFIGHT_SAVE") && getenv("FPS_FIREFIGHT_SAVE")[0]) {
+        cmSelectedPath[0] = 0;
+        useCustomMap = false;
+        assert(fp_save_continue() && firefightWave == 12 && useCustomMap);
+        assert(!strcmp(cmRuntime->name,"Seven Arches") && !strcmp(cmSelectedPath,SEVEN_ARCHES_MAP));
+    }
+    puts("Seven Arches lobby, four entrances, wave spawn, camp and boss: PASS");
+}
+
 static void sandbox(void){base();ce_play(0);assert(cmTesting&&ce.sandbox&&enemyLab&&ce.menu==7);int count=cmDocument->count;enemy_lab_spawn(4,ENEMY_TYPE_SWARMER,(Vector3){0,1,-6});assert(players[4].respawn_timer==0);ce_return();assert(!cmTesting&&!enemyLab&&cmDocument->count==count);puts("Sandbox enemy preview and restoration: PASS");}
 static bool lanJoined,lanOkay;
 static void lan_receive(NetTransport *t,int peer,uint8_t channel,const uint8_t *data,size_t len,void *user){NetReader r;NetPacketHeader h;net_reader_init(&r,data,len);if(!net_read_header(&r,&h))return;net_on_receive(t,peer,channel,data,len,user);if(t->role==NET_ROLE_HOST&&h.type==NET_MSG_HELLO&&netPeerPlayerMask[peer]){lanJoined=true;net_host_start_match();}if(t->role==NET_ROLE_CLIENT&&netWorldReady){lanOkay=useCustomMap&&FLOOR_SIZE==128&&cmRuntime&&cmRuntime->spawnCount==8&&cmRuntime->duckCount==1&&foundryTrapCount==1&&foundryTraps[0].originalCount==2&&voxel_count>=2;}}
@@ -189,4 +251,4 @@ static void scenes(void){base();weaponRenderingReady=weapon_renderer_init();char
  double times[90];for(int f=0;f<100;f++){double start=GetTime();ce_thumbnails();render_gameplay_view(screens,&rp,&rw,&rh,true);glFinish();if(f>=10)times[f-10]=(GetTime()-start)*1000;}for(int a=0;a<90;a++)for(int b=a+1;b<90;b++)if(times[b]<times[a]){double t=times[a];times[a]=times[b];times[b]=t;}printf("Editor %dm four-view: median %.3f ms, p95 %.3f ms\n",(int)cmDocument->width,times[45],times[85]);TakeScreenshot(scenario?"artifacts/creative-256-scene.png":"artifacts/creative-foundry-scene.png");assert(activePlayers==4);}
  for(int i=0;i<rp;i++)UnloadRenderTexture(screens[i]);character_renderer_shutdown();weapon_renderer_shutdown();shutdown_world_visuals();}
 static void captures(void){base();ceSeats[0].panel=1;for(int size=0;size<2;size++){int w=size?640:1280,h=size?360:720;RenderTexture2D rt=LoadRenderTexture(w,h);BeginTextureMode(rt);ClearBackground(DARKGRAY);ce_hud(0,w,h);EndTextureMode();Image im=LoadImageFromTexture(rt.texture);ImageFlipVertical(&im);ExportImage(im,size?"artifacts/creative-four-player.png":"artifacts/creative-full.png");UnloadImage(im);UnloadRenderTexture(rt);}}
-int main(int argc,char **argv){SetLoggingEnabled(false);SetTraceLogLevel(LOG_WARNING);SetConfigFlags(FLAG_WINDOW_HIDDEN);InitWindow(1280,720,"Creative tests");MakeDirectory("artifacts");if(argc>1){if(!strcmp(argv[1],"bench")){scenes();ce_shutdown();CloseWindow();return 0;}return lan(!strcmp(argv[1],"host"));}landmark_tours();physics_button();files();editing();templates();gameplay();custom_trap();object_moves();controls();file_menu();sandbox();captures();ce_shutdown();clear_world_voxels();CloseWindow();puts("Creative regression tests passed");return 0;}
+int main(int argc,char **argv){SetLoggingEnabled(false);SetTraceLogLevel(LOG_WARNING);SetConfigFlags(FLAG_WINDOW_HIDDEN);InitWindow(1280,720,"Creative tests");MakeDirectory("artifacts");if(argc>1){if(!strcmp(argv[1],"seven-arches")){seven_arches_firefight();CloseWindow();return 0;}if(!strcmp(argv[1],"bench")){scenes();ce_shutdown();CloseWindow();return 0;}return lan(!strcmp(argv[1],"host"));}landmark_tours();physics_button();files();editing();templates();gameplay();custom_trap();object_moves();controls();file_menu();sandbox();captures();ce_shutdown();clear_world_voxels();CloseWindow();puts("Creative regression tests passed");return 0;}

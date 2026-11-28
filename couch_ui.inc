@@ -47,6 +47,7 @@ static void couch_begin_lobby(bool practice) {
     couchFirefightMenu=false;
     enemyLab=false;
     if(gameMode==GAME_MODE_DEATHMATCH) {currentWorldType=WORLD_TYPE_CROSSCUT;useCustomMap=false;}
+    if(practice && !strcmp(cmSelectedPath,SEVEN_ARCHES_MAP)){useCustomMap=false;cmSelectedPath[0]=0;}
     firefightPractice=practice;
     couchLobby=true; couchSelection=0;
     multiplayerActivePlayers=1;

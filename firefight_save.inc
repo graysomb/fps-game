@@ -16,6 +16,7 @@ typedef struct {
     FpSavedPlayer player[MAX_PLAYERS];
     uint32_t ranks[MAX_PLAYERS][3];
 } FpSavedRun;
+enum { FP_MAP_SEVEN_ARCHES = 2 }; /* Stored in the existing customMap field. */
 typedef struct {uint32_t id;int32_t type,owner,slot;float x,y,z;} FpSavedItem;
 static int fpSaveWave=-1,fpSaveHumans;
 
@@ -52,7 +53,7 @@ static bool fp_save_valid(const FpSavedRun *s) {
        s->lives<0 || s->lives>FP_SAVE_MAX_WAVE || s->score<0 || s->kills<0 ||
        s->repeatCursor<0 || s->repeatCursor>INT_MAX-100 || !s->nextId ||
        s->unlocked>>FP_RULE_COUNT || s->foundry<0 || s->foundry>1 || s->endless<0 || s->endless>1 ||
-       s->checkpoints<0 || s->checkpoints>1 || s->customMap<0 || s->customMap>1 ||
+       s->checkpoints<0 || s->checkpoints>1 || s->customMap<0 || s->customMap>FP_MAP_SEVEN_ARCHES ||
        s->mapSlot<0 || s->mapSlot>2 || s->templeStage<0 || s->templeStage>4 ||
        s->megalithStage<0 || s->megalithStage>5 || s->megalithType<0 || s->megalithType>1 ||
        s->hyperStage<0 || s->hyperStage>4 || s->forerunnerStage<0 || s->forerunnerStage>4 ||
@@ -127,7 +128,7 @@ static void fp_save_write(void) {
         .unlocked=c->unlocked,.count=(uint32_t)c->count,.wave=c->wave,.lives=c->lives,.score=c->score,.kills=c->kills,
         .repeatCursor=c->repeatCursor,.pendingCount=c->pendingCount,.total=c->total,.humans=firefightHumans,
         .world=currentWorldType,.foundry=firefightFoundry,.endless=firefightEndless,.checkpoints=firefightCheckpoints,
-        .customMap=useCustomMap,.mapSlot=creativeMapSlot,.templeStage=templeTargetStage,.megalithStage=megalithTargetStage,
+        .customMap=useCustomMap && !strcmp(cmSelectedPath,SEVEN_ARCHES_MAP) ? FP_MAP_SEVEN_ARCHES : useCustomMap,.mapSlot=creativeMapSlot,.templeStage=templeTargetStage,.megalithStage=megalithTargetStage,
         .megalithType=megalithArchetype,.hyperStage=hyperTargetStage,.forerunnerStage=forerunnerTargetStage,
         .forerunnerType=forerunnerArchetype,.sanctumSteps=sanctumGrowthSteps,.sanctumTopology=sanctumTopologyMode};
     memcpy(s.remaining,c->remaining,sizeof(s.remaining));memcpy(s.pending,c->pending,sizeof(s.pending));memcpy(s.ranks,c->upgrades,sizeof(s.ranks));
@@ -188,7 +189,9 @@ static bool fp_save_continue(void) {
     multiplayerActivePlayers=firefightHumans=s.humans;
     currentWorldType=s.world;set_current_world_seed(s.seed);
     firefightFoundry=s.foundry;firefightEndless=s.endless;firefightCheckpoints=s.checkpoints;
-    useCustomMap=s.customMap;creativeMapSlot=s.mapSlot;
+    useCustomMap=s.customMap!=0;creativeMapSlot=s.mapSlot;
+    if(s.customMap==FP_MAP_SEVEN_ARCHES) strcpy(cmSelectedPath,SEVEN_ARCHES_MAP);
+    else if(!strcmp(cmSelectedPath,SEVEN_ARCHES_MAP)) cmSelectedPath[0]=0;
     templeTargetStage=s.templeStage;megalithTargetStage=s.megalithStage;megalithArchetype=s.megalithType;
     hyperTargetStage=s.hyperStage;forerunnerTargetStage=s.forerunnerStage;forerunnerArchetype=s.forerunnerType;
     sanctumGrowthSteps=s.sanctumSteps;sanctumTopologyMode=s.sanctumTopology;
