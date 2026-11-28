@@ -51,9 +51,40 @@ static void ai_nav_search(int slot,Vector3 goal) {
 static Vector3 ai_navigation_direction(Player *bot,Vector3 desired,float dt) {
     int slot=(int)(bot-players);if(slot<0 || slot>=MAX_COMBATANTS)return desired;
     AiNavigation *route=&aiNavigation[slot];route->retry=fmaxf(0,route->retry-dt);
+    Vector3 requestedGoal=world_wrap(v_add(bot->pos,desired));
     desired.y=0;float distance=v_length(desired);
     if(distance<.01f){route->count=route->next=0;return desired;}
     Vector3 goal=world_wrap(v_add(bot->pos,desired));
+    if(useCustomMap && cmRuntime && cmRuntime->spillway && distance>=1.5f){
+        /* Rifle steering supplies a horizontal displacement. Recover the
+         * elevation of its remembered enemy when it is pursuing that point. */
+        AiCombat *aw=&aiCombat[slot];
+        if(aw->target>=0 && hypotf(requestedGoal.x-aw->known.x,requestedGoal.z-aw->known.z)<1)
+            requestedGoal.y=aw->known.y;
+        bool ascend=requestedGoal.y>9 && bot->pos.y<9.9f;
+        bool descend=requestedGoal.y<6 && bot->pos.y>5.3f;
+        if(ascend || descend){
+            float entry=ascend ? 15 : -5;
+            if(bot->pos.x<17){
+                goal=spillway_crossing_target(bot->pos,(Vector3){20,bot->pos.y,entry});
+            }else if(fabsf(bot->pos.x-20)>1.0f || (ascend ? bot->pos.z>15.5f : bot->pos.z< -5.5f)){
+                goal=(Vector3){20,bot->pos.y,entry};
+            }else{
+                Vector3 climb={(20-bot->pos.x)*.4f,0,ascend ? -1 : 1};
+                Vector3 ahead=v_add(bot->pos,v_mul(v_norm(climb),.65f));
+                if(ascend && bot->onGround && player_aabb_hits_world_ex(ahead,player_collision_half(bot),slot)){
+                    ahead.y+=VOXEL_SIZE;
+                    if(!player_aabb_hits_world_ex(ahead,player_collision_half(bot),slot))
+                        bot->vel.y=JUMP_SPEED;
+                }
+                route->count=route->next=0;
+                return climb;
+            }
+        }else goal=spillway_crossing_target(bot->pos,requestedGoal);
+        desired=world_delta(goal,bot->pos);
+        desired.y=0;
+        distance=v_length(desired);
+    }
     // Some callers pass a unit steering vector. Extend it only for routing.
     if(distance<1.5f)goal=world_wrap(v_add(bot->pos,v_mul(v_norm(desired),4)));
     if(route->count && (fabsf(route->points[route->next].y-bot->pos.y)>1 ||

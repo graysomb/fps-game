@@ -179,6 +179,83 @@ static void landmark_tours(void){
  testInput=false;
  puts("All ten landmark menu launches, grounded spawns and F10 returns: PASS");
 }
+static void spillway_walk_frame(void)
+{
+    ct_frame(PBD_MAX_STEP_DT);
+    HandleKeyboardInput(0,PBD_MAX_STEP_DT);
+    net_integrate_player(&players[0],PBD_MAX_STEP_DT,true);
+    spillway_update_current();
+}
+
+static void walk_spillway(void)
+{
+    Player *p = &players[0];
+    int lives = firefightTeamLives;
+    for (int crossing = 0; crossing < 2; ++crossing) {
+        float floor = crossing ? 4.0f : 10.0f;
+        p->pos = (Vector3){-18,floor + BASE_EYE_HEIGHT,crossing ? 15 : -5};
+        p->yaw = -90;
+        p->vel = (Vector3){0};
+        kd[KEY_W] = false;
+        ct_frame(PBD_MAX_STEP_DT);
+        kd[KEY_W] = true;
+        for (int tick = 0; tick < 900 && p->pos.x < 20; ++tick) {
+            spillway_walk_frame();
+            assert(fabsf(p->pos.y - floor - BASE_EYE_HEIGHT) < 0.1f);
+        }
+        assert(p->pos.x >= 20 && combatantLife[0] == LIFE_ALIVE);
+        if (crossing == 0) {
+            p->yaw = 180;
+            for (int tick = 0; tick < 900 && p->pos.z < 15; ++tick)
+                spillway_walk_frame();
+            assert(p->pos.z >= 15 && fabsf(p->pos.y - 4 - BASE_EYE_HEIGHT) < 0.1f);
+        }
+    }
+    p->pos = (Vector3){0,10 + BASE_EYE_HEIGHT,-5};
+    p->yaw = 180;
+    p->vel = (Vector3){0};
+    for (int tick = 0; tick < 600 && combatantLife[0] == LIFE_ALIVE; ++tick)
+        spillway_walk_frame();
+    kd[KEY_W] = false;
+    assert(combatantLife[0] == LIFE_WAITING && firefightTeamLives == lives - 1);
+    for (int tick = 0; tick < 6000 && combatantLife[0] == LIFE_WAITING; ++tick) {
+        ff_update_coop(PBD_MAX_STEP_DT);
+        spillway_update_current();
+    }
+    assert(combatantLife[0] == LIFE_ALIVE && fabsf(p->pos.x) >= 12 && firefightTeamLives == lives - 1);
+    puts("Spillway upper and lower crossings, east stairs, fall through crest gap and co-op respawn: PASS");
+}
+
+static void spillway_enemy_crossings(void)
+{
+    const int slot = MAX_PLAYERS;
+    const int entrances[] = {1,3,2,3};
+    for (int route = 0; route < 4; ++route) {
+        int group = entrances[route];
+        Vector3 start, goal;
+        assert(cm_spawn(CM_ENTRANCE,group,&start,NULL));
+        if (route < 2) assert(cm_spawn(CM_ENTRANCE,group-1,&goal,NULL));
+        else assert(cm_spawn(CM_PLAYER,0,&goal,NULL));
+        init_firefight_bot_entity(slot,ENEMY_TYPE_STANDARD,INPUT_TYPE_BOT_MEDIUM);
+        Player *p = &players[slot];
+        p->pos = start;
+        if (route >= 2) {
+            aiCombat[slot].target = 0;
+            aiCombat[slot].known = goal;
+        }
+        for (int tick = 0; tick < 1600; ++tick) {
+            Vector3 delta = world_delta(goal,p->pos);
+            if (hypotf(delta.x,delta.z) < 3.0f && fabsf(delta.y) < 1) break;
+            if (route >= 2) delta.y = 0;  // Riflemen steer toward their remembered target in X/Z.
+            bot_apply_move(p,&botStates[slot],delta,MOVE_SPEED,0.02f);
+            net_integrate_player(p,0.02f,true);
+            assert(p->pos.y > 3.0f);
+        }
+        assert(hypotf(p->pos.x-goal.x,p->pos.z-goal.z) < 3.0f && fabsf(p->pos.y-goal.y) < 1);
+    }
+    puts("Spillway rifleman pursuit across both decks and from the lower entrances to spawn: PASS");
+}
+
 static void seven_arches_firefight(void)
 {
     base();
@@ -209,8 +286,9 @@ static void seven_arches_firefight(void)
     pp[0][GAMEPAD_BUTTON_RIGHT_FACE_DOWN] = pp[1][GAMEPAD_BUTTON_RIGHT_FACE_DOWN] = true;
     assert(couch_frame() && gameState == GAME_STATE_PLAYING && firefightHumans == 4);
     kp[KEY_ENTER] = false;
-    assert(!strcmp(cmRuntime->name,"Seven Arches") && cmRuntime->count == 36437 + 4*128);
+    assert(!strcmp(cmRuntime->name,"The Spillway") && !cmRuntime->periodic);
     assert(firefightWave == 1 && fpCheckpoint.valid);
+    walk_spillway();
     for (int i = 0; i < 4; ++i) {
         Vector3 marker, position;
         ffEntrance = i;
@@ -227,18 +305,22 @@ static void seven_arches_firefight(void)
     assert(firefightWaveState == FIREFIGHT_STATE_LOOT);
     update_firefight_logic(FF_LOOT_SECONDS + 1.0f);
     assert(firefightWaveState == FIREFIGHT_STATE_INTERMISSION);
-    assert(camp.active && fabsf(camp.pos.z - 8) < 0.1f);
+    Vector3 marker;
+    assert(cm_spawn(CM_CAMP,0,&marker,NULL) && camp.active && Vector3Distance(camp.pos,marker) < 0.15f);
     camp_end();
     start_firefight_wave(12);
     update_firefight_logic(3.0f);
-    assert(goActive && goCombatEnabled && fabsf(goFight.position.z - 15) < 0.1f);
+    assert(cm_spawn(CM_BOSS,0,&marker,NULL) && goActive && goCombatEnabled);
+    assert(Vector3Distance(goFight.position,marker) < 0.15f);
     if (getenv("FPS_FIREFIGHT_SAVE") && getenv("FPS_FIREFIGHT_SAVE")[0]) {
         cmSelectedPath[0] = 0;
         useCustomMap = false;
         assert(fp_save_continue() && firefightWave == 12 && useCustomMap);
-        assert(!strcmp(cmRuntime->name,"Seven Arches") && !strcmp(cmSelectedPath,SEVEN_ARCHES_MAP));
+        assert(!strcmp(cmRuntime->name,"The Spillway") && !strcmp(cmSelectedPath,SEVEN_ARCHES_MAP));
     }
-    puts("Seven Arches lobby, four entrances, wave spawn, camp and boss: PASS");
+    puts("Spillway lobby, four entrances, wave spawn, camp and boss: PASS");
+    ResetGame();
+    spillway_enemy_crossings();
 }
 
 static void sandbox(void){base();ce_play(0);assert(cmTesting&&ce.sandbox&&enemyLab&&ce.menu==7);int count=cmDocument->count;enemy_lab_spawn(4,ENEMY_TYPE_SWARMER,(Vector3){0,1,-6});assert(players[4].respawn_timer==0);ce_return();assert(!cmTesting&&!enemyLab&&cmDocument->count==count);puts("Sandbox enemy preview and restoration: PASS");}

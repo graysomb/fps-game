@@ -13,6 +13,7 @@ uint voxelPatternKey() {
 }
 uniform sampler2D texture0;
 uniform int caEnabled;
+uniform int spillwayMasonry;
 uniform float caBlend;
 // Keep this sampling function identical in both voxel fragment shaders.
 float cellularShade() {
@@ -50,6 +51,14 @@ void main() {
     bool isEdge = (fu < 0.02 || fu > 0.98 || fv < 0.02 || fv > 0.98);
     
     vec3 result = fragColor.rgb * cellularShade();
-    if (isEdge) result *= 0.1;
+    if (spillwayMasonry != 0) {
+        vec2 seam = min(vec2(fu, fv), 1.0 - vec2(fu, fv));
+        vec2 pixel = max(fwidth(fragTexCoord), vec2(0.001));
+        vec2 coverage = clamp((0.025 - seam) / pixel + 0.5, 0.0, 1.0)
+                      * clamp(0.05 / pixel, 0.0, 1.0);
+        float sun = max(dot(normalize(caFace), normalize(vec3(-0.62, 0.70, -0.36))), 0.0);
+        result *= mix(vec3(0.66, 0.74, 0.80), vec3(1.22, 1.13, 1.00), sun);
+        result *= 1.0 - 0.28 * max(coverage.x, coverage.y);
+    } else if (isEdge) result *= 0.1;
     finalColor = vec4(result, fragColor.a);
 }

@@ -19,11 +19,15 @@ Each landmark is twice its original width, height and depth. The map still uses 
 | [Colossus GIF](animations/colossus.gif) | [![Colossus concept](concepts/colossus.jpg)](concepts/colossus.jpg) | [![Colossus in the physics test](captures/colossus.jpg)](captures/colossus.jpg) |
 | [Pyramid GIF](animations/pyramid.gif) | [![Pyramid concept](concepts/pyramid.jpg)](concepts/pyramid.jpg) | [![Pyramid in the physics test](captures/pyramid.jpg)](captures/pyramid.jpg) |
 
-## Seven Arches Firefight arena
+## The Spillway Firefight arena
 
-Choose **Firefight → New Game**, open the map library with **Tab** or the controller’s top face button, and select **Seven Arches**. Ready up to start. All ten landmarks share one bounded 96 m arena. Players spawn between the castle and the bridge. Take the stairs for the elevated route or pass under the central arch toward the camp and boss plaza. Four enemy entrances feed the surrounding streets.
+Choose **Firefight → New Game**, open the map library with **Tab** or the controller’s top face button, select **The Spillway**, and ready up. Previous Seven Arches checkpoints load this arena.
 
-![Seven Arches arena overview](seven-arches.jpg)
+The crest road crosses the gorge 10 m above its bed. Bank stairs lead down to a second crossing at 4 m and a maintenance gallery cut into the west cliff. Three outlets feed the current below. A fall into the water costs a team life in co-op when one is available.
+
+![The Spillway in the game](seven-arches.jpg)
+
+[Original Spillway concept](concepts/seven-arches-spillway.png)
 
 ## What passed
 

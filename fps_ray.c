@@ -4197,6 +4197,7 @@ static int staticSurfaceOccupiedCellCount = 0;
 static Mesh  greedyMesh = { 0 };
 static Material greedyMaterial;
 static bool greedyMaterialInit = false;
+static int spillwayMasonryLocation;
 static bool  meshDirty  = true;
 
 static Color voxel_belief_debug_color(const Voxel *voxel)
@@ -10754,6 +10755,8 @@ static void ResetGame(void) {
     meshDirty = true;
 
     if (useCustomMap) {
+        cm_free(cmRuntime);
+        cmRuntime=NULL;
         if(cmSelectedPath[0] || cmTesting)cm_load_selected();else load_map_slot(creativeMapSlot);
         for(int n=0;n<MAX_PLAYERS;n++){players[n].pos=pick_player_spawn(n);float yaw=players[n].yaw;Vector3 pos;if(cm_spawn(CM_PLAYER,n,&pos,&yaw)){players[n].pos=pos;players[n].yaw=yaw;}players[n].death_pos=players[n].pos;}
     }
@@ -11448,6 +11451,7 @@ static bool activate_static_voxel_for_tether(int voxel_idx, int activator, float
 }
 
 static void apply_matter_damage(int player_index,int attacker_index,float damage);
+static void resolve_player_death(int player_index,int attacker_index,bool award_kill,bool award_debris,bool downed);
 static void kill_player(int player_index, int attacker_index,
                         bool award_kill, bool award_debris)
 {
@@ -11470,13 +11474,18 @@ static void kill_player(int player_index, int attacker_index,
         return;
     }
     if(gameMode==GAME_MODE_FIREFIGHT && player_index<firefightHumans && player->invuln_timer>0) return;
+    bool downed = gameMode==GAME_MODE_FIREFIGHT && player_index<firefightHumans &&
+                  firefightHumans>1 && player->pos.y>=-10.0f && !firefightPractice;
+    resolve_player_death(player_index,attacker_index,award_kill,award_debris,downed);
+}
+
+static void resolve_player_death(int player_index,int attacker_index,bool award_kill,bool award_debris,bool downed)
+{
+    Player *player=&players[player_index];
     aim_cancel(player_index);
     combat_ui_damage(player_index,attacker_index);
-    combat_ui_death(player_index,attacker_index,award_debris,
-        gameMode==GAME_MODE_FIREFIGHT && player_index<firefightHumans &&
-        firefightHumans>1 && player->pos.y>=-10.0f && !firefightPractice);
-    if(gameMode==GAME_MODE_FIREFIGHT && player_index<firefightHumans &&
-       firefightHumans>1 && player->pos.y>=-10.0f && !firefightPractice) {
+    combat_ui_death(player_index,attacker_index,award_debris,downed);
+    if(downed) {
         combatantLife[player_index]=LIFE_DOWNED;
         reviveProgress[player_index]=0;
         reviveOwner[player_index]=-1;
@@ -22212,9 +22221,13 @@ static void DrawVoxels(Camera3D cam) {
     if (!greedyMaterialInit) {
         greedyMaterial = LoadMaterialDefault();
         greedyMaterial.shader = LoadShader("shaders/voxel_simple.vert", "shaders/voxel_simple.frag");
+        spillwayMasonryLocation = GetShaderLocation(greedyMaterial.shader,"spillwayMasonry");
         greedyMaterialInit = true;
     }
 
+    const CmMap *surfaceMap = creativeModeActive ? cmDocument : (useCustomMap ? cmRuntime : NULL);
+    int spillwayMasonry = surfaceMap && surfaceMap->spillway;
+    SetShaderValue(greedyMaterial.shader,spillwayMasonryLocation,&spillwayMasonry,SHADER_UNIFORM_INT);
     voxel_ca_bind(greedyMaterial.shader);
     greedyMaterial.maps[MATERIAL_MAP_DIFFUSE].texture=voxel_ca_texture();
     rlDisableBackfaceCulling();
@@ -22510,7 +22523,16 @@ static Texture2D generated_space_texture(void) {
     return worldSpaceTexture;
 }
 
+#include "spillway_water.inc"
+#include "spillway_scenery.inc"
+
 static void draw_world_surfaces(void) {
+    const CmMap *map = creativeModeActive ? cmDocument : (useCustomMap ? cmRuntime : NULL);
+    if(map && map->spillway) {
+        draw_spillway_scenery();
+        draw_spillway_water();
+        return;
+    }
     init_world_visuals();
     float scale=FLOOR_SIZE/worldVisualsHalfSize;
     DrawModel(worldFloorModel, (Vector3){ 0.0f, 0.0f, 0.0f }, scale, WHITE);
@@ -22533,6 +22555,8 @@ static void draw_world_surfaces(void) {
 }
 
 static void shutdown_world_visuals(void) {
+    shutdown_spillway_scenery();
+    spillway_water_shutdown();
     camp_shutdown();
     duck_renderer_shutdown();
     aim_shutdown();
@@ -23224,6 +23248,25 @@ static void net_integrate_player(Player *p, float dt, bool query_world) {
     p->pos.z = z;
     p->pos=world_wrap(p->pos);
     if (p->meleeKnockbackActive && collided) p->meleeKnockbackActive = false;
+}
+
+static void spillway_update_current(void)
+{
+    if(!useCustomMap || !cmRuntime || !cmRuntime->spillway || creativeModeActive ||
+       netTransport.role==NET_ROLE_CLIENT) return;
+    for(int slot=0;slot<activePlayers;slot++) {
+        Player *p=&players[slot];
+        if(p->respawn_timer>0 || fabsf(p->pos.x)>=12.0f) continue;
+        if(netTransport.role==NET_ROLE_HOST && slot<MAX_PLAYERS && !netPlayerPresent[slot]) continue;
+        float feet=go_combat_actor(slot) ? goFight.position.y :
+                   combatant_bounds(slot,player_collision_half(p)).min.y;
+        if(feet>=2.5f) continue;
+        DeathCause previous=deathContext;
+        deathContext=DEATH_CURRENT;
+        if(go_combat_actor(slot)) go_combat_damage_from(goShieldMax+goCoreMax,false,-1);
+        else resolve_player_death(slot,-1,false,false,false);
+        deathContext=previous;
+    }
 }
 
 static int16_t net_quantize_axis(float value) {
@@ -24619,6 +24662,7 @@ static void net_on_receive(NetTransport *transport, int peer_slot, uint8_t chann
         float extent=net_read_f32(&reader);int periodic=net_read_u8(&reader);
         if(reader.failed || !isfinite(extent) || extent<20 || extent>128 || periodic>1) return;
         int custom=net_read_u8(&reader);if(reader.failed||custom>1)return;useCustomMap=custom!=0;
+        cm_free(cmRuntime);cmRuntime=NULL;
         worldFloorHalfSize=extent;worldPeriodic=periodic!=0;
         clear_world_voxels(); clear_pickups(); net_proxy_map_clear(); netWorldReady = false;
     } else if (header.type == NET_MSG_WORLD_STATIC) {
@@ -27280,6 +27324,7 @@ int main(int argc, char **argv) {
             if(enemy_is_special(i) && players[i].respawn_timer<=0) enemy_update_equipment(i);
         }
 
+        spillway_update_current();
         update_enemy_contact_damage(dt);
 
         activate_static_voxels_near_dynamic();

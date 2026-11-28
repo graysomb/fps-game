@@ -30,11 +30,15 @@ static void go_mount_loads(void){
         }
     }
 }
+static float go_floor_height(float feetY){
+    return floorf(feetY / VOXEL_SIZE) * VOXEL_SIZE;
+}
 static void go_floor_pose(void){
+    float floorY=go_floor_height(goInput.position.y);
     float bottom=0;
     /* Include missing geometry: regrowth must not change the floor offset. */
     for(int i=0;i<goCount;i++)for(int k=0;k<8;k++)
-        bottom=fminf(bottom,Vector3Transform(go_corner(&goCells[i],k),go_matrix(goCells[i].part)).y-.012f);
+        bottom=fminf(bottom,Vector3Transform(go_corner(&goCells[i],k),go_matrix(goCells[i].part)).y-floorY-.012f);
     if(bottom<0){
         for(int p=0;p<GOLEM_JOINT_COUNT;p++)goPose.joint[p].m13-=bottom;
         goPose.chest.m13-=bottom;goPose.core.m13-=bottom;goPose.eye.m13-=bottom;

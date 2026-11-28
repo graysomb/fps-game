@@ -97,13 +97,27 @@ static bool go_trace_clear(Vector3 a,Vector3 b,bool sight){
     }return true;
 }
 static bool go_line_clear(Vector3 a,Vector3 b){return go_trace_clear(a,b,false);}
+/* Four points inside the stance keep an elevated golem on its deck even
+ * when its target stands across a void or part of the bridge is destroyed. */
+static bool go_has_footing(Vector3 position){
+    int top=(int)floorf(position.y/VOXEL_SIZE);
+    if(top<=0)return true;
+    for(int x=-1;x<=1;x+=2)for(int z=-1;z<=1;z+=2){
+        int gx=(int)floorf((position.x+x)/VOXEL_SIZE);
+        int gz=(int)floorf((position.z+z)/VOXEL_SIZE);
+        if(table_get_static_only(gx,top-1,gz)<0)return false;
+    }
+    return true;
+}
 /* An arena navigation grid, expanded by the body's shoulder clearance.
  * Regenerate on a timer because the arena's structures are destructible. */
 static void go_route(Vector3 target){
     enum {N=96,CELLS=N*N};unsigned char blocked[CELLS]={0};int parent[CELLS],queue[CELLS];
+    target=spillway_crossing_target(goFight.position,target);
+    float floorY=go_floor_height(goFight.position.y);
     for(int n=0;n<CELLS;n++)parent[n]=-2;
     for(int n=0;n<voxel_count;n++){
-        Voxel *v=&voxels[n];if(v->simulate||v->golemOwned||v->pos.y-v->rest_edge*.5f>5.3f||v->pos.y+v->rest_edge*.5f<.1f)continue;
+        Voxel *v=&voxels[n];if(v->simulate||v->golemOwned||v->pos.y-v->rest_edge*.5f>floorY+5.3f||v->pos.y+v->rest_edge*.5f<floorY+.1f)continue;
         float r=v->rest_edge*.5f+2.1f;
         int x0=Clamp(floorf(v->pos.x-r+48),0,95),x1=Clamp(ceilf(v->pos.x+r+48),0,95);
         int z0=Clamp(floorf(v->pos.z-r+48),0,95),z1=Clamp(ceilf(v->pos.z+r+48),0,95);
@@ -116,11 +130,15 @@ static void go_route(Vector3 target){
         if(d<bestDist){best=at;bestDist=d;}if(d<1)break;
         const int sx[4]={-1,1,0,0},sz[4]={0,0,-1,1};
         for(int k=0;k<4;k++){int nx=x+sx[k],nz=z+sz[k];if(nx<0||nx>=N||nz<0||nz>=N)continue;int next=nz*N+nx;
-            if(!blocked[next]&&parent[next]==-2){parent[next]=at;queue[tail++]=next;}}
+            if(!blocked[next]&&parent[next]==-2){
+                Vector3 point={nx-48,goFight.position.y,nz-48};
+                if(!go_has_footing(point)){blocked[next]=1;continue;}
+                parent[next]=at;queue[tail++]=next;
+            }}
     }
-    if(best==start){goFight.waypoint=(Vector3){target.x,.04f,target.z};goFight.routeTimer=.35f;return;}
+    if(best==start){goFight.waypoint=(Vector3){target.x,goFight.position.y,target.z};goFight.routeTimer=.35f;return;}
     while(parent[best]>=0&&parent[best]!=start)best=parent[best];
-    goFight.waypoint=(Vector3){best%N-48,.04f,best/N-48};goFight.routeTimer=.35f;
+    goFight.waypoint=(Vector3){best%N-48,goFight.position.y,best/N-48};goFight.routeTimer=.35f;
 }
 /* Clear only overlapping structure blocks, before the solver builds its contacts.
  * The floor, projectiles, enemy equipment and every golem-owned block are excluded. */
@@ -137,7 +155,7 @@ static bool go_crush_contact(int index,BoundingBox region,const BoundingBox *con
     Voxel *v=&voxels[index];
     if(v->golemOwned || v->isBullet || voxel_is_fluid(v))return false;
     BoundingBox box=go_voxel_bounds(v);
-    if(box.max.y<=.08f || !CheckCollisionBoxes(region,box))return false;
+    if(box.max.y<=go_floor_height(goFight.position.y)+.08f || !CheckCollisionBoxes(region,box))return false;
     for(int c=0;c<count;c++)if(CheckCollisionBoxes(contacts[c],box))return true;
     return false;
 }
@@ -207,7 +225,9 @@ static void go_crush_body_contacts(void){
 }
 static bool go_move_clear(Vector3 position){
     if(fabsf(position.x)>FLOOR_SIZE-3||fabsf(position.z)>FLOOR_SIZE-3)return false;
-    BoundingBox body={{position.x-1.9f,.08f,position.z-1.9f},{position.x+1.9f,5.3f,position.z+1.9f}};
+    if(!go_has_footing(position))return false;
+    float floorY=go_floor_height(position.y);
+    BoundingBox body={{position.x-1.9f,floorY+.08f,position.z-1.9f},{position.x+1.9f,floorY+5.3f,position.z+1.9f}};
     go_crush_structures(&body,1);
     for(int n=0;n<voxel_count;n++){Voxel *v=&voxels[n];if(v->simulate||v->golemOwned)continue;
         Vector3 half={v->rest_edge*.5f,v->rest_edge*.5f,v->rest_edge*.5f};
@@ -382,7 +402,7 @@ static void go_combat_draw(void){
     if(goFight.flash>0)DrawSphereWires(core,radius+(1-goFight.flash/.25f)*.25f,8,12,Fade(WHITE,goFight.flash*3));
     if(goFight.broken>0)DrawSphereWires(core,radius+(1-goFight.broken/.8f)*.9f,8,12,Fade(SKYBLUE,goFight.broken));
     if(goFight.state==GC_WINDUP){
-        Vector3 mark=goFight.attack==2?goFight.aim:goPose.hand[goFight.attack==1?0:1];mark.y=.05f;
+        Vector3 mark=goFight.attack==2?goFight.aim:goPose.hand[goFight.attack==1?0:1];mark.y=go_floor_height(goFight.position.y)+.05f;
         DrawCircle3D(mark,goFight.attack==2?.6f:1.2f,(Vector3){1,0,0},90,ORANGE);
         DrawLine3D(goPose.hand[goFight.attack==1?0:1],goFight.aim,Fade(ORANGE,.55f));
     }

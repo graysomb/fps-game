@@ -283,7 +283,7 @@ static bool ce_frame(void){
   for(int i=0;i<LANDMARK_COUNT;i++)rows[count++]=landmarkNames[i];
   rows[count++]="Back";
  }
- else if(ce.menu==3){if(ce.lobby){rows[count]=gameMode==GAME_MODE_FIREFIGHT?"Foundry Holdout":"Use built-in arena";actions[count++]=90;if(gameMode==GAME_MODE_FIREFIGHT){rows[count]="Seven Arches";actions[count++]=91;}}for(unsigned n=0;n<ce.files.count&&count<280;n++){rows[count]=ceFileSummary[n];actions[count++]=100+n;}rows[count]="Import external path";actions[count++]=42;rows[count]="Back";actions[count++]=0;}
+ else if(ce.menu==3){if(ce.lobby){rows[count]=gameMode==GAME_MODE_FIREFIGHT?"Foundry Holdout":"Use built-in arena";actions[count++]=90;if(gameMode==GAME_MODE_FIREFIGHT){rows[count]="The Spillway";actions[count++]=91;}}for(unsigned n=0;n<ce.files.count&&count<280;n++){rows[count]=ceFileSummary[n];actions[count++]=100+n;}rows[count]="Import external path";actions[count++]=42;rows[count]="Back";actions[count++]=0;}
  else if(ce.menu==4){rows[count++]=TextFormat("Width: %.0f metres (40–256)",cmDocument->width);rows[count++]=cmDocument->periodic?"Boundaries: periodic":"Boundaries: bounded";rows[count++]="Back";}
  else if(ce.menu==7){rows[count++]=TextFormat("Enemy: %s",ce.sandboxEnemy==ENEMY_TYPE_COUNT?"Golem":enemy_names[ce.sandboxEnemy]);rows[count++]="Spawn selected enemy ahead";rows[count++]=TextFormat("Weapon: %s",eqGuns[ce.sandboxGun].name);rows[count++]="Equip selected weapon";rows[count++]="Restore Matter and grenades";rows[count++]="Resume sandbox";rows[count++]="Return to editor";}
  else if(ce.menu==6){rows[count++]="Save changes";rows[count++]="Discard changes and continue";rows[count++]="Cancel";}
