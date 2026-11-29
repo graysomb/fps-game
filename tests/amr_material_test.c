@@ -215,45 +215,11 @@ static bool check_spillway_bridge(void)
     useCustomMap = true;
     cmRuntime = seven_arches_map();
     if (!cmRuntime || !cm_apply(cmRuntime,false)) return false;
-    static uint64_t fixedIdentity[MAX_VOXELS];
-    int fixedCount = 0;
-    for (int i=0; i<cmRuntime->count; ++i) {
-        const CmCell *c = &cmRuntime->cells[i];
-        if (c->material != VOXEL_TYPE_BEDROCK) continue;
-        int id = table_get_static_only(c->x,c->y,c->z);
-        if (id < 0) return false;
-        fixedIdentity[i] = voxels[id].identity;
-        ++fixedCount;
-    }
-    struct { const char *name; int x,y,z; bool movable; } probes[] = {
-        {"dam outlet pier",9,20,55,false}, {"crest rib",0,18,-16,false},
-        {"lower deck",0,7,30,false}, {"east bridge pile",18,3,30,false},
-        {"west gallery floor",-30,7,5,false}, {"spawn court",-42,19,-26,false},
-        {"service landing",0,6,22,true}, {"service railing",21,9,26,true},
-        {"crest parapet",5,20,-18,true}, {"dam outlet lip",0,13,48,true}
-    };
+    int seed = table_get_static_only(0,6,28);
+    if (seed < 0 || voxels[seed].type != VOXEL_TYPE_STRUCTURAL ||
+        !activate_static_voxel_for_tether(seed,0,ACTIVATION_TETHER_BELIEF)) return false;
+
     debugTrackFractures = true;
-    for (size_t i=0; i<sizeof(probes)/sizeof(*probes); ++i) {
-        int x=probes[i].x, y=probes[i].y, z=probes[i].z;
-        int id = table_get_static_only(x,y,z);
-        if (id<0) { fprintf(stderr,"Missing %s\n",probes[i].name); return false; }
-        bool woke = activate_static_voxel_for_tether(id,0,ACTIVATION_TETHER_BELIEF);
-        printf("%s: %s\n",probes[i].name,woke ? "activated" : "fixed");
-        if (woke != probes[i].movable) return false;
-        if (!woke) {
-            if (rip_single_static_voxel(id,0)>=0 || activate_static_voxel_to_dynamic(id,0)>=0)
-                return false;
-            remove_static_voxels_in_region_recycle(x,x,y,y,z,z);
-            activate_static_voxels_near_region(x,x,y,y,z,z,0);
-        }
-    }
-    // A charge at the dam cuts its facing; a gravity field scans the lower crossing.
-    enemy_blast_terrain((EnemyCharge){.owner=0,.pos={4.75f,10.25f,27.75f}});
-    GravityField field = {.owner=0,.pos={0.25f,3.75f,15.25f},.age=1};
-    while (field.cursor<25*25*25 && field.activated<256) {
-        int budget=32;
-        ex_gravity_activate(&field,&budget);
-    }
     simulate_voxel_pbd(PBD_MAX_STEP_DT);
     int coarse = 0;
     for (int i=0; i<voxel_count; ++i) {
@@ -263,17 +229,28 @@ static bool check_spillway_bridge(void)
     }
     if (!coarse) return false;
     for (int frame=1; frame<600; ++frame) simulate_voxel_pbd(PBD_MAX_STEP_DT);
-    for (int i=0; i<cmRuntime->count; ++i) {
-        const CmCell *c = &cmRuntime->cells[i];
-        if (c->material != VOXEL_TYPE_BEDROCK) continue;
-        int id = table_get_static_only(c->x,c->y,c->z);
-        if (id<0 || voxels[id].identity!=fixedIdentity[i] || voxels[id].simulate || voxels[id].pendingActivation ||
-            voxels[id].type!=VOXEL_TYPE_BEDROCK) return false;
+
+    float lowest = INFINITY, drift = 0;
+    Vector3 west = {0}, east = {0};
+    int deckCells = 0;
+    for (int i=0; i<voxel_count; ++i) {
+        const Voxel *v = &voxels[i];
+        if (!v->simulate || v->orig_min_gy!=7 || v->orig_min_gz!=30) continue;
+        if (!v_isfinite(v->pos)) return false;
+        if (v->orig_min_gx==-7) west = v->pos;
+        if (v->orig_min_gx==8) east = v->pos;
+        ++deckCells;
+        lowest = fminf(lowest,v->pos.y);
+        drift = fmaxf(drift,hypotf(v->pos.x-(v->orig_min_gx+0.5f)*VOXEL_SIZE,
+                                   v->pos.z-(v->orig_min_gz+0.5f)*VOXEL_SIZE));
     }
-    printf("%d of %d map cells are bedrock and held their original positions and identities for ten seconds;"
-           " %d moving cells used coarse AMR. Moving material breaks %u/%u/%u\n",
-           fixedCount,cmRuntime->count,coarse,(unsigned)debugLeafBreaks,(unsigned)debugFaceBreaks,(unsigned)debugParentBreaks);
-    return fixedCount>0 && physicsBackend.active==physicsBackend.requested;
+    float deckLength = v_length(v_sub(west,east));
+    printf("Spillway bridge: %d coarse structural cells, %d deck cells, lowest %.3f m,"
+           " lateral drift %.3f m, deck length %.3f m, breaks %u/%u/%u\n",coarse,deckCells,lowest,drift,deckLength,
+           (unsigned)debugLeafBreaks,(unsigned)debugFaceBreaks,(unsigned)debugParentBreaks);
+    return physicsBackend.active==physicsBackend.requested && deckCells==16 &&
+           lowest >= 3.25f && fabsf(deckLength-15*VOXEL_SIZE) <= 0.25f &&
+           !debugLeafBreaks && !debugFaceBreaks && !debugParentBreaks;
 }
 
 int main(int argc, char **argv)

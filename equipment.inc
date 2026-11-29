@@ -79,7 +79,7 @@ static bool eq_rail_terrain(int owner,Ray ray,float coreDistance){
     uint64_t passed[512];int passCount=0;bool hitBossShield=false;
     for(int n=0;n<512;n++){
         VoxelHit hit;if(!first_voxel_hit_filtered_owner(ray,eqGuns[EQ_RAIL].range,-1,false,-1,&hit,passed,passCount,owner,false))break;
-        int v=hit.id;if(v<0 || v>=voxel_count || voxels[v].type==VOXEL_TYPE_BEDROCK)break;
+        int v=hit.id;if(v<0 || v>=voxel_count)break;
         if(go_shield_hit(v,!hitBossShield && hit.t<=coreDistance?eqGuns[EQ_RAIL].damage:0)){
             if(hit.t<=coreDistance)hitBossShield=true;
             passed[passCount++]=voxels[v].identity;continue;

@@ -766,14 +766,9 @@ static float pbdSolidVoxelSize = VOXEL_SIZE;
 #define VOXEL_TYPE_SOLID 0
 #define VOXEL_TYPE_FLUID 3
 #define VOXEL_TYPE_STRUCTURAL 4
-#define VOXEL_TYPE_BEDROCK 5
-
-static inline bool voxel_type_is_movable_solid(int type) {
-    return type == VOXEL_TYPE_SOLID || type == VOXEL_TYPE_STRUCTURAL;
-}
 
 static inline bool voxel_type_is_solid(int type) {
-    return voxel_type_is_movable_solid(type) || type == VOXEL_TYPE_BEDROCK;
+    return type == VOXEL_TYPE_SOLID || type == VOXEL_TYPE_STRUCTURAL;
 }
 
 #define PBF_PARTICLE_SPACING (VOXEL_SIZE * 0.5f)
@@ -2387,7 +2382,6 @@ static bool unit_voxel_buffer_push_payload(UnitVoxelBuffer *buffer,
     if (!buffer || buffer->count >= VOXEL_ACTIVATION_UNIT_BUDGET) {
         return false;
     }
-    if (type == VOXEL_TYPE_BEDROCK) return false;
     buffer->voxels[buffer->count++] = (UnitVoxelSeed){
         .gx = gx,
         .gy = gy,
@@ -4998,7 +4992,7 @@ static void remove_static_voxels_in_region(int minx, int maxx,
                         break;
                     }
                     Voxel *candidate = &voxels[idx];
-                    if (candidate->simulate || candidate->type == VOXEL_TYPE_BEDROCK) {
+                    if (candidate->simulate) {
                         break;
                     }
                     if (voxel_is_fluid(candidate)) {
@@ -5028,7 +5022,7 @@ static void remove_static_voxels_in_region_recycle(int minx, int maxx,
                         break;
                     }
                     Voxel *candidate = &voxels[idx];
-                    if (candidate->simulate || candidate->type == VOXEL_TYPE_BEDROCK) {
+                    if (candidate->simulate) {
                         break;
                     }
                     if (voxel_is_fluid(candidate)) {
@@ -5094,7 +5088,7 @@ static void remove_unowned_static_voxels_in_region(int minx, int maxx,
                         break;
                     }
                     Voxel *candidate = &voxels[idx];
-                    if (candidate->simulate || candidate->type == VOXEL_TYPE_BEDROCK || voxel_is_fluid(candidate)) {
+                    if (candidate->simulate || voxel_is_fluid(candidate)) {
                         break;
                     }
                     if (candidate->owner >= 0) {
@@ -5123,7 +5117,7 @@ static void remove_debris_static_in_columns(int minx, int maxx,
                         break;
                     }
                     Voxel *candidate = &voxels[idx];
-                    if (candidate->simulate || candidate->type == VOXEL_TYPE_BEDROCK) {
+                    if (candidate->simulate) {
                         break;
                     }
                     if (candidate->owner != STATIC_DEBRIS_OWNER) {
@@ -5486,7 +5480,7 @@ static bool init_voxel_struct(Voxel *v,
                               Color color, int type,
                               int owner)
 {
-    if (!v || (simulate && type == VOXEL_TYPE_BEDROCK)) {
+    if (!v) {
         return false;
     }
     float edge = simulate ? pbdSolidVoxelSize : VOXEL_SIZE;
@@ -6109,7 +6103,7 @@ static bool activation_try_enqueue(int voxel_idx,
     }
 
     Voxel *candidate = &voxels[voxel_idx];
-    if (candidate->simulate || candidate->type == VOXEL_TYPE_BEDROCK || voxel_is_fluid(candidate)) {
+    if (candidate->simulate || voxel_is_fluid(candidate)) {
         return false;
     }
     unsigned char expected_claim = 0;
@@ -6870,7 +6864,7 @@ static bool activate_all_static_voxels(int activator)
 
         for (int i = 0; i < voxel_count && buffer.count < VOXEL_ACTIVATION_UNIT_BUDGET; ++i) {
             Voxel *candidate = &voxels[i];
-            if (candidate->simulate || candidate->type == VOXEL_TYPE_BEDROCK || candidate->pendingActivation) {
+            if (candidate->simulate || candidate->pendingActivation) {
                 continue;
             }
             candidate->pendingActivation = true;
@@ -11412,12 +11406,14 @@ static void add_player_matter(Player *p, float amount) {
 }
 
 static bool activate_static_voxel_for_tether(int voxel_idx, int activator, float activationBelief) {
-    if (voxel_idx < 0 || voxel_idx >= voxel_count || voxels[voxel_idx].type == VOXEL_TYPE_BEDROCK) return false;
     if(foundry_trap_hit(voxel_idx,activator,true))return false; // Release first; the falling payload can then be grabbed.
     static UnitVoxelBuffer buffer;
     unit_voxel_buffer_clear(&buffer);
     refresh_static_voxel_beliefs();
 
+    if (voxel_idx < 0 || voxel_idx >= voxel_count) {
+        return false;
+    }
     Voxel *seed = &voxels[voxel_idx];
     if (seed->simulate || seed->pendingActivation) {
         return false;
@@ -19583,9 +19579,8 @@ static bool melee_clear_overlapping_voxels(Player *p)
     for (int x = minx; x <= maxx; ++x) {
         for (int y = miny; y <= maxy; ++y) {
             for (int z = minz; z <= maxz; ++z) {
-                int cell = table_get_static_only(x,y,z);
-                if (cell >= 0 && voxels[cell].type != VOXEL_TYPE_BEDROCK) {
-                    foundry_trap_hit(cell,(int)(p-players),false);
+                if (table_get_static_only(x, y, z) >= 0) {
+                    foundry_trap_hit(table_get_static_only(x,y,z),(int)(p-players),false);
                     removed_static++;
                 }
             }
@@ -19645,7 +19640,6 @@ static bool melee_hit_voxels(Player *p, Vector3 start, Vector3 dir, float reach)
     if (hit_id < 0 || hit_id >= voxel_count) {
         return false;
     }
-    if (voxels[hit_id].type == VOXEL_TYPE_BEDROCK) return false;
     if(go_shield_hit(hit_id,40))return true;
     if(clarity_shield_melee(hit_id,player_idx))return true;
     foundry_trap_hit(hit_id,player_idx,false);
@@ -19955,7 +19949,6 @@ static void perform_build(int idx) {
 
 static int activate_static_voxel_to_dynamic(int voxel_idx, int activator) {
     if (voxel_idx < 0 || voxel_idx >= voxel_count) return -1;
-    if (voxels[voxel_idx].type == VOXEL_TYPE_BEDROCK) return -1;
     if (voxel_is_fluid(&voxels[voxel_idx])) {
         activate_fluid_cluster(voxel_idx);
         return voxel_idx;
@@ -19980,7 +19973,6 @@ static int activate_static_voxel_to_dynamic(int voxel_idx, int activator) {
 
 static int rip_single_static_voxel(int voxel_idx, int activator) {
     if (voxel_idx < 0 || voxel_idx >= voxel_count) return -1;
-    if (voxels[voxel_idx].type == VOXEL_TYPE_BEDROCK) return -1;
     if (voxel_is_fluid(&voxels[voxel_idx])) {
         activate_fluid_cluster(voxel_idx);
         return voxel_idx;
@@ -23612,7 +23604,7 @@ static int find_nearest_static_voxel(const Vector3 *pos, float *out_dist_sq) {
         if (v->simulate || v->isBullet) {
             continue;
         }
-        if (!voxel_type_is_movable_solid(v->type) || v->pendingActivation || v->towerTag) {
+        if (!voxel_type_is_solid(v->type) || v->pendingActivation || v->towerTag) {
             continue;
         }
         float dx = v->pos.x - pos->x;
@@ -23635,7 +23627,7 @@ static int find_goliath_harvest_voxel(const Player *bot, float *out_dist_sq) {
     float best_dist_sq = FLT_MAX;
     for (int i = 0; i < voxel_count; ++i) {
         const Voxel *voxel = &voxels[i];
-        if (voxel->simulate || voxel->isBullet || !voxel_type_is_movable_solid(voxel->type) ||
+        if (voxel->simulate || voxel->isBullet || !voxel_type_is_solid(voxel->type) ||
             voxel->pendingActivation) continue;
         /* Underfoot floor cells are close to the eye but outside the melee arc. */
         if (voxel->pos.y + VOXEL_SIZE * 0.5f < bot->pos.y - 0.25f)

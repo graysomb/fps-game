@@ -114,15 +114,11 @@ static void sw_crossings(SpillwayField *f)
             if (z==-18 || abs(x)>3) sw_put(f,x,20,z,SW_DARK);
             if (abs(x)>3 && x%9==0) sw_box(f,x,x+1,20,22,z,z,SW_COPING);
         }
-        // The through deck bridges both expansion joints. The side landing can release.
-        if (x==-8 || x==9) {
-            sw_box(f,x,x,6,7,27,33,SW_METAL);
-            continue;
-        }
+        // The independently supported center span can move at these two joints.
+        if (x==-8 || x==9) continue;
         if (x>-8 && x<9) {
             // A broad riverbed pier doubles as the maintenance landing.
-            sw_box(f,x,x,0,7,18,25,SW_FRAME);
-            sw_box(f,x,x,0,7,27,38,SW_FRAME);
+            sw_box(f,x,x,0,7,23,38,SW_FRAME);
             continue;
         }
         sw_box(f,x,x,6,7,27,33,SW_METAL);
@@ -336,21 +332,6 @@ static Color sw_color(int mat,int x,int y,int z)
     return c;
 }
 
-/* Keep the traversable stonework and load paths fixed. Trim, equipment,
-   parapets and the expansion-jointed side landing can still release. */
-static int sw_voxel_material(int x,int y,int z,int paint)
-{
-    if (x>=-7 && x<=8 && z>=18 && z<=25 && y<=7 && paint==SW_FRAME)
-        return VOXEL_TYPE_STRUCTURAL;
-    if (paint==SW_FRAME || paint==SW_ROCK || paint==SW_SHALE ||
-        paint==SW_ASHLAR || paint==SW_LICHEN ||
-        (y<=7 && z>=27 && z<=33) ||
-        (y<=19 && z>=-18 && z<=-2) ||
-        (paint==SW_COPING && abs(x)>=27 && y<=20))
-        return VOXEL_TYPE_BEDROCK;
-    return VOXEL_TYPE_SOLID;
-}
-
 static CmMap *seven_arches_map(void)
 {
     CmMap *m=cm_new();
@@ -379,7 +360,7 @@ static CmMap *seven_arches_map(void)
                 int mat=(*field)[y][z+SW_RADIUS][x+SW_RADIUS];
                 if (mat==SW_AIR || mat==SW_VAULT) continue;
                 if (!landmark_add_cell(m,x,y,z,sw_color(mat,x,y,z))) goto fail;
-                m->cells[m->count-1].material=sw_voxel_material(x,y,z,mat);
+                if (mat==SW_FRAME) m->cells[m->count-1].material=VOXEL_TYPE_STRUCTURAL;
             }
     for (int i=0;i<4;i++)
         m->spawns[m->spawnCount++]=(CmSpawn){{-21+2*(i%2),11,-13+3*(i/2)},-126,CM_PLAYER,0};

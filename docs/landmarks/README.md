@@ -25,7 +25,7 @@ Choose **Firefight → New Game**, open the map library with **Tab** or the cont
 
 The crest road crosses the gorge 10 m above its bed. Bank stairs lead down to a second crossing at 4 m and a maintenance gallery cut into the west cliff. Three outlets feed the current below. A fall into the water costs a team life in co-op when one is available.
 
-The Spillway uses **Bedrock** for its cliff foundations, dam outlet cores, and walking surfaces across both bridges. An expansion joint separates the lower bridge from a **Structural** maintenance landing that can release as an AMR body. The railing, crest parapet, and outlet lip can also be pulled loose. Both materials are available under **Material** in the Creative voxel tool.
+The blue-gray ribs in the crest arches, the service bridge girders and piles, and the cores of the dam outlets use the **Structural** voxel material. It retains its finest-cell shape stiffness when AMR coarsens a region. The service bridge has a broad maintenance landing on a riverbed pier, with an expansion joint at each end. To place Structural voxels in Creative, select the voxel tool and choose **Structural** under Material.
 
 ![The Spillway in the game](seven-arches.jpg)
 

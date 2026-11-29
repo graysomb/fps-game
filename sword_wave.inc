@@ -26,7 +26,7 @@ static bool sword_cut_hit(int owner,SwordWave *w,VoxelHit hit){
     // Reserve all eight replacement corners before modifying topology.
     if(MAX_PARTICLES-particle_pool_count+free_particle_count<8 || voxel_count+1>=MAX_VOXELS)return false;
     if(!voxels[v].simulate){
-        if(voxels[v].type==VOXEL_TYPE_BEDROCK || voxels[v].activationCooldownFrames>0)return false;
+        if(voxels[v].activationCooldownFrames>0)return false;
         if(foundry_trap_hit(v,owner,false))return true;
         Vector3 local=world_image(at,w->origin);int bx=floorf(local.x/VOXEL_SIZE),by=floorf(local.y/VOXEL_SIZE),bz=floorf(local.z/VOXEL_SIZE);
         if(!w->terrainChanged){w->minx=w->maxx=bx;w->miny=w->maxy=by;w->minz=w->maxz=bz;}
