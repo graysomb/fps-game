@@ -209,6 +209,49 @@ static bool check_material_response(void)
     return true;
 }
 
+// Four corner columns and three rings of beams create consecutive sparse
+// levels between the initial coarse terminals and the occupied fine cells.
+static bool check_skeletal_refinement(int material)
+{
+    debug_reset_world();
+    worldPeriodic = false;
+    for (int y=0; y<24; ++y) for (int z=0; z<16; ++z) for (int x=0; x<16; ++x) {
+        bool edgeX = x<2 || x>=14, edgeZ = z<2 || z>=14;
+        bool column = edgeX && edgeZ;
+        bool beam = y%8>=6 && (edgeX || edgeZ);
+        if ((column || beam) && add_static_voxel_at_grid(x,y,z,WHITE,material)<0) return false;
+    }
+    debug_rebuild_world_state();
+    if (!activate_static_voxel_for_tether(table_get_static_only(0,0,0),0,ACTIVATION_TETHER_BELIEF))
+        return false;
+    rebuild_particle_collision_metadata();
+    if (!amr_reconcile_body_registry() || amrBodyCount!=1 || amrBodies[0].leaf_count!=960)
+        return false;
+    for (int i=0; i<sim_particle_count; ++i) {
+        Particle *p = sim_particles[i];
+        p->vel.x += 9.0f * clampf(p->pos.y/12.0f,0,1);
+    }
+    uint64_t sync = gpuPhysics.sync_count;
+    for (int tick=1; tick<=120; ++tick) {
+        simulate_voxel_pbd(PBD_MAX_STEP_DT);
+        if (!sim_particle_count || physicsBackend.active!=physicsBackend.requested ||
+            (physics_backend_is_gpu(physicsBackend.active) && gpuPhysics.sync_count!=sync+(uint64_t)tick)) {
+            fprintf(stderr,"Skeletal material %d stopped at tick %d\n",material,tick);
+            return false;
+        }
+        for (int i=0; i<vgsHierarchy.node_count; ++i) {
+            const VgsHierarchyNode *node = &vgsHierarchy.nodes[i];
+            if (node->active && node->occupancy!=VGS_OCCUPANCY_EMPTY &&
+                !vgs_node_has_active_children(node) && !vgs_node_representation_active(node)) {
+                fprintf(stderr,"Skeletal material %d exposed an unsupported terminal at tick %d\n",material,tick);
+                return false;
+            }
+        }
+    }
+    printf("Skeletal material %d advanced 120 physics ticks\n",material);
+    return true;
+}
+
 static bool check_spillway_bridge(void)
 {
     gameMode = GAME_MODE_FIREFIGHT;
@@ -268,6 +311,8 @@ int main(int argc, char **argv)
     bool ok = initialize_physics_backend() &&
               physicsBackend.active == physicsBackend.requested &&
               (spillway ? check_spillway_bridge() : check_material_response());
+    if (ok && !spillway)
+        ok = check_skeletal_refinement(VOXEL_TYPE_SOLID) && check_skeletal_refinement(VOXEL_TYPE_STRUCTURAL);
     gpu_physics_shutdown();
     shutdown_pbd_thread_pool();
     CloseWindow();

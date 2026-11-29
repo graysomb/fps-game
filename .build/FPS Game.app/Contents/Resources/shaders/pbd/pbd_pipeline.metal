@@ -2204,7 +2204,50 @@ inline void amrTopologyApply(uint gid, device const ParticleState *particle,
                              device AmrControl *amr, device const uint *partial,
                              device const int *control, device const uint *dispatchArgs,
                              constant GpuUniforms &u) {
-    uint activeBase=16u+4u*amr->constraint_capacity;if(gid>=dispatchArgs[activeBase])return;uint stage=dispatchArgs[activeBase+4u+gid];if(stage<uint(u.voxel_count))return;uint decision=as_type<uint>(state[stage].previous[7]);if(decision==0u)return;bool refine=(decision&AMR_DECISION_REFINE)!=0u;VoxelState parent=voxel[stage];for(int c=0;c<8;++c){uint child=amrChild(parent,c);if(child>=amr->total_stage_count)continue;VoxelState cv=voxel[child];if(amrOccupancy(cv)==0u)continue;cv.flags.w=refine?1:0;voxel[child]=cv;if(refine){float parentId=state[child].latest[7];state[child]=state[stage];state[child].latest[7]=parentId;state[child].previous[7]=as_type<float>(0u);}}state[stage].previous[7]=as_type<float>(0u);
+    uint activeBase = 16u + 4u * amr->constraint_capacity;
+    if (gid >= dispatchArgs[activeBase]) return;
+    uint stage = dispatchArgs[activeBase + 4u + gid];
+    if (stage < uint(u.voxel_count)) return;
+    uint decision = as_type<uint>(state[stage].previous[7]);
+    if (decision == 0u) return;
+    bool refine = (decision & AMR_DECISION_REFINE) != 0u;
+    VoxelState parent = voxel[stage];
+
+    // Each newly exposed branch must reach a representable terminal before
+    // mass scatter. Sparse internal nodes can require several subdivisions.
+    uint branch = stage;
+    int c = 0;
+    while (true) {
+        if (c >= 8) {
+            if (branch == stage) break;
+            uint completed = branch;
+            branch = as_type<uint>(state[completed].latest[7]);
+            c = 0;
+            while (c < 8 && amrChild(voxel[branch],c) != completed) ++c;
+            ++c;
+            continue;
+        }
+        uint child = amrChild(voxel[branch],c++);
+        if (child >= amr->total_stage_count) continue;
+        VoxelState cv = voxel[child];
+        if (amrOccupancy(cv) == 0u) continue;
+        if (refine && cv.flags.w != 0) continue; // Already owns its own transition.
+        voxel[child].flags.w = refine ? 1 : 0;
+        if (!refine) continue;
+        // Only deformation history is inherited. Parent/root indices and
+        // topology decisions belong to the receiving stage.
+        for (int i = 0; i < 6; ++i) {
+            state[child].latest[i] = state[stage].latest[i];
+            state[child].previous[i] = state[stage].previous[i];
+        }
+        state[child].latest[6] = state[stage].latest[6];
+        state[child].previous[7] = as_type<float>(0u);
+        if (child >= uint(u.voxel_count) && !amrRepresented(cv)) {
+            branch = child;
+            c = 0;
+        }
+    }
+    state[stage].previous[7] = as_type<float>(0u);
     if(refine){atomic_fetch_add_explicit(reinterpret_cast<device atomic_uint *>(&amr->frame_refine_count),1u,memory_order_relaxed);atomic_fetch_add_explicit(reinterpret_cast<device atomic_uint *>(&amr->total_refine_count),1u,memory_order_relaxed);}else{float values[6];if(amrMeasure(stage,particle,parent,partial,control,u,values)){for(int i=0;i<6;++i){state[stage].latest[i]=values[i];state[stage].previous[i]=values[i];}state[stage].latest[6]=0.0f;}atomic_fetch_add_explicit(reinterpret_cast<device atomic_uint *>(&amr->frame_coarsen_count),1u,memory_order_relaxed);atomic_fetch_add_explicit(reinterpret_cast<device atomic_uint *>(&amr->total_coarsen_count),1u,memory_order_relaxed);}atomic_store_explicit(reinterpret_cast<device atomic_uint *>(&amr->changed),1u,memory_order_relaxed);atomic_fetch_add_explicit(reinterpret_cast<device atomic_uint *>(&amr->topology_generation),1u,memory_order_relaxed);
 }
 

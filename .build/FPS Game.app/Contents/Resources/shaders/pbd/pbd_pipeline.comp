@@ -1357,11 +1357,40 @@ void amrTopologyApply(uint gid){
     if(stage<uint(uVoxelCount))return;
     uint decision=floatBitsToUint(amrState[stage].previous[7]);if(decision==0u)return;
     bool refine=(decision&AMR_DECISION_REFINE)!=0u;VoxelState parent=voxel[stage];
-    for(int c=0;c<8;++c){uint child=amrChild(parent,c);if(child>=amrControl.total_stage_count)continue;
-        VoxelState cv=voxel[child];if(amrOccupancy(cv)==0u)continue;
-        cv.flags.w=refine?1:0;voxel[child]=cv;if(refine){
-        float parentId=amrState[child].latest[7];amrState[child]=amrState[stage];
-        amrState[child].latest[7]=parentId;amrState[child].previous[7]=uintBitsToFloat(0u);}}
+    // Each newly exposed branch must reach a representable terminal before
+    // mass scatter. Sparse internal nodes can require several subdivisions.
+    uint branch = stage;
+    int c = 0;
+    while (true) {
+        if (c >= 8) {
+            if (branch == stage) break;
+            uint completed = branch;
+            branch = floatBitsToUint(amrState[completed].latest[7]);
+            c = 0;
+            while (c < 8 && amrChild(voxel[branch],c) != completed) ++c;
+            ++c;
+            continue;
+        }
+        uint child = amrChild(voxel[branch],c++);
+        if (child >= amrControl.total_stage_count) continue;
+        VoxelState cv = voxel[child];
+        if (amrOccupancy(cv) == 0u) continue;
+        if (refine && cv.flags.w != 0) continue; // Already owns its own transition.
+        voxel[child].flags.w = refine ? 1 : 0;
+        if (!refine) continue;
+        // Only deformation history is inherited. Parent/root indices and
+        // topology decisions belong to the receiving stage.
+        for (int i = 0; i < 6; ++i) {
+            amrState[child].latest[i] = amrState[stage].latest[i];
+            amrState[child].previous[i] = amrState[stage].previous[i];
+        }
+        amrState[child].latest[6] = amrState[stage].latest[6];
+        amrState[child].previous[7] = uintBitsToFloat(0u);
+        if (child >= uint(uVoxelCount) && !amrRepresented(cv)) {
+            branch = child;
+            c = 0;
+        }
+    }
     amrState[stage].previous[7]=uintBitsToFloat(0u);
     if(refine){atomicAdd(amrControl.frame_refine_count,1u);atomicAdd(amrControl.total_refine_count,1u);}
     else{float values[6];if(amrMeasure(stage,parent,values)){for(int i=0;i<6;++i){

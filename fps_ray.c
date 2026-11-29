@@ -13942,8 +13942,22 @@ static bool vgs_hierarchy_adapt(bool use_deformation)
     bool changed = false;
     for (int i = vgsHierarchy.node_count - 1; i >= 0; --i)
         if (coarsen[i]) { vgs_hierarchy_transfer_coarsen(&vgsHierarchy.nodes[i]); changed = true; }
-    for (int i = 0; i < vgsHierarchy.node_count; ++i)
-        if (refine[i]) { vgs_hierarchy_transfer_refine(&vgsHierarchy.nodes[i], true); changed = true; }
+    // Nodes are stored parent first. Finish exposing occupied branches in
+    // this traversal so the mass rebuild never sees an unsupported terminal.
+    for (int i = 0; i < vgsHierarchy.node_count; ++i) {
+        if (!refine[i]) continue;
+        VgsHierarchyNode *node = &vgsHierarchy.nodes[i];
+        vgs_hierarchy_transfer_refine(node, true);
+        changed = true;
+        for (int c = 0; c < 8; ++c) {
+            int id = node->children[c];
+            if (id < 0) continue;
+            VgsHierarchyNode *child = &vgsHierarchy.nodes[id];
+            if (child->active && child->occupancy != VGS_OCCUPANCY_EMPTY &&
+                !vgs_node_representation_active(child) && vgs_node_has_dormant_children(child))
+                refine[id] = 1;
+        }
+    }
     free(refine); free(coarsen);
     if (changed && !vgs_hierarchy_rebuild_active_masses()) return false;
     return true;
