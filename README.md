@@ -12,6 +12,20 @@ runs in linux and windows so far
 
 # Raylib Split-Screen FPS with Voxel PBD Physics
 
+## Firefight announcer
+
+Two enemy kills credited to one human within three seconds trigger the squad's
+“Multi-kill!” callout. Debris kills count. Edit the value of `multi_kill` in
+`assets/audio/announcer/en.txt` beside the game executable and relaunch to hear
+your wording. Use the in-game console command `narrator preview multi_kill` to
+audition it. For local development the game also searches the working directory
+if the executable has no announcer asset directory.
+
+Building the game requires a current Rust toolchain with Cargo. The build scripts
+package the native CHIMERA speech library and English dictionary. Speech renders
+locally on a startup worker and plays from memory. Players can run the packaged
+game offline.
+
 ## Couch sessions and Firefight
 
 ### Hologram decoys and persistent upgrades

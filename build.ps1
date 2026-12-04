@@ -26,6 +26,10 @@ function Copy-RaylibTree([string]$Destination) {
     Get-ChildItem -LiteralPath $RaylibSource -Force | Copy-Item -Destination $Destination -Recurse -Force
 }
 
+& cargo build --locked --release --manifest-path (Join-Path $ProjectRoot "narrator/Cargo.toml") --target-dir (Join-Path $BuildRoot "narrator")
+if ($LASTEXITCODE -ne 0) { throw "CHIMERA narrator build failed" }
+Copy-Item (Join-Path $BuildRoot "narrator/release/fps_narrator.dll") $BinDir -Force
+
 Copy-RaylibTree $Raylib33
 Copy-RaylibTree $Raylib43
 

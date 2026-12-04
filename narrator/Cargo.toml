@@ -1,0 +1,11 @@
+[package]
+name = "fps_narrator"
+version = "0.1.0"
+edition = "2024"
+
+[lib]
+crate-type = ["cdylib"]
+
+[dependencies]
+chimera = { git = "https://github.com/jamesondh/chimera-vocal-synth", rev = "bd269c5d13e9dd04c099eec5fff769ccc5f52c43" }
+flate2 = "1"

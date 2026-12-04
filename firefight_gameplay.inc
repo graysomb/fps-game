@@ -139,6 +139,7 @@ static void ff_update_coop(float dt) {
 }
 
 static void start_firefight_wave(int wave_number) {
+    memset(narratorChains,0,sizeof narratorChains);
     if(ff_between_waves()) ff_restore_casualties();
     camp_end();
     enemy_cleanup(true);

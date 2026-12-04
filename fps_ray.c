@@ -2411,6 +2411,7 @@ static void update_game_music(void)
     }
 }
 
+#include "narrator_audio.inc"
 #include "structural_audio.inc"
 #include "weapon_audio.inc"
 static void init_sfx(void)
@@ -2486,6 +2487,7 @@ static void init_sfx(void)
     sfxSounds[SFX_SQUEAK]=LoadSoundFromWave(wave);UnloadWave(wave);
     lab_audio_init();
     structural_audio_init();
+    narrator_init();
     sfxReady = true;
     init_game_music();
 }
@@ -2503,6 +2505,7 @@ static void shutdown_sfx(void)
         UnloadAudioStream(labChargeStream[i]);
     }
     for (int n=0; n<32; ++n) lab_release_sustain(&labMotors[n]);
+    narrator_shutdown();
     structural_audio_stop();
     if (structuralReady) UnloadAudioStream(structuralStream);
     structuralReady = false;
@@ -8602,6 +8605,24 @@ static void ResetGame(void);
 static void ffend_reset(void);
 #include "enemy_specialists.h"
 #include "combat_clarity.h"
+
+typedef struct { float last; bool active,announced; } NarratorChain;
+static NarratorChain narratorChains[MAX_PLAYERS];
+static void narrator_credit(int attacker,int victim) {
+    if(gameMode!=GAME_MODE_FIREFIGHT || netTransport.role==NET_ROLE_CLIENT ||
+       attacker<0 || attacker>=firefightHumans || !player_uses_rat(attacker) ||
+       victim<firefightHumans || combatantTeam[attacker]==combatantTeam[victim])return;
+    NarratorChain *chain=&narratorChains[attacker];
+    if(!chain->active || clarityClock-chain->last>3.f) {
+        *chain=(NarratorChain){.active=true};
+    } else if(!chain->announced) {
+        chain->announced=true;
+        narrator_play();
+        clarity_net_event((ClarityEffect){.kind=CLARITY_NARRATOR,.attacker=attacker,.id=clarityNextId++});
+    }
+    chain->last=clarityClock;
+}
+
 #include "combat_ui.h"
 #include "equipment.h"
 #include "equipment_expansion.h"
@@ -9542,6 +9563,7 @@ static void ResetCreative(void) {
 }
 
 static void ResetGame(void) {
+    memset(narratorChains,0,sizeof narratorChains);
     ffend_reset();
     ducks_reset();
     fp_new_run();
@@ -10344,6 +10366,7 @@ static void kill_player(int player_index, int attacker_index,
         return;
     }
     if(gameMode==GAME_MODE_FIREFIGHT && player_index<firefightHumans && player->invuln_timer>0) return;
+    if(player_index<MAX_PLAYERS)narratorChains[player_index]=(NarratorChain){0};
     aim_cancel(player_index);
     combat_ui_damage(player_index,attacker_index);
     combat_ui_death(player_index,attacker_index,award_debris,
@@ -10372,6 +10395,7 @@ static void kill_player(int player_index, int attacker_index,
                  player->matter, player->isExposed ? 1 : 0);
     }
     if(explosionDamageContext && (attacker_index==player_index || (gameMode==GAME_MODE_FIREFIGHT && attacker_index>=0 && combatantTeam[player_index]==combatantTeam[attacker_index])))award_kill=award_debris=false;
+    if(award_kill || award_debris)narrator_credit(attacker_index,player_index);
     fp_death(player_index,player->pos);
     ex_reset_player(player_index);
     eq_reset(player_index);
@@ -20863,6 +20887,15 @@ static void debug_console_exec(const char *line)
         for(int g=0;name && g<EQ_GUN_COUNT;g++)if(!strcasecmp(name,eqGuns[g].name)){equipment[local].gun[equipment[local].selected]=g;equipment[local].switchTime=eqSwitchSeconds;aim_cancel(local);debug_console_printf("Equipped %s",eqGuns[g].name);return;}
         debug_console_print("give shield|glob|glock|dmr|gravity|igloo (or existing gun name)");return;
     }
+    if (!strcmp(cmd,"narrator")) {
+        char *action=strtok(NULL," \t");
+        char *cue=strtok(NULL," \t");
+        if(action && cue && !strcmp(action,"preview") && !strcmp(cue,"multi_kill")) {
+            narrator_play();
+            debug_console_print(narrator.started?"Rendering announcer voice...":narrator.sound.frameCount?"Preview: multi_kill":"Announcer voice unavailable");
+        } else debug_console_print("narrator preview multi_kill");
+        return;
+    }
     if (!strcmp(cmd,"weaponaudio")) {
         const char *mode = strtok(NULL," \t");
         if (!lab_audio_available()) debug_console_print("Open the offline Weapon Lab first.");
@@ -22058,6 +22091,7 @@ int main(int argc, char **argv) {
 #endif
         ct_frame(GetFrameTime());
         update_game_music();
+        narrator_update();
         structural_audio_update();
         lab_update_audio();
         update_exposed_audio();
