@@ -9,5 +9,5 @@ for path in sorted(folder.glob('frame-*.png')):
         frames.append(source.convert('RGB').quantize(colors=128))
 if len(frames) != 200:
     raise SystemExit(f'Expected 200 frames, found {len(frames)}. Run VSWIN_CAPTURE=1 first.')
-frames[0].save(folder / 'celebration.gif', save_all=True, append_images=frames[1:], duration=50, loop=0, disposal=2)
-print(folder / 'celebration.gif')
+frames[0].save(folder / 'celebration-surface.gif', save_all=True, append_images=frames[1:], duration=50, loop=0, disposal=2)
+print(folder / 'celebration-surface.gif')

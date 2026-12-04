@@ -1,5 +1,5 @@
 param(
-    [ValidateSet('versus_victory_test','versus_victory_lan')][string]$Test='versus_victory_test',
+    [ValidateSet('versus_victory_test','versus_victory_lan','versus_fluid_test')][string]$Test='versus_victory_test',
     [ValidateSet('33','43')][string]$Backend='43',
     [string]$Compiler='D:/Program Files/msys2/ucrt64/bin/gcc.exe',
     [string]$RaylibRoot='',

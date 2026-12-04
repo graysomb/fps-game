@@ -708,9 +708,10 @@ static bool periodic_visible(Vector3 center,float radius);
 
 #define VOXEL_TYPE_SOLID 0
 #define VOXEL_TYPE_FLUID 3
-#define PBF_PARTICLE_SPACING (VOXEL_SIZE * 0.5f)
+static float pbfParticleScale=1.0f;
+#define PBF_PARTICLE_SPACING (VOXEL_SIZE * 0.5f * pbfParticleScale)
 #define PBF_PARTICLE_RADIUS (PBF_PARTICLE_SPACING * 0.45f)
-#define PBF_SMOOTHING_RADIUS VOXEL_SIZE
+#define PBF_SMOOTHING_RADIUS (VOXEL_SIZE * pbfParticleScale)
 #define PBF_REST_DENSITY 1000.0f
 #define PBF_PARTICLE_MASS (PBF_REST_DENSITY * PBF_PARTICLE_SPACING * PBF_PARTICLE_SPACING * PBF_PARTICLE_SPACING)
 #define PBF_DENSITY_ITERS 2

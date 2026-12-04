@@ -1,3 +1,4 @@
+#include "versus_fluid.inc"
 enum VsWinPhase { VSWIN_NONE,VSWIN_SPRAY,VSWIN_RESULTS };
 enum { VSWIN_MAX_CELLS=120 };
 static const float vswinDuration=10.f;
@@ -24,6 +25,7 @@ static int vswin_mouse_winner(void){
     return vswin_live() && (netTransport.role==NET_ROLE_OFFLINE || net_player_is_local(vswin.winner))?vswin.winner:-1;
 }
 static void vswin_reset(void){
+    vsfluid_shutdown();
     if(vswin_active()&&netTransport.role==NET_ROLE_CLIENT){vswinRetiredSerial=vswin.serial;vswinRetiredSession=netTransport.session_id;}
     if(vswin.staged){
         clear_all_chunks();clear_world_voxels();
@@ -80,10 +82,11 @@ static void vswin_emit(void){
     Vector3 forward=vswin_direction(),at=vswin_muzzle();
     float phase=vswin.emitted*2.39996323f;
     at.x+=cosf(phase)*.025f;at.y+=sinf(phase)*.025f;
-    int id=add_fluid_cell(at.x,at.y,at.z,WHITE);if(id<0)return;
+    float scale=pbfParticleScale;pbfParticleScale=1.f/3;
+    int id=add_fluid_cell(at.x,at.y,at.z,WHITE);pbfParticleScale=scale;if(id<0)return;
     Vector3 velocity=v_mul(forward,6.5f);
     for(int k=0;k<8;k++){
-        Particle *p=voxels[id].particles[k];
+        Particle *p=voxels[id].particles[k];p->authored_shape=true;
         p->vel=v_add(velocity,(Vector3){cosf(phase+k)*.20f,sinf(phase+k*.7f)*.16f,cosf(phase+k*.3f)*.12f});
     }
     voxels[id].vel=velocity;
@@ -102,9 +105,10 @@ static void vswin_tick(float dt){
             int id=find_voxel_by_identity(vswin.cells[i]);if(id>=0)remove_voxel_index(id);vswin.cells[i]=0;
         }
         bool single=physics_force_single_cpu;physics_force_single_cpu=true;
+        float scale=pbfParticleScale;pbfParticleScale=1.f/3;
         rebuild_particle_collision_metadata();
         simulate_voxel_pbd_cpu_steps(1.f/(60*PBD_SUBSTEPS),PBD_SUBSTEPS);
-        physics_force_single_cpu=single;
+        pbfParticleScale=scale;physics_force_single_cpu=single;
         for(int p=0;p<fluid_particle_count;p++)if(fluid_particles[p]->active){
             Vector3 at=fluid_particles[p]->pos;
             for(int i=0;i<vswin.count;i++)if(i!=vswin.winner && Vector3DistanceSqr(at,v_add(vswin.spots[i],(Vector3){0,-.35f,0}))<1.0f)vswin.wet[i]=1;
@@ -189,6 +193,7 @@ static void vswin_bottle(void){
 static void vswin_draw(void){
     int w=GetScreenWidth(),h=GetScreenHeight();float scale=fminf(w/1280.f,h/720.f);
     Camera3D camera={{6.3f,4.25f,8},{0,1.2f,.5f},{0,1,0},43,CAMERA_PERSPECTIVE};
+    unsigned output=rlGetActiveFramebuffer();vsfluid_init(w,h);BeginTextureMode(vsfluid.scene);
     periodicAspect=(float)w/h;nightSkyTime=vswin.elapsed;
     ClearBackground((Color){25,34,47,255});
     bool periodic=worldPeriodic;worldPeriodic=true;periodic_skyline(camera);worldPeriodic=periodic;
@@ -219,21 +224,7 @@ static void vswin_draw(void){
         character_draw_visor(pose);
     }
     vswin_bottle();
-    if(ensure_fluid_instance_capacity(fluid_particle_count)){
-        int count=0;
-        for(int i=0;i<fluid_particle_count;i++){
-            Particle *p=fluid_particles[i];if(!p->active||!v_isfinite(p->pos))continue;
-            float size=p->pos.y<.22f?.22f:.46f;Matrix m=MatrixScale(size,size,size);m.m12=p->pos.x;m.m13=p->pos.y;m.m14=p->pos.z;
-            fluidInstanceTransforms[count++]=m;
-        }
-        float white=1;int surface=0;
-        SetShaderValue(fluidShader,GetShaderLocation(fluidShader,"celebrationWhite"),&white,SHADER_UNIFORM_FLOAT);
-        SetShaderValue(fluidShader,fluidSurfaceModeLocation,&surface,SHADER_UNIFORM_INT);
-        SetShaderValue(fluidShader,fluidShader.locs[SHADER_LOC_VECTOR_VIEW],&camera.position,SHADER_UNIFORM_VEC3);
-        if(count)DrawMeshInstanced(sphereMesh,fluidMaterial,fluidInstanceTransforms,count);
-        white=0;SetShaderValue(fluidShader,GetShaderLocation(fluidShader,"celebrationWhite"),&white,SHADER_UNIFORM_FLOAT);
-    }
-    EndMode3D();
+    EndMode3D();EndTextureMode();vsfluid_draw(camera,output,w,h);
     int big=(int)(66*scale),small=(int)(26*scale);if(big<28)big=28;if(small<14)small=14;
     DrawText("VICTORY",(w-MeasureText("VICTORY",big))/2,(int)(22*scale),big,GOLD);
     const char *winner=TextFormat("PLAYER %d WINS",vswin.winner+1);
