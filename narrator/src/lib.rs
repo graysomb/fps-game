@@ -32,16 +32,47 @@ fn render(dir: &Path, samples: &mut [f32]) -> Option<usize> {
         .ok()?;
     let mut g = EnglishG2P::new();
     g.load_dict(&text);
+    let mut consonant_accents = Vec::new();
     let phrases: Vec<_> = g
         .to_phrases(&line.replace('-', " "))
         .into_iter()
-        .map(|p| PhraseInput {
-            segments: p.segments,
-            intonation: Some(p.intonation),
-            pause: Some(p.pause),
+        .map(|mut p| {
+            // Shape the onset of the named word, preserving other words'
+            // consonants when the author edits the line.
+            for (word, phones) in p.words.iter().zip(
+                p.segments
+                    .split_inclusive_mut(|phone| phone.word_end == Some(true)),
+            ) {
+                let onset = &mut phones[0];
+                match (word.as_str(), onset.ipa.as_str()) {
+                    ("multi", "m") => onset.dur = Some(0.22),
+                    ("kill", "k") => {
+                        onset.dur = Some(0.125);
+                        onset.aspirated = Some(true);
+                        onset.vot = Some(0.080);
+                    }
+                    _ => {}
+                }
+                for (i, phone) in phones.iter().enumerate() {
+                    if matches!(phone.ipa.as_str(), "m" | "k") {
+                        consonant_accents.push(
+                            i == 0
+                                && matches!(
+                                    (word.as_str(), phone.ipa.as_str()),
+                                    ("multi", "m") | ("kill", "k")
+                                ),
+                        );
+                    }
+                }
+            }
+            PhraseInput {
+                segments: p.segments,
+                intonation: Some(p.intonation),
+                pause: Some(p.pause),
+            }
         })
         .collect();
-    let pitch = 136.0;
+    let pitch = 74.0;
     let plan = plan_phrases(
         &phrases,
         &PlanOptions {
@@ -61,6 +92,28 @@ fn render(dir: &Path, samples: &mut [f32]) -> Option<usize> {
     voice.schedule(&plan.gestures);
     for block in pcm.chunks_mut(128) {
         voice.render(block);
+    }
+    // Use the planner's clock so accents follow changes in word order and timing.
+    let consonants = plan
+        .segments
+        .iter()
+        .filter(|s| matches!(s.ipa.as_str(), "m" | "k"));
+    for (segment, accent) in consonants.zip(consonant_accents) {
+        if !accent {
+            continue;
+        }
+        let (start, end, gain) = if segment.ipa == "m" {
+            (segment.t0, segment.t1, 2.1)
+        } else {
+            // The audible burst and aspiration straddle the end of the closure.
+            (segment.t1 - 0.025, segment.t1 + 0.080, 2.5)
+        };
+        let first = (start * 48000.0) as usize;
+        let last = pcm.len().min((end * 48000.0) as usize);
+        for i in first..last {
+            let fade = ((i - first).min(last - 1 - i) as f32 / 480.0).min(1.0);
+            pcm[i] *= 1.0 + fade * (gain - 1.0);
+        }
     }
     if !pcm.iter().all(|x| x.is_finite()) {
         return None;
