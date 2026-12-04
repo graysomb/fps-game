@@ -16098,10 +16098,12 @@ static bool resolve_tether_voxel(Player *player)
     return false;
 }
 
+#include "weak_tether_targeting.inc"
 static void acquire_tether_hit(int idx,int hit_id,Vector3 normal) {
     Player *p=&players[idx];
     if(p->respawn_timer>0 || p->tetherHolding || hit_id<0 || hit_id>=voxel_count)return;
     if(go_shielded(hit_id))return; // Intact golem shields still protect physical parts.
+    if(idx<MAX_PLAYERS && !is_player_bot(idx) && !p->goldTetherCharged && !weak_tether_target_valid(idx,hit_id))return;
     Voxel *hit = &voxels[hit_id];
     if (hit->simulate && (!hit->vgs_active || hit->isBullet || hit->type != 0 || voxel_is_fluid(hit))) {
         return;
@@ -16215,6 +16217,7 @@ static void start_tether(int idx) {
             play_sfx_at(SFX_TETHER,p->pos,idx,1,1);return;
         }
     }
+    if(!wall && !p->goldTetherCharged && idx<MAX_PLAYERS && !is_player_bot(idx))wall=weak_tether_assist(idx,ray,&hit);
     if(wall)acquire_tether_hit(idx,hit.id,hit.normal);
 }
 
@@ -19309,7 +19312,7 @@ static void net_integrate_player(Player *p, float dt, bool query_world) {
     if (p->enemyType == ENEMY_TYPE_SWARMER) max_speed = MOVE_SPEED * 1.35f;
     else if (p->enemyType == ENEMY_TYPE_GOLIATH) max_speed = MOVE_SPEED * 0.85f;
     max_speed*=combat_walk_scale(player_idx);
-    if(ex_in_field(player_idx) || tether_grapple_active(player_idx) || tether_grapple_airborne(player_idx))max_speed+=TETHER_GRAPPLE_MAX_APPROACH;
+    if(ex_in_field(player_idx) || tether_grapple_active(player_idx) || tether_grapple_airborne(player_idx))max_speed+=tether_grapple_speed_allowance(player_idx);
     float speed = sqrtf(p->vel.x * p->vel.x + p->vel.z * p->vel.z);
     if (!p->meleeKnockbackActive && speed > max_speed) {
         p->vel.x *= max_speed / speed;

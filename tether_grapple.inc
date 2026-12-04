@@ -41,7 +41,8 @@ static void actor_grapple_pull(int mover,float dt){
         if(distance<1.4f || dt<=0)continue;
         if(!heavy)dir=v_mul(dir,-1);
         Player *p=&players[mover];
-        float desired=fminf(TETHER_GRAPPLE_MAX_APPROACH,(distance-1.4f)*4);
+        float strength=owner->goldTetherCharged?1:WEAK_GRAPPLE_STRENGTH;
+        float desired=fminf(TETHER_GRAPPLE_MAX_APPROACH*strength,(distance-1.4f)*4*strength);
         float approach=v_dot(p->vel,dir);
         if(approach<desired)p->vel=v_add(p->vel,v_mul(dir,desired-approach));
     }
@@ -70,7 +71,7 @@ static void tether_grapple_pull(int i,float dt){
     if(netTransport.role!=NET_ROLE_CLIENT)return;
     Vector3 target,velocity;if(dt<=0||!tether_grapple_anchor(i,&target,&velocity))return;
     Vector3 error=world_delta(target,player_tether_hold_position(&players[i]));
-    weak_tether_apply_player(i,weak_tether_impulse(error,v_sub(players[i].vel,velocity),players[i].netGrappleInverseMass,dt));
+    weak_tether_apply_player(i,weak_tether_impulse_tuned(error,v_sub(players[i].vel,velocity),players[i].netGrappleInverseMass,dt,!players[i].goldTetherCharged));
 }
 static void tether_grapple_receive(int i,unsigned flags,Vector3 target,Vector3 velocity,float inverseMass,uint32_t tick){
     Player *p=&players[i];
@@ -80,4 +81,20 @@ static void tether_grapple_receive(int i,unsigned flags,Vector3 target,Vector3 v
     p->netTetherVisualActive=(flags&NET_PLAYER_VISUAL_TETHER)!=0;
     p->netGoldTetherVisualActive=(flags&NET_PLAYER_VISUAL_GOLD_TETHER)!=0;
     p->netDrainVisualActive=(flags&NET_PLAYER_VISUAL_DRAIN)!=0;p->netTetherVisualTarget=target;
+}
+
+static float tether_grapple_speed_allowance(int i){
+    if(i<0 || i>=MAX_PLAYERS)return TETHER_GRAPPLE_MAX_APPROACH;
+    Player *p=&players[i];
+    if(!p->goldTetherCharged){
+        if(p->grappleAirborne)return TETHER_GRAPPLE_MAX_APPROACH*WEAK_GRAPPLE_STRENGTH;
+        float inverseMass=p->netGrappleInverseMass;
+        if(netTransport.role!=NET_ROLE_CLIENT){
+            WeakTetherCoupling c=weakTethers[i];
+            if(!weak_tether_sample(i,&c))return TETHER_GRAPPLE_MAX_APPROACH;
+            inverseMass=c.anchored?0:1/fmaxf(c.mass,TETHER_REFERENCE_MASS);
+        }
+        if(inverseMass<=1/TETHER_GRAPPLE_PLAYER_MASS)return TETHER_GRAPPLE_MAX_APPROACH*WEAK_GRAPPLE_STRENGTH;
+    }
+    return TETHER_GRAPPLE_MAX_APPROACH;
 }

@@ -47,20 +47,24 @@ static bool weak_tether_sample(int i,WeakTetherCoupling *c){
 }
 /* Impulse on the player; the object receives its negative. Damping is relative,
  * so translating both endpoints together never changes the spring response. */
-static Vector3 weak_tether_impulse(Vector3 error,Vector3 relative,float inverseMass,float dt){
+static Vector3 weak_tether_impulse_tuned(Vector3 error,Vector3 relative,float inverseMass,float dt,bool baseTether){
     if(dt<=0||!v_isfinite(error)||!v_isfinite(relative)||!isfinite(inverseMass)||inverseMass<0)return (Vector3){0};
+    float strength=baseTether && inverseMass<=1/TETHER_GRAPPLE_PLAYER_MASS?WEAK_GRAPPLE_STRENGTH:1;
     float mobility=1/TETHER_GRAPPLE_PLAYER_MASS+inverseMass,mu=1/mobility;
-    Vector3 force=v_mul(v_sub(v_mul(error,100),v_mul(relative,20)),mu);
-    float cap=TETHER_GRAPPLE_PLAYER_MASS*TETHER_GRAPPLE_ACCELERATION;
+    Vector3 force=v_mul(v_sub(v_mul(error,100),v_mul(relative,20)),mu*strength);
+    float cap=TETHER_GRAPPLE_PLAYER_MASS*TETHER_GRAPPLE_ACCELERATION*strength;
     if(inverseMass>0)cap=fminf(cap,TETHER_GRAPPLE_VOXEL_ACCELERATION/inverseMass);
     float length=v_length(force);if(length>cap)force=v_mul(force,cap/length);
     Vector3 impulse=v_mul(force,dt);
     float distance=v_length(error);
     if(distance>1e-5f){
         Vector3 direction=v_mul(error,1/distance);float closing=v_dot(relative,direction),added=v_dot(impulse,direction)*mobility;
-        if(added>0){float allowed=fmaxf(0,TETHER_GRAPPLE_MAX_APPROACH-closing);if(added>allowed)impulse=v_mul(impulse,allowed/added);}
+        if(added>0){float allowed=fmaxf(0,TETHER_GRAPPLE_MAX_APPROACH*strength-closing);if(added>allowed)impulse=v_mul(impulse,allowed/added);}
     }
     return impulse;
+}
+static Vector3 weak_tether_impulse(Vector3 error,Vector3 relative,float inverseMass,float dt){
+    return weak_tether_impulse_tuned(error,relative,inverseMass,dt,true);
 }
 static void weak_tether_apply_player(int i,Vector3 impulse){
     Player *p=&players[i];p->vel=v_add(p->vel,v_mul(impulse,1/TETHER_GRAPPLE_PLAYER_MASS));
@@ -73,7 +77,7 @@ static void weak_tether_prepare(float dt){
         WeakTetherCoupling *c=&weakTethers[i];if(!weak_tether_sample(i,c))continue;
         float inverseMass=c->anchored?0:1/fmaxf(c->mass,TETHER_REFERENCE_MASS);
         Vector3 error=world_delta(c->target,player_tether_hold_position(&players[i]));
-        c->impulse=weak_tether_impulse(error,v_sub(players[i].vel,c->velocity),inverseMass,dt);
+        c->impulse=weak_tether_impulse_tuned(error,v_sub(players[i].vel,c->velocity),inverseMass,dt,!players[i].goldTetherCharged);
         if(!c->anchored&&!c->count){c->impulse=(Vector3){0};continue;}
         c->force=v_mul(c->impulse,-1/dt);
         weak_tether_apply_player(i,c->impulse);

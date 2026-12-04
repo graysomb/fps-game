@@ -12,12 +12,30 @@ this weight incorrectly makes welded structures lighter and introduces apparent
 momentum errors after the shape solver projects them. The CPU uses `glue_count`
 and the GPU's solid-particle reference count carries the same weight.
 
-The reduced-mass spring uses angular frequency 10 rad/s and critical damping.
-Force caps limit player acceleration to 30 m/sÂ² and free-group acceleration to
-60 m/sÂ²; relative closing speed is capped at 12 m/s. The player receives impulse
-`J`, and the selected movable face particles share `-J`. CPU and GPU apply the
-same prepared force, including its ownership weighting. The upgraded tether
-and bots retain their existing integrator behavior.
+The base spring uses coefficients 100 (position) and 20 (relative velocity).
+For base-tether owners pulling anchored groups or groups at least player mass,
+both coefficients double, the player acceleration cap becomes 60 m/s², and
+relative closing speed is capped at 24 m/s. Lightweight groups retain the
+30 m/s² player cap and 12 m/s closing limit. Free-group acceleration remains
+limited to 60 m/s². The player receives impulse J, and movable face particles
+share -J; CPU and GPU apply the same prepared force and ownership weighting.
+Upgraded-tether owners, including their zero-Matter weak fallback, retain the
+original coefficients and limits. Bots are unchanged.
+
+Actor grapples retain their direction and stopping distance. Base-tether owners
+use twice the distance-based reel rate and a 24 m/s ceiling; upgraded owners
+retain the original 12 m/s ceiling.
+
+## Acquisition assistance
+
+Base-tether human grabs preserve exact actor/voxel hits first. On a missed ray,
+acquisition searches an 8-degree cone within the existing 8 m range, capped at
+0.75 m sideways. Nearest visible eligible surface wins, with crosshair proximity
+and stable identity breaking ties. Dynamic faces use particle triangles, and
+both world-ray and physical-debris checks enforce occlusion. Searching never
+activates terrain or wakes sleeping groups; the selected grab uses the existing
+acquisition path. Held targets do not retarget. Upgraded owners and bots do not
+use assistance.
 
 ## Scheduling and movement
 
@@ -37,12 +55,12 @@ Normal walking brakes are 400 m/sÂ². They remain active for light targets. Heavy
 groups (at least player mass) and fixed anchors use nonzero 12 m/sÂ² ground drag
 while held, allowing a 30 m/sÂ² grapple to pull the player along the ground.
 Airborne weak-grapple carry bypasses no-input air braking and uses the existing
-17 m/s horizontal grapple ceiling. Release stops force without canceling carry;
+mass-dependent grapple allowance (12 m/s, or 24 m/s for the stronger pull) above walking speed. Release stops force without canceling carry;
 landing clears carry and restores normal brakes. Reset, true death and revival
 clear the carry state.
 
 Keyboard, gamepad and network movement share a walking acceleration limiter.
-Holding a tether no longer lets movement input accelerate to the 17 m/s grapple
+Holding a tether never lets movement input accelerate to the grapple
 ceiling: the walk motor stops adding speed at the normal 5 m/s. If physical
 pulling has already produced a higher speed, input can steer or brake that
 momentum but cannot increase its magnitude. Actual tether impulses and airborne
@@ -84,7 +102,7 @@ Measured momentum error, relative to the exchanged impulse:
 The pass threshold is 1%. A forced GPU validation failure repeats these checks
 through CPU fallback and verifies that recoil is not applied twice.
 
-With normal gravity and damping, the tested fixed anchor pulls about 4.06 m in
+Before the stronger base-tether tuning, the tested fixed anchor pulled about 4.06 m in
 one second. Settled loose-cube hold drift is below 0.0001 m over the final second.
 The 30-vs-144-FPS grounded-grapple position difference is about 0.035 m at one
 second. Real localhost host/client tests cover both anchored and loose targets,
@@ -95,3 +113,8 @@ Windows CPU/OpenGL 3.3 and GPU/OpenGL 4.3 are supported by the harness. Metal
 source is updated; Metal compilation and execution are unavailable on this
 Windows machine. Gravity, global damping, contact forces and input are external
 to the tether; conservation measurements intentionally isolate them.
+
+The additional tests/weak_tether_upgrade_test.c harness verifies strength,
+lightweight and upgraded exclusions, assisted acquisition and periodic bounds.
+TETHER_CAPTURE=1 writes deterministic comparison frames to artifacts/weak-tether;
+TETHER_BENCH=1 measures a 4096-cell acquisition search (compile with -O2).
