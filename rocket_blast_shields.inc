@@ -33,15 +33,15 @@ static void rocket_limb_bounds(RocketLimbBounds *bounds){
 // outwards leaves the front side exposed; travelling inwards is blocked.
 static bool rocket_crosses_box(Vector3 from,Vector3 segment,BoundingBox box,float *entry){
     Vector3 center=v_mul(v_add(box.min,box.max),.5f),o=world_delta(from,center);
-    Vector3 h=v_mul(v_sub(box.max,box.min),.5f);float near=0,far=1;
+    Vector3 h=v_mul(v_sub(box.max,box.min),.5f);float nearFraction=0,farFraction=1;
     for(int k=0;k<3;k++){
         float d=(&segment.x)[k],pos=(&o.x)[k],half=(&h.x)[k];
         if(fabsf(d)<1e-7f){if(fabsf(pos)>=half)return false;continue;}
         float a=(-half-pos)/d,b=(half-pos)/d;
-        near=fmaxf(near,fminf(a,b));far=fminf(far,fmaxf(a,b));
-        if(near>=far)return false;
+        nearFraction=fmaxf(nearFraction,fminf(a,b));farFraction=fminf(farFraction,fmaxf(a,b));
+        if(nearFraction>=farFraction)return false;
     }
-    if(entry)*entry=near;
+    if(entry)*entry=nearFraction;
     return true;
 }
 typedef struct {BoundingBox box;uint64_t id;} RocketPanel;
