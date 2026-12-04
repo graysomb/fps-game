@@ -20,6 +20,7 @@ typedef struct {
     uint64_t identity;
     float strain[16], gain[2];
     Vector3 velocity;
+    uint8_t listeners;
     bool glued;
 } StructuralProbe;
 
@@ -150,6 +151,24 @@ static void structural_audio_init(void) {
     }
 }
 
+/* Pending world-space drives per remote console, accumulated until the next
+ * network tick. Nearby voxels share a source and a datagram has a hard cap. */
+#define STRUCT_SOURCES 12
+#define STRUCT_NET_TICKS 2
+#define STRUCT_NET_RATE (FPS_NET_TICK_RATE / STRUCT_NET_TICKS)
+typedef struct { Vector3 pos; StructuralDrive drive; } StructuralSource;
+typedef struct { int count; StructuralSource sources[STRUCT_SOURCES]; } StructuralSources;
+static StructuralSources structuralPending[MAX_PLAYERS];
+static uint32_t structuralLastSend[MAX_PLAYERS];
+static uint32_t structuralReceivedTick;
+static bool structuralReceived;
+
+static void structural_network_reset(void) {
+    memset(structuralPending,0,sizeof(structuralPending));
+    memset(structuralLastSend,0,sizeof(structuralLastSend));
+    structuralReceived = false;
+}
+
 static void structural_audio_stop(void) {
     if (!structuralPlaying) return;
     StopAudioStream(structuralStream);
@@ -162,8 +181,7 @@ static void structural_audio_stop(void) {
 
 static void structural_audio_update(void) {
     if (!structuralReady) return;
-    bool wanted = sfxEnabled && (gameState == GAME_STATE_PLAYING || gameState == GAME_STATE_CREATIVE)
-                  && netTransport.role != NET_ROLE_CLIENT;
+    bool wanted = sfxEnabled && (gameState == GAME_STATE_PLAYING || gameState == GAME_STATE_CREATIVE);
     if (wanted && !structuralPlaying) {
         PlayAudioStream(structuralStream);
         structuralPlaying = true;
@@ -193,17 +211,58 @@ static bool structural_strains(const Voxel *v, float strain[16]) {
     return true;
 }
 
+typedef struct {
+    Vector3 pos, right;
+    uint8_t slot;
+    bool local;
+} StructuralListener;
+
+static int structural_listeners(StructuralListener *ears, bool includeRemote) {
+    int count = 0;
+    for (int i = 0; i < activePlayers && i < MAX_PLAYERS; ++i) {
+        bool local = net_player_is_local(i);
+        if ((!local && !includeRemote) || !player_uses_rat(i) || players[i].respawn_timer > 0) continue;
+        float yaw = players[i].yaw * DEG2RAD;
+        ears[count++] = (StructuralListener){players[i].pos,{cosf(yaw),0,-sinf(yaw)},i,local};
+    }
+    return count;
+}
+
+static uint8_t structural_spatial(Vector3 pos, const StructuralListener *ears, int count, float gain[2]) {
+    uint8_t audible = 0;
+    float nearest = STRUCT_RANGE*STRUCT_RANGE, side = 0;
+    gain[0] = gain[1] = 0;
+    for (int i = 0; i < count; ++i) {
+        Vector3 delta = world_delta(pos,ears[i].pos);
+        float d2 = v_dot(delta,delta);
+        if (!(d2 < STRUCT_RANGE*STRUCT_RANGE)) continue;
+        audible |= 1u << ears[i].slot;
+        if (ears[i].local && d2 < nearest) {
+            nearest = d2;
+            side = v_dot(delta,ears[i].right);
+        }
+    }
+    if (nearest < STRUCT_RANGE*STRUCT_RANGE) {
+        float distance = sqrtf(nearest);
+        float volume = (1-nearest/(STRUCT_RANGE*STRUCT_RANGE))/(1+.22f*distance);
+        float pan = Clamp(side/fmaxf(distance,.5f),-1,1);
+        gain[0] = volume*sqrtf(.5f*(1-pan));
+        gain[1] = volume*sqrtf(.5f*(1+pan));
+    }
+    return audible;
+}
+
+static bool structural_serving(void) {
+    return netLobbyStarted && net_transport_connected_clients(&netTransport)>0 &&
+           (gameState==GAME_STATE_PLAYING || gameState==GAME_STATE_CREATIVE);
+}
+
 static void structural_begin(const int *indices, int count) {
     structuralCount = 0;
-    if (!structuralPlaying || !count) return;
-    Vector3 ears[MAX_PLAYERS], right[MAX_PLAYERS];
-    int listeners = 0;
-    for (int i = 0; i < activePlayers && i < MAX_PLAYERS; ++i) {
-        if (!net_player_is_local(i) || !player_uses_rat(i) || players[i].respawn_timer > 0) continue;
-        float yaw = players[i].yaw * DEG2RAD;
-        ears[listeners] = players[i].pos;
-        right[listeners++] = (Vector3){cosf(yaw),0,-sinf(yaw)};
-    }
+    bool serving = structural_serving();
+    if ((!structuralPlaying && !serving) || !count || netTransport.role==NET_ROLE_CLIENT) return;
+    StructuralListener ears[MAX_PLAYERS];
+    int listeners = structural_listeners(ears,serving);
     if (!listeners) return;
     int examined = 0, cursor = structuralCursor % count;
     while (examined < count && examined < STRUCT_SCAN_LIMIT && structuralCount < STRUCT_PROBES) {
@@ -212,26 +271,9 @@ static void structural_begin(const int *indices, int count) {
         ++examined;
         const Voxel *v = &voxels[id];
         if (!voxel_is_awake_dynamic(v) || !v->vgs_active || v->type != VOXEL_TYPE_SOLID || v->isBullet) continue;
-        int nearest = -1;
-        float d2 = STRUCT_RANGE*STRUCT_RANGE;
-        Vector3 delta = {0};
-        for (int i = 0; i < listeners; ++i) {
-            Vector3 d = world_delta(v->pos, ears[i]);
-            float dsq = v_dot(d,d);
-            if (dsq < d2) {
-                nearest = i;
-                d2 = dsq;
-                delta = d;
-            }
-        }
-        if (nearest < 0) continue;
         StructuralProbe *p = &structuralProbes[structuralCount];
-        if (!structural_strains(v,p->strain)) continue;
-        float distance = sqrtf(d2);
-        float gain = (1 - d2/(STRUCT_RANGE*STRUCT_RANGE)) / (1 + .22f*distance);
-        float pan = Clamp(v_dot(delta,right[nearest])/fmaxf(distance,.5f),-1,1);
-        p->gain[0] = gain * sqrtf(.5f*(1-pan));
-        p->gain[1] = gain * sqrtf(.5f*(1+pan));
+        p->listeners = structural_spatial(v->pos,ears,listeners,p->gain);
+        if (!p->listeners || !structural_strains(v,p->strain)) continue;
         p->index = id;
         p->identity = v->identity;
         p->velocity = v->vel;
@@ -241,8 +283,37 @@ static void structural_begin(const int *indices, int count) {
     structuralCursor = cursor;
 }
 
+static void structural_accumulate(StructuralSources *group, Vector3 pos, StructuralDrive drive, float weight) {
+    int nearest = 0;
+    float best = FLT_MAX;
+    for (int i = 0; i < group->count; ++i) {
+        Vector3 d = world_delta(group->sources[i].pos,pos);
+        float d2 = v_dot(d,d);
+        if (d2 < best) { nearest = i; best = d2; }
+    }
+    if (best > 4 && group->count < STRUCT_SOURCES) {
+        nearest = group->count++;
+        group->sources[nearest] = (StructuralSource){.pos=pos};
+    }
+    StructuralDrive *sum = &group->sources[nearest].drive;
+    sum->motion += weight*drive.motion;
+    sum->body += weight*drive.body*drive.body;
+    sum->grit += weight*drive.grit*drive.grit;
+}
+
+static void structural_finish_frame(StructuralFrame frame) {
+    for (int c = 0; c < 2; ++c) {
+        StructuralDrive *drive = &frame.channel[c];
+        drive->motion = Clamp(drive->motion,-1,1);
+        drive->body = fminf(1.5f,sqrtf(drive->body));
+        drive->grit = fminf(1.5f,sqrtf(drive->grit));
+    }
+    structural_publish(frame);
+}
+
 static void structural_end(float dt) {
-    if (!structuralPlaying || !(dt > 0)) return;
+    bool serving = structural_serving();
+    if ((!structuralPlaying && !serving) || netTransport.role==NET_ROLE_CLIENT || !(dt > 0)) return;
     StructuralFrame frame = {.samples = (int)fmaxf(1, roundf(dt * STRUCT_RATE))};
     float drag = 1 - powf(VELOCITY_DAMPING, dt / (PBD_MAX_STEP_DT/PBD_SUBSTEPS));
     for (int i = 0; i < structuralCount; ++i) {
@@ -269,18 +340,82 @@ static void structural_end(float dt) {
         float extent = fmaxf(v->rest_edge,fmaxf(v->rest_dimensions.x,fmaxf(v->rest_dimensions.y,v->rest_dimensions.z)));
         float brightness = Clamp(.45f*VOXEL_SIZE/extent + (v->reinforced?.2f:0),.12f,.85f);
         float body = strength*(1-brightness), grit = strength*brightness + (fractured?.48f:0);
+        float motion = Clamp(axial/(12*dt),-2,2);
+        if (serving) {
+            for (int peer=1; peer<MAX_PLAYERS; ++peer) {
+                if (netTransport.peers[peer].welcomed && (netPeerPlayerMask[peer] & p->listeners))
+                    structural_accumulate(&structuralPending[peer],v->pos,(StructuralDrive){motion,body,grit},
+                                          fminf(1,dt*STRUCT_NET_RATE));
+            }
+        }
         for (int c = 0; c < 2; ++c) {
             float g = p->gain[c];
-            frame.channel[c].motion += Clamp(axial/(12*dt),-2,2)*g;
+            frame.channel[c].motion += motion*g;
             frame.channel[c].body += body*body*g*g;
             frame.channel[c].grit += grit*grit*g*g;
         }
     }
-    for (int c = 0; c < 2; ++c) {
-        StructuralDrive *drive = &frame.channel[c];
-        drive->motion = Clamp(drive->motion,-1,1);
-        drive->body = fminf(1.5f,sqrtf(drive->body));
-        drive->grit = fminf(1.5f,sqrtf(drive->grit));
+    if (structuralPlaying) structural_finish_frame(frame);
+}
+
+static void structural_send_pending(void) {
+    for (int peer=1; peer<MAX_PLAYERS; ++peer) {
+        StructuralSources *group = &structuralPending[peer];
+        if (!group->count || netServerTick-structuralLastSend[peer]<STRUCT_NET_TICKS) continue;
+        bool onset = netServerTick-structuralLastSend[peer] > 2*STRUCT_NET_TICKS;
+        structuralLastSend[peer] = netServerTick;
+        uint8_t packet[FPS_NET_MAX_PACKET];
+        NetWriter w;
+        net_writer_init(&w,packet,sizeof(packet));
+        net_write_header(&w,NET_MSG_STRUCTURAL_AUDIO,0,netTransport.session_id,netServerTick);
+        net_write_u8(&w,group->count);
+        for (int i=0; i<group->count; ++i) {
+            StructuralSource s = group->sources[i];
+            net_write_f32(&w,s.pos.x);
+            net_write_f32(&w,s.pos.y);
+            net_write_f32(&w,s.pos.z);
+            net_write_f32(&w,Clamp(s.drive.motion,-64,64));
+            net_write_f32(&w,fminf(64,s.drive.body));
+            net_write_f32(&w,fminf(64,s.drive.grit));
+        }
+        /* Send the first crack immediately, before a release can queue a large
+         * world refresh. Subsequent controls supersede one another. */
+        if (structural_serving() && netTransport.peers[peer].welcomed)
+            net_transport_send(&netTransport,peer,onset ? FPS_NET_CHANNEL_INPUT : FPS_NET_CHANNEL_SNAPSHOT,packet,w.length,onset);
+        group->count = 0;
     }
-    structural_publish(frame);
+}
+
+static void structural_receive(NetReader *r, uint32_t tick) {
+    if (!structuralPlaying || !sfxEnabled || (structuralReceived && (int32_t)(tick-structuralReceivedTick)<=0)) return;
+    /* Discard delayed audio once a newer player snapshot establishes that
+     * the event is over. Each update is independently decodable. */
+    if ((int32_t)(netServerTick-tick) > (int)FPS_NET_TICK_RATE/5) return;
+    unsigned count = net_read_u8(r);
+    if (!count || count>STRUCT_SOURCES || r->length-r->offset != count*24u) return;
+    StructuralListener ears[MAX_PLAYERS];
+    int listeners = structural_listeners(ears,false);
+    StructuralFrame frame = {.samples=STRUCT_RATE/STRUCT_NET_RATE};
+    for (unsigned i=0; i<count; ++i) {
+        Vector3 pos;
+        pos.x=net_read_f32(r);
+        pos.y=net_read_f32(r);
+        pos.z=net_read_f32(r);
+        float motion=net_read_f32(r);
+        float body=net_read_f32(r);
+        float grit=net_read_f32(r);
+        if (!v_isfinite(pos) || !(fabsf(motion)<=64 && body>=0 && body<=64 && grit>=0 && grit<=64)) return;
+        float gain[2];
+        structural_spatial(pos,ears,listeners,gain);
+        for (int c=0; c<2; ++c) {
+            float g=gain[c];
+            frame.channel[c].motion += motion*g;
+            frame.channel[c].body += body*g*g;
+            frame.channel[c].grit += grit*g*g;
+        }
+    }
+    if (r->failed) return;
+    structuralReceivedTick=tick;
+    structuralReceived=true;
+    structural_finish_frame(frame);
 }

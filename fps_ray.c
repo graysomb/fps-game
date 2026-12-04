@@ -9016,8 +9016,7 @@ static void clear_pickups(void) {
     }
 }
 
-static void clear_world_voxels(void) {
-    structural_audio_stop();
+static void clear_voxel_storage(void) {
     trapLabCase=LAB_NONE;
     golem_physics_reset();
     foundry_traps_reset();
@@ -9055,6 +9054,12 @@ static void clear_world_voxels(void) {
     dynamic_voxels_dirty = true;
     dynamic_voxel_count = 0;
     active_voxel_count = 0;
+}
+
+static void clear_world_voxels(void) {
+    structural_network_reset();
+    structural_audio_stop();
+    clear_voxel_storage();
 }
 
 static const char *map_slot_path(int slot) {
@@ -20334,6 +20339,7 @@ static void net_on_connect(NetTransport *transport, int slot, bool connected, vo
     (void)user;
     if (transport->role == NET_ROLE_CLIENT && connected) net_send_hello();
     if (transport->role == NET_ROLE_HOST && !connected && slot >= 1 && slot < MAX_PLAYERS) {
+        structuralPending[slot].count = 0;
         uint8_t owned = netPeerPlayerMask[slot];
         for (int player_slot = 0; player_slot < MAX_PLAYERS; ++player_slot) {
             if (!(owned & (1u << player_slot))) continue;
@@ -20463,6 +20469,8 @@ static void net_on_receive(NetTransport *transport, int peer_slot, uint8_t chann
     }
     if (transport->role != NET_ROLE_CLIENT) return;
     if (header.type == NET_MSG_WELCOME) {
+        structural_network_reset();
+        structural_audio_stop();
         ducks_reset();
         fp_new_run();fpStateTick=fpReceivedRevision=0;memset(fpActorTick,0,sizeof(fpActorTick));free(fpIncoming);fpIncoming=NULL;fpIncomingNext=fpIncomingCount=0;
         clarity_net_reset();
@@ -20494,6 +20502,11 @@ static void net_on_receive(NetTransport *transport, int peer_slot, uint8_t chann
         return;
     }
     if (header.session_id != transport->session_id) return;
+    if (header.type == NET_MSG_STRUCTURAL_AUDIO) {
+        if ((channel==FPS_NET_CHANNEL_INPUT || channel==FPS_NET_CHANNEL_SNAPSHOT) &&
+            (gameState==GAME_STATE_PLAYING || gameState==GAME_STATE_CREATIVE)) structural_receive(&reader,header.server_tick);
+        return;
+    }
     if(fp_receive((NetMessageType)header.type,&reader,header.server_tick))return;
     if(regeneration_net_receive((NetMessageType)header.type,&reader))return;
     if(ex_receive((NetMessageType)header.type,&reader,header.server_tick))return;
@@ -20525,7 +20538,9 @@ static void net_on_receive(NetTransport *transport, int peer_slot, uint8_t chann
         if(reader.failed || !isfinite(extent) || extent<20 || extent>128 || periodic>1) return;
         int custom=net_read_u8(&reader);if(reader.failed||custom>1)return;useCustomMap=custom!=0;
         worldFloorHalfSize=extent;worldPeriodic=periodic!=0;
-        clear_world_voxels(); clear_pickups(); net_proxy_map_clear(); netWorldReady = false;
+        /* A static-geometry refresh can arrive during a collapse. Its audio
+         * comes from world-space packets and has no references into this storage. */
+        clear_voxel_storage(); clear_pickups(); net_proxy_map_clear(); netWorldReady = false;
     } else if (header.type == NET_MSG_WORLD_STATIC) {
         uint16_t count = net_read_u16(&reader);
         for (uint16_t i = 0; i < count && !reader.failed; ++i) {
@@ -20672,6 +20687,7 @@ static void net_host_send_dynamic_poses(void) {
 
 static void net_host_tick(void) {
     ++netServerTick;
+    structural_send_pending();
     if (!netLobbyStarted) {
         if ((netServerTick % 15u) == 0u) net_broadcast_lobby_state();
         return;
