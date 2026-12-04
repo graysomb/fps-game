@@ -225,4 +225,20 @@ static void menus(void){
     fixture();ct_open();for(int size=0;size<2;size++){SetWindowSize(size?640:1280,size?360:720);for(int tab=0;tab<5;tab++){ctTab=tab;ctRow=ctScroll=0;ct_menu_frame();ct_menu_frame();Image image=LoadImageFromScreen();assert(ExportImage(image,TextFormat("controls-%d-%d.png",size,tab)));UnloadImage(image);}}
     ct_close(false);puts("Menu draft/apply/cancel, profile duplicate, conflict swap, B capture and screenshots PASS");
 }
-int main(void){SetLoggingEnabled(false);SetTraceLogLevel(LOG_WARNING);SetConfigFlags(FLAG_WINDOW_HIDDEN);InitWindow(1280,720,"Controls tests");MakeDirectory("artifacts");MakeDirectory("artifacts/controls-test");assert(ChangeDirectory("artifacts/controls-test"));persistence();actions();console_shortcut();modes();tuning();lan();camera_fov();fov_menu();menus();CloseWindow();puts("Controls regression suite PASS");return 0;}
+static void celebration_aim(void){
+    fixture();gameState=GAME_STATE_GAMEOVER;vswin.phase=VSWIN_SPRAY;vswin.winner=1;
+    for(int s=0;s<2;s++){
+        ct_profile(s)->bindings[0][CT_LOOK_RIGHT][0]=(CtBinding){1,KEY_J,0};
+        ct_profile(s)->bindings[0][CT_FIRE][0]=(CtBinding){1,KEY_F,0};
+    }
+    ct_frame(.016f);ctVelocity[1]=(Vector2){.3f,.4f};ctSmooth[1]=(Vector2){.2f,.1f};
+    tk[KEY_J]=tk[KEY_F]=true;ct_frame(.016f);
+    assert(ct_down(1,CT_LOOK_RIGHT)&&!ct_down(0,CT_LOOK_RIGHT));
+    assert(!ct_down(0,CT_FIRE)&&!ct_down(1,CT_FIRE));
+    assert(ctVelocity[1].x==.3f&&ctSmooth[1].x==.2f);
+    Player aim=players[1];float before=aim.yaw;ct_look(1,1,&aim,.016f,false);assert(aim.yaw!=before);
+    vswin.phase=VSWIN_RESULTS;ct_frame(.016f);assert(!ct_down(1,CT_LOOK_RIGHT));
+    memset(&vswin,0,sizeof(vswin));neutral();
+    puts("Celebration winner-only keyboard look, combat blocking and smoothing preservation PASS");
+}
+int main(void){SetLoggingEnabled(false);SetTraceLogLevel(LOG_WARNING);SetConfigFlags(FLAG_WINDOW_HIDDEN);InitWindow(1280,720,"Controls tests");MakeDirectory("artifacts");MakeDirectory("artifacts/controls-test");assert(ChangeDirectory("artifacts/controls-test"));persistence();actions();console_shortcut();modes();tuning();lan();camera_fov();fov_menu();menus();celebration_aim();CloseWindow();puts("Controls regression suite PASS");return 0;}

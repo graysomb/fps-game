@@ -430,6 +430,14 @@ static int practiceStep = 0;
 // Win condition globals
 static int winningScore = 7;
 static int winnerId = -1;
+static bool vswin_live(void);
+static bool vswin_active(void);
+static int vswin_mouse_winner(void);
+static void vswin_reset(void);
+static void vswin_start(int winner);
+static bool vswin_frame(float dt);
+static void vswin_host_tick(void);
+static bool vswin_receive(NetTransport *transport,int peer,const NetPacketHeader *header,NetReader *reader);
 static bool droneIntroEnabled = true;
 static float droneTimer = 0.0f;
 static float pbdTimeAccumulator = 0.0f;
@@ -9540,6 +9548,7 @@ static void ResetCreative(void) {
 }
 
 static void ResetGame(void) {
+    vswin_reset();
     ffend_reset();
     ducks_reset();
     fp_new_run();
@@ -20560,6 +20569,7 @@ static void net_on_receive(NetTransport *transport, int peer_slot, uint8_t chann
         }
         return;
     }
+    if(vswin_receive(transport,peer_slot,&header,&reader))return;
     if (transport->role == NET_ROLE_HOST && header.type == NET_MSG_HELLO) {
         uint16_t version = net_read_u16(&reader);
         bool creative = net_read_u8(&reader) != 0;
@@ -20855,6 +20865,7 @@ static void net_host_send_dynamic_poses(void) {
 
 static void net_host_tick(void) {
     ++netServerTick;
+    if(vswin_active()){vswin_host_tick();return;}
     if (!netLobbyStarted) {
         if ((netServerTick % 15u) == 0u) net_broadcast_lobby_state();
         return;
@@ -22030,6 +22041,7 @@ static void eq_lab(void){
 #include "mouse_input.inc"
 #include "controls_config.inc"
 #include "controls_runtime.inc"
+#include "versus_victory.inc"
 #include "controls_menu.inc"
 
 static void update_enemy_contact_damage(float dt) {
@@ -22256,12 +22268,13 @@ int main(int argc, char **argv) {
             //SetLoggingEnabled(!logsEnabled);
         }
         for(int s=0;s<MAX_PLAYERS;s++){
-            if(ct_pressed(s,CT_SETTINGS))ct_open();
+            if(!vswin_live()&&ct_pressed(s,CT_SETTINGS))ct_open();
             if(!ctMenuOpen&&!debugConsoleOpen&&gameState==GAME_STATE_PLAYING&&(ct_pressed(s,CT_PAUSE)||(s==0&&!enemyLab&&IsKeyPressed(KEY_ESCAPE))||(ct_pad(s)&&IsGamepadButtonPressed(seat_device(s),GAMEPAD_BUTTON_MIDDLE_RIGHT)))){ct_cancel_all();if(netTransport.role!=NET_ROLE_OFFLINE)ct_open();else {gameState=GAME_STATE_PAUSED;couchSelection=0;ctPauseOpened=true;}}
         }
         if(ctMenuOpen&&(netTransport.role==NET_ROLE_OFFLINE||gameState!=GAME_STATE_PLAYING)){ct_menu_frame();continue;}
         if(ce_frame())continue;
         if(enemyLab&&!cmTesting) enemy_lab_controls();
+        if (vswin_frame(GetFrameTime()))continue;
         if (ffend_frame(GetFrameTime())){for(int i=0;i<MAX_PLAYERS;i++)equipment[i].buildHeld=false;continue;}
         if (couch_frame()){aim_focus_tick();for(int i=0;i<MAX_PLAYERS;i++)equipment[i].buildHeld=false;continue;}
         if(gameState!=GAME_STATE_PLAYING)for(int i=0;i<MAX_PLAYERS;i++)equipment[i].buildHeld=false;
@@ -23176,25 +23189,8 @@ int main(int argc, char **argv) {
                         gameState = GAME_STATE_MENU;
                     }
                 } else {
-                    update_draw_confetti(); // Update logic (position)
-                    BeginDrawing();
-                        ClearBackground(RAYWHITE);
-                        
-                        const char *winText = TextFormat("PLAYER %d WINS!!!", winnerId);
-                        int fontSize = 80;
-                        int textW = MeasureText(winText, fontSize);
-                        DrawText(winText, SCREEN_WIDTH / 2 - textW / 2, SCREEN_HEIGHT / 2 - 50, fontSize, GOLD);
-                        
-                        DrawText("Press R to Restart", SCREEN_WIDTH / 2 - MeasureText("Press R to Restart", 20) / 2, SCREEN_HEIGHT / 2 + 50, 20, DARKGRAY);
-                        
-                        update_draw_confetti(); // Draw AND Update
-                        
-                    EndDrawing();
-                    
-                    if (IsKeyPressed(KEY_R)) {
-                        ResetGame();
-                        gameState = GAME_STATE_PLAYING;
-                    }
+                    vswin_start(winnerId>0?winnerId-1:0);
+                    vswin_frame(GetFrameTime());
                 }
                 break;
             case GAME_STATE_PLAYING: {
@@ -23225,9 +23221,11 @@ int main(int argc, char **argv) {
                     winnerId = i + 1;
                     gameState = GAME_STATE_GAMEOVER;
                     play_sfx(SFX_WIN);
-                    init_confetti();
+                    vswin_start(i);
+                    break;
                 }
             }
+            if(vswin_active())break;
         }
         for (int i = 0; i < activePlayers; ++i) {
             if (players[i].invuln_timer > 0.0f) {
@@ -23550,6 +23548,7 @@ int main(int argc, char **argv) {
 
         }
     }
+    vswin_reset();
     ffend_reset();
     shutdown_pbd_thread_pool();
     trapLabCase=LAB_NONE;

@@ -38,7 +38,7 @@ static void ct_frame(float dt){
     ctRaw.delta=GetMouseDelta();ctRaw.wheel=GetMouseWheelMove();
     for(int d=0;d<4;d++){ctRaw.available[d]=IsGamepadAvailable(d);for(int b=0;b<32;b++)ctRaw.pad[d][b]=ctRaw.available[d]&&IsGamepadButtonDown(d,b);for(int a=0;a<8;a++)ctRaw.axes[d][a]=ctRaw.available[d]?GetGamepadAxisMovement(d,a):0;}
     int context=ct_context();
-    bool inputBlocked=ctMenuOpen||!IsWindowFocused()||(gameState!=GAME_STATE_PLAYING&&gameState!=GAME_STATE_CREATIVE);
+    bool inputBlocked=ctMenuOpen||!IsWindowFocused()||(gameState!=GAME_STATE_PLAYING&&gameState!=GAME_STATE_CREATIVE&&!vswin_live());
     bool blocked=inputBlocked||debugConsoleOpen;
     if(blocked&&!ctWasBlocked)ct_cancel_all();ctWasBlocked=blocked;
     for(int s=0;s<4;s++){
@@ -46,7 +46,7 @@ static void ct_frame(float dt){
         bool changed=ctLastDevice[s]!=device||ctLastContext[s]!=context;ctLastDevice[s]=device;ctLastContext[s]=context;
         int actor=netTransport.role==NET_ROLE_OFFLINE?s:netLocalPlayerSlots[s];
         bool dead=gameState==GAME_STATE_PLAYING&&actor>=0&&actor<MAX_PLAYERS&&players[actor].respawn_timer>0;
-        bool disabled=blocked||(pad&&(device<0||device>=4||!ctRaw.available[device]));
+        bool disabled=blocked||(vswin_live()&&actor!=vswin_mouse_winner())||(pad&&(device<0||device>=4||!ctRaw.available[device]));
         if(disabled||changed){ctToggle[s]=false;ctVelocity[s]=(Vector2){0};ctSmooth[s]=(Vector2){0};}
         for(int a=0;a<CT_COUNT;a++){
             // Player 1 owns the console shortcut even when playing with a controller.
@@ -59,7 +59,7 @@ static void ct_frame(float dt){
                 if(active&&(context&CT_LAB)&&ctDefinitions[a].context==CT_GAME)for(int other=0;other<CT_COUNT;other++)if(ctDefinitions[other].context==CT_LAB)for(int n=0;n<2;n++){CtBinding candidate=p->bindings[d][other][n];if(candidate.kind==binding.kind&&candidate.code==binding.code&&candidate.mods==binding.mods&&ct_binding_down(candidate,s,device))active=false;}
                 if(active){ctActionDevice[s][a]=d;pulse|=binding.kind==3;}down|=active;
             }
-            bool capture=(console?inputBlocked:disabled)||(dead&&ctDefinitions[a].context==CT_GAME)||(ce.active&&!ce.testing&&(ce.menu||ceSeats[s].panel)&&(a==CT_PLACE||a==CT_ERASE||a==CT_SAMPLE));
+            bool capture=(vswin_live()&&(a<CT_LOOK_LEFT||a>CT_LOOK_DOWN))||(console?inputBlocked:disabled)||(dead&&ctDefinitions[a].context==CT_GAME)||(ce.active&&!ce.testing&&(ce.menu||ceSeats[s].panel)&&(a==CT_PLACE||a==CT_ERASE||a==CT_SAMPLE));
             if(capture||changed)ctArmed[s][a]=false;if(!down||pulse)ctArmed[s][a]=true;
             if(!(ctDefinitions[a].context&context)||capture||!ctArmed[s][a])down=false;
             CtActionState old=ctState[s][a];ctState[s][a]=(CtActionState){down,down&&(!old.down||pulse),!down&&old.down};

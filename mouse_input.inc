@@ -14,8 +14,14 @@ static void mouse_sync(void){
         int input=netTransport.role==NET_ROLE_CLIENT?s:actor;
         if(actor>=0 && input>=0 && playerInput[input]==INPUT_TYPE_KEYBOARD){seat=s;slot=actor;break;}
     }
+    int winner=vswin_mouse_winner();
+    if(winner>=0)for(int s=0;s<count&&s<MAX_PLAYERS;s++){
+        int actor=netTransport.role==NET_ROLE_OFFLINE?s:netLocalPlayerSlots[s];
+        int input=netTransport.role==NET_ROLE_CLIENT?s:actor;
+        if(actor==winner && input>=0 && playerInput[input]==INPUT_TYPE_KEYBOARD){seat=s;slot=actor;break;}
+    }
     bool capture=!ctMenuOpen && !ce_mouse_blocked() && slot>=0 && IsWindowFocused() && !debugConsoleOpen &&
-        (gameState==GAME_STATE_PLAYING || gameState==GAME_STATE_CREATIVE) && !(enemyLab && enemyLabPaused);
+        (gameState==GAME_STATE_PLAYING || gameState==GAME_STATE_CREATIVE || (vswin_live() && slot==winner)) && !(enemyLab && enemyLabPaused);
     if(mouseCaptured && (!capture || slot!=mouseSlot)){
         if(netTransport.role==NET_ROLE_CLIENT && mouseSlot>=0){
             NetInputCommand cancel={.sequence=++netInputSequence[mouseSlot],.client_tick=netServerTick,
