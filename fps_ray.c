@@ -804,6 +804,10 @@ static Player players[MAX_COMBATANTS];
 /* Local movement contacts, never replicated or retained across actor relocation. */
 typedef struct {uint64_t identity;Vector3 normal,position,start;bool moved;int index;} PlayerSupportContact;
 static PlayerSupportContact playerSupport[MAX_COMBATANTS];
+#define PLAYER_STEP_HEIGHT VOXEL_SIZE
+#define PLAYER_STEP_BLEND_SECONDS .12f
+typedef struct {Vector3 previous;float offset,time;bool initialized,grounded;} PlayerStepVisual;
+static PlayerStepVisual playerStepVisual[MAX_COMBATANTS];
 static CharacterAnimation characterAnimations[MAX_PLAYERS];
 static float characterSampleTime[MAX_PLAYERS];
 
@@ -9016,6 +9020,7 @@ static void clear_pickups(void) {
 
 static void clear_world_voxels(void) {
     memset(playerSupport,0,sizeof(playerSupport));
+    memset(playerStepVisual,0,sizeof(playerStepVisual));
     trapLabCase=LAB_NONE;
     golem_physics_reset();
     foundry_traps_reset();
@@ -18652,6 +18657,28 @@ static WeaponMeleePose player_weapon_melee_sample(const Player *p, float now) {
     return sample;
 }
 
+/* Local presentation only; remote grounded stair motion is inferred from snapshots. */
+static void sample_player_step(int slot,float now){
+    Player *p=&players[slot];PlayerStepVisual *v=&playerStepVisual[slot];
+    if(v->initialized && v->time==now)return;
+    float dt=v->initialized?clampf(now-v->time,0,.1f):0;
+    Vector3 movement=world_delta(p->pos,v->previous);
+    bool reset=!v->initialized || v_length(movement)>1.5f || fabsf(movement.y)>PLAYER_STEP_HEIGHT+.01f ||
+        p->respawn_timer>0 || combatantLife[slot]==LIFE_DOWNED;
+    if(reset)v->offset=0;
+    else{
+        if(p->onGround && v->grounded && !p->meleeKnockbackActive && hypotf(movement.x,movement.z)>1e-5f)
+            v->offset=clampf(v->offset-movement.y,-PLAYER_STEP_HEIGHT,PLAYER_STEP_HEIGHT);
+        float decay=dt*PLAYER_STEP_HEIGHT/PLAYER_STEP_BLEND_SECONDS;
+        v->offset=copysignf(fmaxf(0,fabsf(v->offset)-decay),v->offset);
+        if(fabsf(v->offset)>1e-5f){
+            Ray ray={p->pos,{0,v->offset>0?1:-1,0}};VoxelHit hit;
+            if(first_voxel_hit_detailed_ex(ray,fabsf(v->offset)+.08f,-1,false,slot,&hit))
+                v->offset=copysignf(fminf(fabsf(v->offset),fmaxf(0,hit.t-.08f)),v->offset);
+        }
+    }
+    v->previous=p->pos;v->time=now;v->initialized=true;v->grounded=p->onGround;
+}
 static WeaponPose player_weapon_pose(int player_index, bool first_person) {
     Player *p = &players[player_index];
     Vector3 forward = player_forward(p);
@@ -18698,6 +18725,10 @@ static WeaponPose player_weapon_pose(int player_index, bool first_person) {
         Vector3 delta=v_sub(pose.muzzle,p->pos);
         Vector3 axial=v_mul(forward,v_dot(delta,forward));
         pose.muzzle=v_add(p->pos,v_add(axial,v_mul(v_sub(delta,axial),aim_scale(player_index))));
+    }
+    if(player_uses_rat(player_index)){
+        float step=playerStepVisual[player_index].offset;
+        pose.transform.m13+=step;pose.muzzle.y+=step;pose.grip_heel.y+=step;
     }
     return pose;
 }
@@ -18809,10 +18840,10 @@ static CharacterPose characterSamples[MAX_COMBATANTS];
 static CharacterSupport character_ground_query(Vector3 sole,void *context) {
     int slot=(int)(intptr_t)context;
     CharacterSupport support={0};
-    if((worldPeriodic || (fabsf(sole.x)<=FLOOR_SIZE && fabsf(sole.z)<=FLOOR_SIZE)) && fabsf(sole.y)<=.125f)
+    if((worldPeriodic || (fabsf(sole.x)<=FLOOR_SIZE && fabsf(sole.z)<=FLOOR_SIZE)) && fabsf(sole.y)<=PLAYER_STEP_HEIGHT+.02f)
         support=(CharacterSupport){.valid=true,.height=0};
-    Ray ray={{sole.x,sole.y+.125f,sole.z},{0,-1,0}};VoxelHit hit;
-    if(first_voxel_hit_detailed_ex(ray,.25f,-1,false,slot,&hit) && hit.normal.y>.5f) {
+    Ray ray={{sole.x,sole.y+PLAYER_STEP_HEIGHT+.02f,sole.z},{0,-1,0}};VoxelHit hit;
+    if(first_voxel_hit_detailed_ex(ray,2*(PLAYER_STEP_HEIGHT+.02f),-1,false,slot,&hit) && hit.normal.y>.5f) {
         float height=ray.position.y-hit.t;
         if(!support.valid || height>support.height) support=(CharacterSupport){true,height,voxels[hit.id].identity,world_image(voxels[hit.id].pos,sole)};
     }
@@ -18820,6 +18851,7 @@ static CharacterSupport character_ground_query(Vector3 sole,void *context) {
 }
 
 static void sample_character(int i,float now) {
+    sample_player_step(i,now);
     Player *p=&players[i];
     bool down=gameMode==GAME_MODE_FIREFIGHT && combatantLife[i]==LIFE_DOWNED;
     CharacterPose pose=character_pose(down?p->death_pos:p->pos,p->yaw,p->pitch,
@@ -18851,6 +18883,7 @@ static void sample_character(int i,float now) {
     else if(p->invuln_timer>0 || p->dynamicShotActive) {pose.effect=GOLD;pose.effectAmount=.3f+.15f*sinf(now*6);}
     else if(p->matter_flash_timer>0) {pose.effect=pose.gear;pose.effectAmount=clampf(p->matter_flash_timer/.2f,0,1);}
     if(i<MAX_PLAYERS && equipment[i].shieldRegenerating && !down && p->respawn_timer<=0 && p->matter_flash_timer<=0 && p->invuln_timer<=0){pose.effect=SKYBLUE;pose.effectAmount=.12f+.08f*sinf(now*7);}
+    pose.bodyOffset=playerStepVisual[i].offset;
     characterSamples[i]=pose;
 }
 static void draw_rat_world(int i,bool emission) {
@@ -19129,55 +19162,70 @@ static bool player_aabb_hits_world(Vector3 pos, float half) {
     return player_aabb_hits_world_ex(pos, half, -1);
 }
 
-/* Sweep one axis against collision grid cells. No stair assistance or tunneling. */
-static bool human_body_sweep(Player *p,int slot,int axis,float delta) {
-    if(fabsf(delta)<1e-8f) return false;
-    BoundingBox b=combatant_bounds_at(slot,p->pos,.25f),swept=b;
-    float *lo=&swept.min.x,*hi=&swept.max.x;
-    if(delta<0)lo[axis]+=delta;else hi[axis]+=delta;
-    int mins[3],maxs[3];
-    for(int a=0;a<3;a++){mins[a]=(int)floorf(lo[a]/VOXEL_SIZE);maxs[a]=(int)floorf((hi[a]-1e-5f)/VOXEL_SIZE);}
-    /* Dynamic centers can lie in the neighboring cell while their rotated or
-     * deformed top surface crosses the downward sweep. */
-    if(axis==1 && delta<0){for(int a=0;a<3;a++){mins[a]--;maxs[a]++;}}
+/* Trial sweeps own their contacts; only an accepted movement path publishes one. */
+static void human_clip_surface(int axis,float delta,BoundingBox body,BoundingBox cell,
+                               int id,float *move,PlayerSupportContact *contact) {
+    float *lo=&body.min.x,*hi=&body.max.x,*cmin=&cell.min.x,*cmax=&cell.max.x;
+    for(int a=0;a<3;a++)if(a!=axis && (hi[a]<=cmin[a]+1e-5f || lo[a]>=cmax[a]-1e-5f))return;
+    float limited=*move;
+    if(delta>0 && hi[axis]<=cmin[axis]+1e-4f)limited=fminf(limited,fmaxf(0,cmin[axis]-hi[axis]));
+    if(delta<0 && lo[axis]>=cmax[axis]-1e-4f)limited=fmaxf(limited,fminf(0,cmax[axis]-lo[axis]));
+    if(contact && axis==1 && delta<0 && limited>*move){
+        contact->index=id;contact->identity=voxels[id].identity;contact->normal=(Vector3){0,1,0};
+    }
+    *move=limited;
+}
+static BoundingBox human_dynamic_bounds(const Voxel *v,Vector3 origin){
+    VoxelWorldBounds b;voxel_particle_world_bounds(v,&b);
+    Vector3 shift=v_sub(world_image(v->pos,origin),v->pos);
+    return (BoundingBox){v_add((Vector3){b.minx,b.miny,b.minz},shift),v_add((Vector3){b.maxx,b.maxy,b.maxz},shift)};
+}
+static bool human_structural_cell(const Voxel *v){return v->simulate && !v->isBullet && v->glueEligible && !voxel_is_fluid(v);}
+/* Reuse nearby physical bounds across trial paths. The broad region includes
+ * ascent, descent, and headroom; there is no candidate truncation. Main-thread only. */
+static struct {int id;BoundingBox bounds;} humanCandidates[MAX_VOXELS];
+static int humanCandidateCount;
+static bool humanQueryActive;
+static void human_begin_query(Player *p,int slot,float dt){
+    BoundingBox region=combatant_bounds_at(slot,p->pos,.25f);
+    Vector3 travel=v_mul(p->vel,dt);
+    for(int a=0;a<3;a++){
+        (&region.min.x)[a]+=fminf(0,(&travel.x)[a])-.025f;
+        (&region.max.x)[a]+=fmaxf(0,(&travel.x)[a])+.025f;
+    }
+    region.min.y-=PLAYER_STEP_HEIGHT+.025f;region.max.y+=PLAYER_STEP_HEIGHT+.025f;
+    humanCandidateCount=0;ensure_dynamic_voxels();
+    for(int n=0;n<dynamic_voxel_count;n++){
+        int id=dynamic_voxels[n];Voxel *v=&voxels[id];if(!human_structural_cell(v))continue;
+        BoundingBox b=human_dynamic_bounds(v,p->pos);
+        if(!CheckCollisionBoxes(region,b))continue;
+        humanCandidates[humanCandidateCount].id=id;humanCandidates[humanCandidateCount++].bounds=b;
+    }
+    humanQueryActive=true;
+}
+static bool human_sweep_contact(Player *p,int slot,int axis,float delta,PlayerSupportContact *contact) {
+    if(fabsf(delta)<1e-8f)return false;
+    BoundingBox body=combatant_bounds_at(slot,p->pos,.25f),swept=body;
+    if(delta<0)(&swept.min.x)[axis]+=delta;else (&swept.max.x)[axis]+=delta;
     float move=delta;
-    /* The grid holds only one voxel per cell and excludes loose cells without
-     * an active VGS shape. Sweep physical surfaces so neither can be fallen through. */
-    if(axis==1 && delta<0){
+    /* The single-occupancy grid omits loose cells. Check physical debris bounds
+     * on every axis, including headroom; do not treat their grid cells as cubes. */
+    if(humanQueryActive){
+        for(int n=0;n<humanCandidateCount;n++)human_clip_surface(axis,delta,body,humanCandidates[n].bounds,humanCandidates[n].id,&move,contact);
+    }else{
         ensure_dynamic_voxels();
         for(int n=0;n<dynamic_voxel_count;n++){
-            int id=dynamic_voxels[n];Voxel *v=&voxels[id];
-            if(v->isBullet || !v->glueEligible || voxel_is_fluid(v))continue;
-            VoxelWorldBounds surface;voxel_particle_world_bounds(v,&surface);
-            Vector3 shift=v_sub(world_image(v->pos,p->pos),v->pos);
-            float top=surface.maxy+shift.y;
-            if(surface.maxx+shift.x<=b.min.x || surface.minx+shift.x>=b.max.x ||
-               surface.maxz+shift.z<=b.min.z || surface.minz+shift.z>=b.max.z || top>b.min.y+1e-4f)continue;
-            float limited=fmaxf(move,fminf(0,top-b.min.y));
-            if(limited>move){move=limited;playerSupport[slot].index=id;playerSupport[slot].identity=v->identity;playerSupport[slot].normal=(Vector3){0,1,0};}
+            int id=dynamic_voxels[n];Voxel *v=&voxels[id];if(!human_structural_cell(v))continue;
+            human_clip_surface(axis,delta,body,human_dynamic_bounds(v,p->pos),id,&move,contact);
         }
     }
-    for(int x=mins[0];x<=maxs[0];x++)for(int y=mins[1];y<=maxs[1];y++)for(int z=mins[2];z<=maxs[2];z++) {
-        int id=table_get(x,y,z);
-        if(id<0 || id>=voxel_count)continue;
+    int mins[3],maxs[3];
+    for(int a=0;a<3;a++){mins[a]=(int)floorf((&swept.min.x)[a]/VOXEL_SIZE);maxs[a]=(int)floorf(((&swept.max.x)[a]-1e-5f)/VOXEL_SIZE);}
+    for(int x=mins[0];x<=maxs[0];x++)for(int y=mins[1];y<=maxs[1];y++)for(int z=mins[2];z<=maxs[2];z++){
+        int id=table_get(x,y,z);if(id<0 || id>=voxel_count || human_structural_cell(&voxels[id]))continue;
         if(get_goliath_owner_of_voxel(id)==slot && table_get_static_only(x,y,z)<0)continue;
-        float cellMin[3]={x*VOXEL_SIZE,y*VOXEL_SIZE,z*VOXEL_SIZE};
-        float cellMax[3]={(x+1)*VOXEL_SIZE,(y+1)*VOXEL_SIZE,(z+1)*VOXEL_SIZE};
-        if(axis==1 && delta<0 && voxels[id].simulate && !voxels[id].isBullet && voxels[id].glueEligible){
-            VoxelWorldBounds physical;voxel_particle_world_bounds(&voxels[id],&physical);
-            Vector3 shift=v_sub(world_image(voxels[id].pos,p->pos),voxels[id].pos);
-            cellMin[0]=physical.minx+shift.x;cellMin[1]=physical.miny+shift.y;cellMin[2]=physical.minz+shift.z;
-            cellMax[0]=physical.maxx+shift.x;cellMax[1]=physical.maxy+shift.y;cellMax[2]=physical.maxz+shift.z;
-        }
-        float *bmin=&b.min.x,*bmax=&b.max.x;bool overlap=true;
-        for(int a=0;a<3;a++)if(a!=axis && (bmax[a]<=cellMin[a]+1e-5f || bmin[a]>=cellMax[a]-1e-5f))overlap=false;
-        if(!overlap)continue;
-        if(delta>0 && bmax[axis]<=cellMin[axis]+1e-4f) move=fminf(move,fmaxf(0,cellMin[axis]-bmax[axis]));
-        if(delta<0 && bmin[axis]>=cellMax[axis]-1e-4f) {
-            float limited=fmaxf(move,fminf(0,cellMax[axis]-bmin[axis]));
-            if(axis==1 && limited>move){playerSupport[slot].index=id;playerSupport[slot].identity=voxels[id].identity;playerSupport[slot].normal=(Vector3){0,1,0};}
-            move=limited;
-        }
+        BoundingBox cell={{x*VOXEL_SIZE,y*VOXEL_SIZE,z*VOXEL_SIZE},{(x+1)*VOXEL_SIZE,(y+1)*VOXEL_SIZE,(z+1)*VOXEL_SIZE}};
+        human_clip_surface(axis,delta,body,cell,id,&move,contact);
     }
     if(axis==1 && delta<0)move=fmaxf(move,BASE_EYE_HEIGHT-p->pos.y);
     (&p->pos.x)[axis]+=move;
@@ -19185,24 +19233,69 @@ static bool human_body_sweep(Player *p,int slot,int axis,float delta) {
     if(hit)(&p->vel.x)[axis]=0;
     return hit;
 }
+/* Holograms must not change real player support state. */
+static bool human_body_sweep(Player *p,int slot,int axis,float delta){return human_sweep_contact(p,slot,axis,delta,NULL);}
+static bool human_body_clear(Player *p,int slot){
+    BoundingBox b=combatant_bounds_at(slot,p->pos,.25f);
+    for(int x=(int)floorf(b.min.x/VOXEL_SIZE);x<=(int)floorf((b.max.x-1e-4f)/VOXEL_SIZE);x++)
+    for(int y=(int)floorf((b.min.y+1e-4f)/VOXEL_SIZE);y<=(int)floorf((b.max.y-1e-4f)/VOXEL_SIZE);y++)
+    for(int z=(int)floorf(b.min.z/VOXEL_SIZE);z<=(int)floorf((b.max.z-1e-4f)/VOXEL_SIZE);z++)if(table_get_static_only(x,y,z)>=0)return false;
+    ensure_dynamic_voxels();
+    for(int n=0;n<(humanQueryActive?humanCandidateCount:dynamic_voxel_count);n++){
+        Voxel *v=&voxels[humanQueryActive?humanCandidates[n].id:dynamic_voxels[n]];if(!human_structural_cell(v))continue;
+        BoundingBox c=humanQueryActive?humanCandidates[n].bounds:human_dynamic_bounds(v,p->pos);
+        if(b.max.x>c.min.x+1e-4f && b.min.x<c.max.x-1e-4f && b.max.y>c.min.y+1e-4f && b.min.y<c.max.y-1e-4f && b.max.z>c.min.z+1e-4f && b.min.z<c.max.z-1e-4f)return false;
+    }
+    return true;
+}
+typedef struct {Player body;PlayerSupportContact support;float step;bool blocked;} HumanMoveResult;
+static bool human_horizontal(Player *p,int slot,Vector3 delta){
+    bool hit=human_sweep_contact(p,slot,0,delta.x,NULL);
+    return human_sweep_contact(p,slot,2,delta.z,NULL)||hit;
+}
 static void integrate_human_body(int slot,float dt,bool query_world) {
-    Player *p=&players[slot];
+    Player *p=&players[slot];bool grounded=p->onGround && p->vel.y<=0;
+    bool stairs=grounded && !p->meleeKnockbackActive && !tether_grapple_airborne(slot);
     if(!p->onGround || p->vel.y>0)p->vel.y-=GRAVITY*dt;
-    bool collided=false;
-    if(query_world) {
-        collided|=human_body_sweep(p,slot,0,p->vel.x*dt);
-        collided|=human_body_sweep(p,slot,1,p->vel.y*dt);
-        collided|=human_body_sweep(p,slot,2,p->vel.z*dt);
-    } else p->pos=v_add(p->pos,v_mul(p->vel,dt));
+    bool collided=false;PlayerSupportContact contact=playerSupport[slot];
+    if(query_world){
+        human_begin_query(p,slot,dt);
+        /* Rising first lets jumps clear lips; blocked rising jumps retain their
+         * horizontal drive without adding height or air acceleration. */
+        bool rising=p->vel.y>0;
+        if(rising)collided|=human_sweep_contact(p,slot,1,p->vel.y*dt,&contact);
+        Player start=*p;Vector3 delta=v_mul(p->vel,dt);
+        HumanMoveResult result={.body=*p,.support=contact};
+        result.blocked=human_horizontal(&result.body,slot,delta);
+        if(stairs && result.blocked){
+            HumanMoveResult trial={.body=start,.support=contact};
+            human_sweep_contact(&trial.body,slot,1,PLAYER_STEP_HEIGHT,&trial.support);
+            trial.blocked=human_horizontal(&trial.body,slot,delta);
+            bool landed=human_sweep_contact(&trial.body,slot,1,-(PLAYER_STEP_HEIGHT+.002f),&trial.support);
+            trial.step=trial.body.pos.y-start.pos.y;
+            Vector3 normalTravel=v_sub(result.body.pos,start.pos),stepTravel=v_sub(trial.body.pos,start.pos);
+            float normalProgress=normalTravel.x*delta.x+normalTravel.z*delta.z;
+            float stepProgress=stepTravel.x*delta.x+stepTravel.z*delta.z;
+            if(landed && trial.step>1e-4f && trial.step<=PLAYER_STEP_HEIGHT+1e-4f && stepProgress>normalProgress+1e-7f && human_body_clear(&trial.body,slot))result=trial;
+        }
+        *p=result.body;contact=result.support;collided|=result.blocked;
+        if(rising){p->vel.x=start.vel.x;p->vel.z=start.vel.z;}
+        if(!rising)collided|=human_sweep_contact(p,slot,1,p->vel.y*dt,&contact);
+        if(stairs && (fabsf(delta.x)+fabsf(delta.z)>1e-7f)){
+            Player down=*p;PlayerSupportContact support=contact;
+            bool landed=human_sweep_contact(&down,slot,1,-(PLAYER_STEP_HEIGHT+.002f),&support);
+            if(landed && p->pos.y-down.pos.y<=PLAYER_STEP_HEIGHT+1e-4f && human_body_clear(&down,slot)){*p=down;contact=support;}
+        }
+    }else p->pos=v_add(p->pos,v_mul(p->vel,dt));
     if(p->pos.y<BASE_EYE_HEIGHT){p->pos.y=BASE_EYE_HEIGHT;p->vel.y=0;collided=true;}
     Player probe=*p;
-    bool supported=query_world && p->vel.y<=0 && human_body_sweep(&probe,slot,1,-.02f);
+    bool supported=query_world && p->vel.y<=0 && human_sweep_contact(&probe,slot,1,-.02f,&contact);
     p->onGround=p->vel.y<=0 && (p->pos.y<=BASE_EYE_HEIGHT+.0001f || supported);
     if(p->onGround){p->vel.y=0;p->grappleAirborne=false;}
     float x=worldPeriodic?p->pos.x:clampf(p->pos.x,-FLOOR_SIZE+CHARACTER_HALF_WIDTH,FLOOR_SIZE-CHARACTER_HALF_WIDTH);
     float z=worldPeriodic?p->pos.z:clampf(p->pos.z,-FLOOR_SIZE+CHARACTER_HALF_WIDTH,FLOOR_SIZE-CHARACTER_HALF_WIDTH);
     collided|=x!=p->pos.x || z!=p->pos.z;p->pos.x=x;p->pos.z=z;
-    p->pos=world_wrap(p->pos);
+    p->pos=world_wrap(p->pos);playerSupport[slot]=contact;humanQueryActive=false;
     if(collided)p->meleeKnockbackActive=false;
 }
 static void net_integrate_player(Player *p, float dt, bool query_world) {
@@ -21274,6 +21367,8 @@ static void render_gameplay_view(RenderTexture2D *screens,
     ensure_render_targets(screens, renderPlayers, renderW, renderH, viewCount);
     Rectangle screenRec = { 0, 0, (float)(*renderW), (float)-(*renderH) };
 
+    float stairSampleTime=(float)GetTime();
+    for(int p=0;p<activePlayers;p++)if(player_uses_rat(p))sample_player_step(p,stairSampleTime);
     Camera3D cams[MAX_PLAYERS] = { 0 };
     for (int view = 0; view < viewCount; ++view) {
         int i;
@@ -21294,8 +21389,9 @@ static void render_gameplay_view(RenderTexture2D *screens,
             cams[i].target = v_add(players[i].death_pos, (Vector3){ 0.0f, 0.6f, 0.0f });
         } else {
             cams[i].position = players[i].pos;
+            cams[i].position.y+=playerStepVisual[i].offset;
             float yr = DEG2RAD*players[i].yaw, pr = DEG2RAD*players[i].pitch;
-            cams[i].target = v_add(players[i].pos, (Vector3){ sinf(-yr)*cosf(pr), sinf(pr), -cosf(yr)*cosf(pr) });
+            cams[i].target = v_add(cams[i].position, (Vector3){ sinf(-yr)*cosf(pr), sinf(pr), -cosf(yr)*cosf(pr) });
         }
     }
 
@@ -21303,7 +21399,7 @@ static void render_gameplay_view(RenderTexture2D *screens,
 
     drawWeaponModels = weaponRenderingReady && !creative_mode;
     // All viewports, color/mask passes and tether origins use one animation sample.
-    weaponFrameTime = (float)GetTime();
+    weaponFrameTime = stairSampleTime;
     weaponFrameSampled = true;
     for (int p = 0; p < activePlayers; ++p) {
         weaponMeleeSamples[p] = player_weapon_melee_sample(&players[p], weaponFrameTime);

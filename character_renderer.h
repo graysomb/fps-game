@@ -9,6 +9,7 @@
 typedef struct CharacterPose {
     Vector3 position;
     float yaw, pitch, stride, breath, time;
+    float bodyOffset; /* Stair smoothing; soles remain planted in world space. */
     bool airborne, downed;
     Color gear, effect;
     float effectAmount;

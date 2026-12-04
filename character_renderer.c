@@ -105,7 +105,7 @@ Matrix character_body_transform(CharacterPose p) {
     if(p.downed) root=MatrixMultiply(root,MatrixRotateZ(PI/2));
     root=MatrixMultiply(root,MatrixRotateY(p.yaw*DEG2RAD));
     float lift=p.downed?.205f*CHARACTER_MODEL_SCALE:.25f*CHARACTER_MODEL_SCALE+p.breath;
-    return MatrixMultiply(root,MatrixTranslate(p.position.x,p.position.y-1+lift,p.position.z));
+    return MatrixMultiply(root,MatrixTranslate(p.position.x,p.position.y-1+lift+p.bodyOffset,p.position.z));
 }
 static Vector3 nominal_sole(CharacterPose p,int foot) {
     float side=foot?1:-1;
@@ -159,7 +159,7 @@ void character_animate(CharacterAnimation *s,CharacterPose *p,float dt,Character
                 desired.z+=movement.z/travel*.15f;
             }
             CharacterSupport ground=query(desired,context);
-            if(ground.valid && fabsf(ground.height-desired.y)<=.12f)desired.y=ground.height;
+            if(ground.valid && fabsf(ground.height-desired.y)<=.52f)desired.y=ground.height;
             float phase=s->phase+f*.5f;phase-=floorf(phase);
             bool swing=phase>=.6f && (walking || overextended || s->swinging[f] || turn>20);
             CharacterSupport anchor=query(s->soles[f],context);
@@ -170,7 +170,8 @@ void character_animate(CharacterAnimation *s,CharacterPose *p,float dt,Character
                 if(!s->swinging[f])s->swingStart[f]=s->soles[f];
                 float t=Clamp((phase-.6f)/.4f,0,1),ease=t*t*(3-2*t);
                 s->soles[f]=Vector3Lerp(s->swingStart[f],desired,ease);
-                s->soles[f].y+=sinf(PI*t)*.10f;s->support[f]=ground;
+                float stepRise=fabsf(desired.y-s->swingStart[f].y);
+                s->soles[f].y+=sinf(PI*t)*(.10f+stepRise*.55f);s->support[f]=ground;
             } else if(s->swinging[f] || reset || !s->grounded) {
                 s->soles[f]=desired;s->support[f]=ground;
             } else if(anchor.valid) {s->soles[f].y=anchor.height;s->support[f]=anchor;}
