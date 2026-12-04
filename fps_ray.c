@@ -2411,6 +2411,7 @@ static void update_game_music(void)
     }
 }
 
+#include "structural_audio.inc"
 #include "weapon_audio.inc"
 static void init_sfx(void)
 {
@@ -2484,6 +2485,7 @@ static void init_sfx(void)
     wave=make_hologram_squeak();
     sfxSounds[SFX_SQUEAK]=LoadSoundFromWave(wave);UnloadWave(wave);
     lab_audio_init();
+    structural_audio_init();
     sfxReady = true;
     init_game_music();
 }
@@ -2501,6 +2503,9 @@ static void shutdown_sfx(void)
         UnloadAudioStream(labChargeStream[i]);
     }
     for (int n=0; n<32; ++n) lab_release_sustain(&labMotors[n]);
+    structural_audio_stop();
+    if (structuralReady) UnloadAudioStream(structuralStream);
+    structuralReady = false;
     clarity_audio_shutdown();
     shutdown_game_music();
     for (int i = 0; i < SFX_COUNT; ++i) {
@@ -9012,6 +9017,7 @@ static void clear_pickups(void) {
 }
 
 static void clear_world_voxels(void) {
+    structural_audio_stop();
     trapLabCase=LAB_NONE;
     golem_physics_reset();
     foundry_traps_reset();
@@ -11197,7 +11203,6 @@ static void evaluate_voxel_fracture(Voxel *voxel) {
         }
 
         collisionTopologyDirty = true;
-        play_sfx(SFX_GLUE_BREAK);
         pthread_mutex_unlock(&fracture_mutex);
     }
 }
@@ -14054,6 +14059,7 @@ static void simulate_voxel_pbd_cpu_steps(float sub_dt, int substeps) {
         if (debugLogVoxelBlowup) {
             debugBlowupLogBudget = 32;
         }
+        structural_begin(active_voxels, active_voxel_count);
         double t0 = pbdProfileEnabled ? pbd_time_now_ms() : 0.0;
         golem_physics_tick(sub_dt);
         periodic_wrap_particles();
@@ -14132,6 +14138,7 @@ static void simulate_voxel_pbd_cpu_steps(float sub_dt, int substeps) {
         decrement_particle_timers();
         update_particle_velocities(sub_dt);
         if (pbdProfileEnabled) pbdCpuProfile.t_velocities_ms += pbd_time_now_ms() - tu;
+        structural_end(sub_dt);
         if (debugLogVoxelBlowup && debugBlowupLogBudget > 0) {
             for (int i = 0; i < voxel_count && debugBlowupLogBudget > 0; ++i) {
                 Voxel *voxel = &voxels[i];
@@ -22035,6 +22042,7 @@ int main(int argc, char **argv) {
 #endif
         ct_frame(GetFrameTime());
         update_game_music();
+        structural_audio_update();
         lab_update_audio();
         update_exposed_audio();
         voxel_ca_update(GetTime());
