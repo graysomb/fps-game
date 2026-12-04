@@ -14016,6 +14016,37 @@ static bool amr_initialize_new_body(int body_id)
     return true;
 }
 
+static void amr_leaf_rest_origin(const Voxel *v, int cell[3])
+{
+    cell[0] = cell[1] = cell[2] = INT_MAX;
+    for (int c = 0; c < 8; ++c) {
+        cell[0] = cell[0] < v->particles[c]->rest_cell_x
+            ? cell[0] : v->particles[c]->rest_cell_x;
+        cell[1] = cell[1] < v->particles[c]->rest_cell_y
+            ? cell[1] : v->particles[c]->rest_cell_y;
+        cell[2] = cell[2] < v->particles[c]->rest_cell_z
+            ? cell[2] : v->particles[c]->rest_cell_z;
+    }
+}
+
+// Grow a connected piece without crossing the maximum root span. Neighbors
+// outside it remain unvisited and can seed another body with the same welds.
+static bool amr_extend_group_bounds(const Voxel *v, int lo[3], int hi[3])
+{
+    int cell[3];
+    amr_leaf_rest_origin(v, cell);
+    for (int a = 0; a < 3; ++a) {
+        cell[a] /= 2;
+        if ((int64_t)cell[a] - lo[a] >= AMR_GAMEPLAY_GRID_SIDE ||
+            (int64_t)hi[a] - cell[a] >= AMR_GAMEPLAY_GRID_SIDE) return false;
+    }
+    for (int a = 0; a < 3; ++a) {
+        if (cell[a] < lo[a]) lo[a] = cell[a];
+        if (cell[a] > hi[a]) hi[a] = cell[a];
+    }
+    return true;
+}
+
 static bool amr_build_body_from_cluster(const int *cluster, int count)
 {
     bool diagnostics = getenv("FPS_AMR_BODY_DIAGNOSTICS") != NULL;
@@ -14033,15 +14064,8 @@ static bool amr_build_body_from_cluster(const int *cluster, int count)
                                      cluster[i], v->rest_edge, pbdSolidVoxelSize);
             return false;
         }
-        int cell[3] = {INT_MAX, INT_MAX, INT_MAX};
-        for (int c = 0; c < 8; ++c) {
-            cell[0] = cell[0] < v->particles[c]->rest_cell_x
-                ? cell[0] : v->particles[c]->rest_cell_x;
-            cell[1] = cell[1] < v->particles[c]->rest_cell_y
-                ? cell[1] : v->particles[c]->rest_cell_y;
-            cell[2] = cell[2] < v->particles[c]->rest_cell_z
-                ? cell[2] : v->particles[c]->rest_cell_z;
-        }
+        int cell[3];
+        amr_leaf_rest_origin(v, cell);
         // Corners live on the half-edge rest grid, so every leaf origin is even.
         if ((cell[0] & 1) || (cell[1] & 1) || (cell[2] & 1)) {
             if (diagnostics) fprintf(stderr, "amr-body reject rest-grid world=%d cell=%d,%d,%d\n",
@@ -14411,6 +14435,9 @@ static bool amr_reconcile_body_registry(void)
         int seed = dynamic_voxels[i];
         if (visited[seed] || !amr_voxel_is_body_candidate(seed)) continue;
         int head = 0, tail = 0;
+        int lo[3] = {INT_MAX, INT_MAX, INT_MAX};
+        int hi[3] = {INT_MIN, INT_MIN, INT_MIN};
+        amr_extend_group_bounds(&voxels[seed], lo, hi);
         cluster[tail++] = seed; visited[seed] = 1;
         while (head < tail) {
             int world = cluster[head++];
@@ -14420,7 +14447,8 @@ static bool amr_reconcile_body_registry(void)
             for (int n = 0; n < neighbor_count; ++n) {
                 int next = neighbors[n];
                 if (next < 0 || next >= voxel_count || visited[next] ||
-                    !amr_voxel_is_body_candidate(next)) continue;
+                    !amr_voxel_is_body_candidate(next) ||
+                    !amr_extend_group_bounds(&voxels[next], lo, hi)) continue;
                 visited[next] = 1;
                 cluster[tail++] = next;
             }

@@ -296,6 +296,43 @@ static bool check_spillway_bridge(void)
            !debugLeafBreaks && !debugFaceBreaks && !debugParentBreaks;
 }
 
+static bool check_welded_regroup(void)
+{
+    debug_reset_world();
+    worldPeriodic = false;
+    static UnitVoxelBuffer cells;
+    const int height = AMR_GAMEPLAY_GRID_SIDE + 16;
+    for (int y = 0; y < height; ++y)
+        for (int z = 0; z < 4; ++z)
+            for (int x = 0; x < 4; ++x)
+                if (!unit_voxel_buffer_push_payload(&cells, x, y, z, GRAY,
+                    VOXEL_TYPE_STRUCTURAL, false, -1, 0, 0)) return false;
+    if (emit_unit_voxels_from_units(&cells, false, true, -1) != height * 16) return false;
+    debug_rebuild_world_state();
+    for (int pass = 0; pass < 2; ++pass) {
+        if (!amr_reconcile_body_registry() || amrBodyCount < 2) return false;
+        int seam_faces = 0;
+        for (int i = 0; i < voxel_count; ++i) {
+            Voxel *v = &voxels[i];
+            if (v->amr_body_id < 0) return false;
+            for (int f = 0; f < 6; ++f) {
+                int j = v->glued_neighbors[f];
+                if (j <= i || !v->glued_faces[f] || voxels[j].amr_body_id == v->amr_body_id) continue;
+                int shared = 0;
+                for (int c = 0; c < 8; ++c)
+                    for (int k = 0; k < 8; ++k)
+                        shared += v->particles[c] == voxels[j].particles[k];
+                if (shared != 4) return false;
+                ++seam_faces;
+            }
+        }
+        if (!seam_faces) return false;
+        if (!pass)
+            for (int i = 0; i < amrBodyCount; ++i) amr_retire_body(i);
+    }
+    return true;
+}
+
 int main(int argc, char **argv)
 {
     if (!parse_physics_arguments(argc, argv)) return 1;
@@ -313,6 +350,7 @@ int main(int argc, char **argv)
               (spillway ? check_spillway_bridge() : check_material_response());
     if (ok && !spillway)
         ok = check_skeletal_refinement(VOXEL_TYPE_SOLID) && check_skeletal_refinement(VOXEL_TYPE_STRUCTURAL);
+    if (ok && !spillway) ok = check_welded_regroup();
     gpu_physics_shutdown();
     shutdown_pbd_thread_pool();
     CloseWindow();
