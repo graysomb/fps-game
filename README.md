@@ -15,10 +15,12 @@ runs in linux and windows so far
 ## Firefight announcer
 
 Two enemy kills credited to one human within three seconds trigger the squad's
-“Multi-kill!” callout. Debris kills count. Edit the value of `multi_kill` in
+“Multi-kill!” callout. Five kills in one life trigger “Rampage!” and ten trigger
+“Unstoppable!” once each per player per wave. These two streaks have no time limit
+between kills. Debris kills count. Edit the callouts in
 `assets/audio/announcer/en.txt` beside the game executable and relaunch to hear
-your wording. Use the in-game console command `narrator preview multi_kill` to
-audition it. For local development the game also searches the working directory
+your wording. Use `narrator preview multi_kill`, `narrator preview rampage`,
+or `narrator preview unstoppable` in the game console to audition them. For local development the game also searches the working directory
 if the executable has no announcer asset directory.
 
 Building the game requires a current Rust toolchain with Cargo. The build scripts

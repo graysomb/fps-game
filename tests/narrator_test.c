@@ -17,21 +17,29 @@ static void chains(void) {
     gameState=GAME_STATE_PLAYING;
     enemy_kill(4,0,false);
     enemy_kill(5,1,true);
-    assert(!IsSoundPlaying(narrator.sound) && !narratorChains[0].announced);
+    assert(!IsSoundPlaying(narrator.clips[NARRATOR_MULTI].sound) && !narratorChains[0].announced);
     clarityClock+=3.01f;
     enemy_kill(6,0,true);
-    assert(!IsSoundPlaying(narrator.sound));
+    assert(!IsSoundPlaying(narrator.clips[NARRATOR_MULTI].sound));
     enemy_kill(7,0,true);
-    assert(narratorChains[0].announced && IsSoundPlaying(narrator.sound));
-    StopSound(narrator.sound);
+    assert(narratorChains[0].announced && IsSoundPlaying(narrator.clips[NARRATOR_MULTI].sound));
+    StopSound(narrator.clips[NARRATOR_MULTI].sound);
     enemy_kill(8,0,false);
-    assert(!IsSoundPlaying(narrator.sound));
+    assert(!IsSoundPlaying(narrator.clips[NARRATOR_MULTI].sound));
+    for(int n=5;n<=11;n++) {
+        clarityClock+=4;
+        enemy_kill(8,0,false);
+        assert(narratorChains[0].streak==n);
+        assert(IsSoundPlaying(narrator.clips[NARRATOR_RAMPAGE].sound)==(n==5));
+        assert(IsSoundPlaying(narrator.clips[NARRATOR_UNSTOPPABLE].sound)==(n==10));
+        for(int i=0;i<NARRATOR_COUNT;i++)StopSound(narrator.clips[i].sound);
+    }
     start_firefight_wave(2);
-    assert(!narratorChains[0].active);
+    assert(!narratorChains[0].streak);
     enemy_kill(4,0,false);
     players[0].invuln_timer=0;
     kill_player(0,4,false,false);
-    assert(!narratorChains[0].active);
+    assert(!narratorChains[0].streak);
 }
 
 // Use separate ENet endpoints and the production game-event encoder/receiver.
@@ -42,10 +50,10 @@ static void hear(NetTransport *client,int peer,uint8_t channel,const uint8_t *by
     net_reader_init(&r,bytes,len);
     assert(net_read_header(&r,&h) && h.type==NET_MSG_GAME_EVENT && channel==FPS_NET_CHANNEL_CONTROL);
     net_on_receive(client,peer,channel,bytes,len,ctx);
-    assert(IsSoundPlaying(narrator.sound));
-    StopSound(narrator.sound);
+    assert(IsSoundPlaying(narrator.clips[cues].sound));
+    StopSound(narrator.clips[cues].sound);
     net_on_receive(client,peer,channel,bytes,len,ctx);
-    assert(!IsSoundPlaying(narrator.sound));
+    assert(!IsSoundPlaying(narrator.clips[cues].sound));
     ++cues;
 }
 
@@ -66,19 +74,17 @@ static void squad(void) {
     client.session_id=netTransport.session_id;
     sfxEnabled=false;
     memset(narratorChains,0,sizeof narratorChains);
-    narrator_credit(0,4);
-    narrator_credit(0,5);
-    narrator_credit(0,6);
-    assert(!IsSoundPlaying(narrator.sound));
+    for(int i=0;i<11;i++)narrator_credit(0,4);
+    assert(!IsSoundPlaying(narrator.clips[NARRATOR_MULTI].sound));
     enet_host_flush(netTransport.host);
     sfxEnabled=true;
     netLocalPlayerCount=2;
     netLocalPlayerSlots[0]=1; netLocalPlayerSlots[1]=2;
-    while(!cues && GetTime()<end) {
+    while(cues<NARRATOR_COUNT && GetTime()<end) {
         net_transport_pump(&client,hear,NULL,NULL);
         WaitTime(.001);
     }
-    assert(cues==1);
+    assert(cues==NARRATOR_COUNT);
     net_transport_shutdown(&client);
     net_transport_shutdown(&netTransport);
 }
@@ -89,14 +95,18 @@ int main(void) {
     double start=GetTime();
     init_sfx();
     while(narrator.started && GetTime()-start<15) { narrator_update(); WaitTime(.001); }
-    assert(narrator.sound.frameCount);
-    debug_console_exec("narrator preview multi_kill");
-    assert(IsSoundPlaying(narrator.sound));
-    StopSound(narrator.sound);
+    for(int i=0;i<NARRATOR_COUNT;i++) {
+        char command[64];
+        snprintf(command,sizeof command,"narrator preview %s",narratorKeys[i]);
+        assert(narrator.clips[i].sound.frameCount);
+        debug_console_exec(command);
+        assert(IsSoundPlaying(narrator.clips[i].sound));
+        StopSound(narrator.clips[i].sound);
+    }
     double before=GetTime();
-    narrator_play();
-    fprintf(stderr,"Cached playback submission: %.3f ms (%u device frames)\n",(GetTime()-before)*1000,narrator.sound.frameCount);
-    StopSound(narrator.sound);
+    narrator_play(NARRATOR_MULTI);
+    fprintf(stderr,"Cached playback submission: %.3f ms (%u device frames)\n",(GetTime()-before)*1000,narrator.clips[NARRATOR_MULTI].sound.frameCount);
+    StopSound(narrator.clips[NARRATOR_MULTI].sound);
     chains();
     squad();
     shutdown_sfx();

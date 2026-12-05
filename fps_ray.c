@@ -8606,19 +8606,26 @@ static void ffend_reset(void);
 #include "enemy_specialists.h"
 #include "combat_clarity.h"
 
-typedef struct { float last; bool active,announced; } NarratorChain;
+typedef struct { float last; int streak; bool announced; } NarratorChain;
 static NarratorChain narratorChains[MAX_PLAYERS];
 static void narrator_credit(int attacker,int victim) {
     if(gameMode!=GAME_MODE_FIREFIGHT || netTransport.role==NET_ROLE_CLIENT ||
        attacker<0 || attacker>=firefightHumans || !player_uses_rat(attacker) ||
        victim<firefightHumans || combatantTeam[attacker]==combatantTeam[victim])return;
     NarratorChain *chain=&narratorChains[attacker];
-    if(!chain->active || clarityClock-chain->last>3.f) {
-        *chain=(NarratorChain){.active=true};
-    } else if(!chain->announced) {
+    bool rapid=chain->streak && clarityClock-chain->last<=3.f;
+    if(!rapid)chain->announced=false;
+    ++chain->streak;
+    NarratorCue cue=NARRATOR_COUNT;
+    if(rapid && !chain->announced) {
         chain->announced=true;
-        narrator_play();
-        clarity_net_event((ClarityEffect){.kind=CLARITY_NARRATOR,.attacker=attacker,.id=clarityNextId++});
+        cue=NARRATOR_MULTI;
+    }
+    if(chain->streak==5)cue=NARRATOR_RAMPAGE;
+    if(chain->streak==10)cue=NARRATOR_UNSTOPPABLE;
+    if(cue!=NARRATOR_COUNT) {
+        narrator_play(cue);
+        clarity_net_event((ClarityEffect){.kind=CLARITY_NARRATOR,.type=cue,.attacker=attacker,.id=clarityNextId++});
     }
     chain->last=clarityClock;
 }
@@ -20890,10 +20897,16 @@ static void debug_console_exec(const char *line)
     if (!strcmp(cmd,"narrator")) {
         char *action=strtok(NULL," \t");
         char *cue=strtok(NULL," \t");
-        if(action && cue && !strcmp(action,"preview") && !strcmp(cue,"multi_kill")) {
-            narrator_play();
-            debug_console_print(narrator.started?"Rendering announcer voice...":narrator.sound.frameCount?"Preview: multi_kill":"Announcer voice unavailable");
-        } else debug_console_print("narrator preview multi_kill");
+        if(action && cue && !strcmp(action,"preview")) {
+            for(int i=0;i<NARRATOR_COUNT;i++)if(!strcmp(cue,narratorKeys[i])) {
+                narrator_play(i);
+                if(narrator.started)debug_console_print("Rendering announcer voice...");
+                else if(narrator.clips[i].sound.frameCount)debug_console_printf("Preview: %s",cue);
+                else debug_console_print("Announcer voice unavailable");
+                return;
+            }
+        }
+        debug_console_print("narrator preview multi_kill|rampage|unstoppable");
         return;
     }
     if (!strcmp(cmd,"weaponaudio")) {

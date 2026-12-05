@@ -1,1 +1,3 @@
 multi_kill = Multi-kill!
+rampage = Rampage!
+unstoppable = Unstoppable!

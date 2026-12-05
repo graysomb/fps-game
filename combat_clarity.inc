@@ -71,7 +71,7 @@ static void clarity_reset(void) {
 }
 static void clarity_effect_sound(ClarityEffect e,bool broadcast,SfxId explosionSound) {
     if(e.kind==CLARITY_NARRATOR){
-        if(e.type==0 && gameMode==GAME_MODE_FIREFIGHT && gameState==GAME_STATE_PLAYING)narrator_play();
+        if(e.type<NARRATOR_COUNT && gameMode==GAME_MODE_FIREFIGHT && gameState==GAME_STATE_PLAYING)narrator_play(e.type);
         return;
     }
     if(e.kind==CLARITY_PLAYER_HURT || e.kind==CLARITY_SIGHT_GROWL) {

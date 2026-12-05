@@ -14,12 +14,12 @@ use std::{
     path::Path,
 };
 
-fn render(dir: &Path, samples: &mut [f32]) -> Option<usize> {
+fn render(dir: &Path, cue: &str, samples: &mut [f32]) -> Option<usize> {
     let catalog = fs::read_to_string(dir.join("en.txt")).ok()?;
     let line = catalog
         .lines()
         .filter_map(|s| s.split_once('='))
-        .find(|(key, _)| key.trim() == "multi_kill")?
+        .find(|(key, _)| key.trim() == cue)?
         .1
         .trim();
     if line.is_empty() || line.len() > 512 {
@@ -137,12 +137,26 @@ pub unsafe extern "C" fn fps_narrator_render(
     out: *mut f32,
     capacity: usize,
 ) -> usize {
-    if dir.is_null() || out.is_null() {
+    unsafe { fps_narrator_render_cue(dir, c"multi_kill".as_ptr(), out, capacity) }
+}
+
+/// Renders a named catalog entry as 48 kHz mono float PCM.
+/// # Safety
+/// dir and cue must be terminated UTF-8 strings and out writable for capacity samples.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn fps_narrator_render_cue(
+    dir: *const c_char,
+    cue: *const c_char,
+    out: *mut f32,
+    capacity: usize,
+) -> usize {
+    if cue.is_null() || dir.is_null() || out.is_null() {
         return 0;
     }
     std::panic::catch_unwind(|| {
         let path = unsafe { CStr::from_ptr(dir) }.to_str().ok()?;
-        render(Path::new(path), unsafe {
+        let cue = unsafe { CStr::from_ptr(cue) }.to_str().ok()?;
+        render(Path::new(path), cue, unsafe {
             std::slice::from_raw_parts_mut(out, capacity)
         })
     })
