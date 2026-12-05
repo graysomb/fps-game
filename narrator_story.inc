@@ -125,7 +125,7 @@ static void story_round_start(int wave,int round) {
     static const StoryCue opening[][3]={
         {STORY_beyond,STORY_both,STORY_nothing},{STORY_control,STORY_fair_play,STORY_specificity},
         {STORY_shape,STORY_destruction,STORY_symbols},{STORY_being,STORY_contradiction,STORY_illumine},
-        {STORY_free_will,STORY_captain,STORY_particles}
+        {STORY_free_will,STORY_particles,STORY_shadow}
     };
     if(wave<1 || wave>11 || round<1 || round>3)return;
     if(wave>=7)story_emit(opening[wave-7][round-1],wave==7?round-1:0);
@@ -134,7 +134,7 @@ static void story_round_start(int wave,int round) {
 
 static void story_round_end(int wave,int round) {
     static const StoryCue closing[]={STORY_prior,STORY_prior,STORY_prior,STORY_hope_detected,
-        STORY_graces,STORY_question,STORY_reason,STORY_undecidable,STORY_will,STORY_redeemer,STORY_shadow};
+        STORY_graces,STORY_question,STORY_reason,STORY_undecidable,STORY_will,STORY_redeemer,STORY_captain};
     if(wave<1 || wave>11 || round<1 || round>3)return;
     if(wave<=6)story_emit(wave<=4?STORY_termination_failed:wave==5?STORY_hope_failed:STORY_grace_failed,round-1);
     if(round==3)story_emit(closing[wave-1],0);

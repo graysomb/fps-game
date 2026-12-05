@@ -1,4 +1,5 @@
 // Native adapter for CHIMERA's English speech planner. The game owns the PCM buffer.
+mod delivery;
 use chimera::{
     anatomy::human::BODY_MALE,
     control::score::{ControlKey, Gesture, Targets},
@@ -55,8 +56,84 @@ fn synthesize(
         "rise" => 1.8,
         _ => 0.0,
     };
-    let mut stressed_that = false;
     let mut consonant_accents = Vec::new();
+    let (mut plan, gains) = if let Some(directed) = delivery::plan(&g, cue, line, pitch) {
+        directed
+    } else {
+        (
+            catalog_plan(&g, line, cue, pitch, intimacy, &mut consonant_accents),
+            Vec::new(),
+        )
+    };
+    if cue == "rise" {
+        let inhale = Targets::default()
+            .with(ControlKey::BREATH, -0.64)
+            .with(ControlKey::ABDUCTION, 0.32);
+        plan.gestures
+            .push(Gesture::new(0.02, 0.22, 0.055, 0.065, 3.0, inhale));
+    }
+    let n = ((plan.end + 0.16) * 48000.0).ceil() as usize;
+    let pcm = samples.get_mut(..n)?;
+    let mut voice = HumanVoice::new(48000.0, BODY_MALE, 2);
+    voice.set_source(&SourcePatch {
+        f0: Some(pitch),
+        breathiness: Some(0.15 + 0.10 * intimacy),
+        tension: Some(0.50 - 0.06 * intimacy),
+        drift: Some(5.0 + 2.0 * intimacy),
+        ..Default::default()
+    });
+    voice.schedule(&plan.gestures);
+    for block in pcm.chunks_mut(128) {
+        voice.render(block);
+    }
+    // Use the planner's clock so accents follow changes in word order and timing.
+    let consonants = plan
+        .segments
+        .iter()
+        .filter(|s| matches!(s.ipa.as_str(), "m" | "k"));
+    for (segment, accent) in consonants.zip(consonant_accents) {
+        if !accent {
+            continue;
+        }
+        let (start, end, gain) = if segment.ipa == "m" {
+            (segment.t0, segment.t1, 2.1)
+        } else {
+            // The audible burst and aspiration straddle the end of the closure.
+            (segment.t1 - 0.025, segment.t1 + 0.080, 2.5)
+        };
+        let first = (start * 48000.0) as usize;
+        let last = pcm.len().min((end * 48000.0) as usize);
+        for i in first..last {
+            let fade = ((i - first).min(last - 1 - i) as f32 / 480.0).min(1.0);
+            pcm[i] *= 1.0 + fade * (gain - 1.0);
+        }
+    }
+    if !pcm.iter().all(|x| x.is_finite()) {
+        return None;
+    }
+    let peak = pcm.iter().fold(0.0f32, |p, x| p.max(x.abs()));
+    if peak < 0.0001 {
+        return None;
+    }
+    let target_peak = if cue == "rise" { 0.52 } else { 0.82 };
+    for x in pcm.iter_mut() {
+        *x *= target_peak / peak;
+    }
+    for gain in gains {
+        gain.apply(pcm);
+    }
+    Some(n)
+}
+
+fn catalog_plan(
+    g: &EnglishG2P,
+    line: &str,
+    cue: &str,
+    pitch: f64,
+    intimacy: f64,
+    consonant_accents: &mut Vec<bool>,
+) -> chimera::phonetics::Plan {
+    let mut stressed_that = false;
     let phrases: Vec<_> = g
         .to_phrases(&line.replace('-', " ").replace('—', ", "))
         .into_iter()
@@ -123,7 +200,7 @@ fn synthesize(
             }
         })
         .collect();
-    let mut plan = plan_phrases(
+    plan_phrases(
         &phrases,
         &PlanOptions {
             body: "male".into(),
@@ -134,62 +211,7 @@ fn synthesize(
             english_speech: true,
             ..Default::default()
         },
-    );
-    if cue == "rise" {
-        let inhale = Targets::default()
-            .with(ControlKey::BREATH, -0.64)
-            .with(ControlKey::ABDUCTION, 0.32);
-        plan.gestures
-            .push(Gesture::new(0.02, 0.22, 0.055, 0.065, 3.0, inhale));
-    }
-    let n = ((plan.end + 0.16) * 48000.0).ceil() as usize;
-    let pcm = samples.get_mut(..n)?;
-    let mut voice = HumanVoice::new(48000.0, BODY_MALE, 2);
-    voice.set_source(&SourcePatch {
-        f0: Some(pitch),
-        breathiness: Some(0.15 + 0.10 * intimacy),
-        tension: Some(0.50 - 0.06 * intimacy),
-        drift: Some(5.0 + 2.0 * intimacy),
-        ..Default::default()
-    });
-    voice.schedule(&plan.gestures);
-    for block in pcm.chunks_mut(128) {
-        voice.render(block);
-    }
-    // Use the planner's clock so accents follow changes in word order and timing.
-    let consonants = plan
-        .segments
-        .iter()
-        .filter(|s| matches!(s.ipa.as_str(), "m" | "k"));
-    for (segment, accent) in consonants.zip(consonant_accents) {
-        if !accent {
-            continue;
-        }
-        let (start, end, gain) = if segment.ipa == "m" {
-            (segment.t0, segment.t1, 2.1)
-        } else {
-            // The audible burst and aspiration straddle the end of the closure.
-            (segment.t1 - 0.025, segment.t1 + 0.080, 2.5)
-        };
-        let first = (start * 48000.0) as usize;
-        let last = pcm.len().min((end * 48000.0) as usize);
-        for i in first..last {
-            let fade = ((i - first).min(last - 1 - i) as f32 / 480.0).min(1.0);
-            pcm[i] *= 1.0 + fade * (gain - 1.0);
-        }
-    }
-    if !pcm.iter().all(|x| x.is_finite()) {
-        return None;
-    }
-    let peak = pcm.iter().fold(0.0f32, |p, x| p.max(x.abs()));
-    if peak < 0.0001 {
-        return None;
-    }
-    let target_peak = if cue == "rise" { 0.52 } else { 0.82 };
-    for x in pcm {
-        *x *= target_peak / peak;
-    }
-    Some(n)
+    )
 }
 
 /// Renders 48 kHz mono float PCM. Returns zero on failure.

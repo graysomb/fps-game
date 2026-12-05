@@ -139,12 +139,17 @@ static void story_script(void) {
         story_round_start(wave,round);
         if(wave>=7 || round==1)assert(story.count && story.queue[0].level==(wave==7?round-1:0));
         else assert(!story.count);
+        if(wave==11) {
+            const StoryCue openings[]={STORY_free_will,STORY_particles,STORY_shadow};
+            assert(story.queue[0].cue==openings[round-1]);
+        }
         unsigned before=story.count;
         story_round_end(wave,round);
         if(wave<=6) {
             assert(story.queue[before].cue==(wave<=4?STORY_termination_failed:wave==5?STORY_hope_failed:STORY_grace_failed));
             assert(story.queue[before].level==round-1);
         }
+        if(wave==11 && round==3)assert(story.queue[before].cue==STORY_captain);
         if(round==3)assert(story.count>before && story.queue[story.count-1].level==0);
     }
     for(int n=1;n<=4;n++) {
@@ -164,7 +169,7 @@ static void story_script(void) {
         story_boss_tick(1,false);assert(story.queue[0].cue==STORY_shift+(i%6));
     }
     story_reset();sfxEnabled=false;
-    story_queue(STORY_shape,0);assert(story.count==3);
+    story_queue(STORY_shape,0);assert(story.count==1);
     double end=GetTime()+10;
     while(!story.until && GetTime()<end){story_frame();WaitTime(.001);}
     assert(story.current.cue==STORY_shape && story.sound.frameCount && story.until>GetTime());
