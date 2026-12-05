@@ -1,5 +1,6 @@
 // Native adapter for CHIMERA's English speech planner. The game owns the PCM buffer.
 mod delivery;
+mod effects;
 use chimera::{
     anatomy::human::BODY_MALE,
     control::score::{ControlKey, Gesture, Targets},
@@ -65,6 +66,10 @@ fn synthesize(
             Vec::new(),
         )
     };
+    let effect = effects::amount(cue);
+    if effect > 0.0 {
+        effects::bend_vowels(&mut plan, effect, pitch);
+    }
     if cue == "rise" {
         let inhale = Targets::default()
             .with(ControlKey::BREATH, -0.64)
@@ -121,6 +126,11 @@ fn synthesize(
     }
     for gain in gains {
         gain.apply(pcm);
+    }
+    if effect > 0.0 {
+        let frames = (n + effects::tail_frames(effect)).min(samples.len());
+        effects::process(&mut samples[..frames], n, effect, target_peak);
+        return Some(frames);
     }
     Some(n)
 }
