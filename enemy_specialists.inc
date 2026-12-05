@@ -387,10 +387,12 @@ static void enemy_drop_payload(int i) {
     p->goldTetherCharged=false;
     for(int v=0;v<voxel_count;v++)if(tetherTag[v]==i+1 || tetherHoldClusterTag[v]==i+1){tetherTag[v]=tetherHoldClusterTag[v]=0;}
 }
-static bool enemy_lob_arc(Vector3 from,Vector3 target,Vector3 extent,Vector3 *velocity) {
+static bool enemy_payload_arc(Vector3 from,Vector3 target,Vector3 extent,Vector3 *velocity,bool direct,const uint64_t *ignored,int ignoreCount) {
     const float dt=PBD_MAX_STEP_DT/PBD_SUBSTEPS,q=VELOCITY_DAMPING;
     Vector3 d=world_delta(target,from);
-    for(int steps=60*PBD_SUBSTEPS;steps<=480*PBD_SUBSTEPS;steps+=15*PBD_SUBSTEPS){
+    int first=direct?(int)ceilf(fmaxf(.15f,v_length(d)/30.f)/dt):60*PBD_SUBSTEPS;
+    int lastSteps=direct?first:480*PBD_SUBSTEPS;
+    for(int steps=first;steps<=lastSteps;steps+=15*PBD_SUBSTEPS){
         float response=0,weight=1,gv=0,gy=0;
         for(int k=0;k<steps;k++){weight*=q;response+=weight*dt;gv=q*gv-GRAVITY*dt;gy+=gv*dt;}
         Vector3 candidate={d.x/response,(d.y-gy)/response,d.z/response};
@@ -403,13 +405,34 @@ static bool enemy_lob_arc(Vector3 from,Vector3 target,Vector3 extent,Vector3 *ve
             if(!worldPeriodic && (fabsf(position.x)>FLOOR_SIZE-.5f || fabsf(position.z)>FLOOR_SIZE-.5f)){blocked=true;break;}
             for(int corner=0;corner<9 && !blocked;corner++){
                 Vector3 offset=corner==8?(Vector3){0}:(Vector3){corner_signs[corner][0]*extent.x,corner_signs[corner][1]*extent.y,corner_signs[corner][2]*extent.z};
-                VoxelHit hit;if(length>.0001f && first_voxel_hit_detailed((Ray){v_add(last,offset),v_norm(segment)},length,-1,true,&hit))blocked=true;
+                VoxelHit hit;if(length>.0001f && first_voxel_hit_filtered((Ray){v_add(last,offset),v_norm(segment)},length,-1,!direct,-1,&hit,ignored,ignoreCount))blocked=true;
             }
             last=position;
         }
-        if(!blocked && apex>=fmaxf(from.y,target.y)+4){*velocity=candidate;return true;}
+        if(!blocked && (direct || apex>=fmaxf(from.y,target.y)+4)){*velocity=candidate;return true;}
     }
     return false;
+}
+static bool enemy_lob_arc(Vector3 from,Vector3 target,Vector3 extent,Vector3 *velocity) {
+    return enemy_payload_arc(from,target,extent,velocity,false,NULL,0);
+}
+static bool enemy_direct_throw(int i,Vector3 from,Vector3 target,Vector3 extent,Vector3 *velocity) {
+    if(players[i].enemyType==ENEMY_TYPE_LOBBER){
+        uint64_t ignored[ENEMY_LOB_MAX_VOXELS];int count=0;
+        if(players[i].tetherHolding && resolve_tether_voxel(&players[i])){
+            int n=build_glue_cluster_indices(players[i].tetherVoxel,glueClusterIndices);
+            for(int k=0;k<n && count<ENEMY_LOB_MAX_VOXELS;k++)ignored[count++]=voxels[glueClusterIndices[k]].identity;
+        }
+        Vector3 line=world_delta(target,players[i].pos);float distance=v_length(line);VoxelHit hit;
+        bool visible=distance<.01f || !first_voxel_hit_filtered((Ray){players[i].pos,v_mul(line,1/distance)},distance,-1,false,-1,&hit,ignored,count);
+        if(visible && enemy_payload_arc(from,target,extent,velocity,true,ignored,count))return true;
+    }
+    return false;
+}
+static bool enemy_throw_velocity(int i,Vector3 from,Vector3 target,Vector3 extent,Vector3 *velocity,bool *direct) {
+    bool straight=enemy_direct_throw(i,from,target,extent,velocity);
+    if(direct)*direct=straight;
+    return straight || enemy_lob_arc(from,target,extent,velocity);
 }
 static bool enemy_lob_velocity(Vector3 from,Vector3 target,Vector3 *velocity) {
     return enemy_lob_arc(from,target,(Vector3){.5f,.5f,.5f},velocity);
@@ -418,8 +441,9 @@ static bool enemy_launch(int i) {
     EnemySpecialState *s=&enemySpecial[i];Player *p=&players[i];int live=0,free=-1;
     for(int n=0;n<MAX_COMBATANTS*2;n++){if(enemyLobs[n].id && enemyLobs[n].owner==i)live++;if(!enemyLobs[n].id)free=n;}
     if(live>=2 || free<0 || !p->tetherHolding || !resolve_tether_voxel(p))return false;
+    if(p->enemyType==ENEMY_TYPE_LOBBER && ai_hostile(i,s->target))s->aim=ai_target_body(s->target)->pos;
     int count;Vector3 from,extent,velocity;
-    if(!enemy_payload(i,p->tetherVoxel,&count,&from,&extent) || !enemy_lob_arc(from,s->aim,extent,&velocity))return false;
+    if(!enemy_payload(i,p->tetherVoxel,&count,&from,&extent) || !enemy_throw_velocity(i,from,s->aim,extent,&velocity,NULL))return false;
     EnemyLob lob={.id=voxels[p->tetherVoxel].identity,.owner=i,.count=count,.target=s->aim};
     for(int k=0;k<count;k++)lob.ids[k]=voxels[glueClusterIndices[k]].identity;
     release_tether_velocity(i,&velocity);
@@ -641,8 +665,12 @@ static void enemy_update(int i,float dt) {
             }
             if(p->tetherHolding) {
                 s->aim=aiCombat[i].known;Vector3 velocity,center,extent;int count;
-                if(covered && v_length(coverMove)>.5f){move=coverMove;}
-                else if(resolve_tether_voxel(p) && enemy_payload(i,p->tetherVoxel,&count,&center,&extent) && enemy_lob_arc(player_tether_hold_position(p),s->aim,extent,&velocity)) {s->state=3;s->windup=1.5f;enemy_cue(i);}
+                bool direct=false,movingToCover=covered && v_length(coverMove)>.5f;
+                bool ready=resolve_tether_voxel(p) && enemy_payload(i,p->tetherVoxel,&count,&center,&extent) &&
+                    (movingToCover?(direct=enemy_direct_throw(i,player_tether_hold_position(p),s->aim,extent,&velocity)):
+                        enemy_throw_velocity(i,player_tether_hold_position(p),s->aim,extent,&velocity,&direct));
+                if(movingToCover && !direct){move=coverMove;}
+                else if(ready) {s->state=3;s->windup=1.5f;enemy_cue(i);}
                 else {enemy_drop_payload(i);s->selected=0;s->searchTimer=s->cooldown=1;s->reason="blocked arc";s->repositionTimer=2;move=distance>24?to:(Vector3){to.z,0,-to.x};}
             }
         }
