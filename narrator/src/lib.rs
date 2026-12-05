@@ -1,6 +1,7 @@
 // Native adapter for CHIMERA's English speech planner. The game owns the PCM buffer.
 use chimera::{
     anatomy::human::BODY_MALE,
+    control::score::{ControlKey, Gesture, Targets},
     phonetics::{
         english::EnglishG2P,
         planner::{PhraseInput, PlanOptions, plan_phrases},
@@ -22,14 +23,14 @@ fn render(dir: &Path, cue: &str, samples: &mut [f32]) -> Option<usize> {
         .find(|(key, _)| key.trim() == cue)?
         .1
         .trim();
-    synthesize(dir, line, 0, false, samples)
+    synthesize(dir, line, 0, cue, samples)
 }
 
 fn synthesize(
     dir: &Path,
     line: &str,
     pitch_step: u8,
-    emphasize_being: bool,
+    cue: &str,
     samples: &mut [f32],
 ) -> Option<usize> {
     if pitch_step > 2 || line.is_empty() || line.len() > 512 {
@@ -43,6 +44,17 @@ fn synthesize(
     let mut g = EnglishG2P::new();
     g.load_dict(&text);
     let pitch = 74.0 * 2.0_f64.powf(f64::from(pitch_step) / 6.0);
+    // Cue identity travels with the queued text, including when the next wave
+    // starts before a closing passage finishes or the console previews it early.
+    let intimacy = match cue {
+        "hope_detected" | "hope" | "hope_failed" | "graces" => 0.45,
+        "grace" | "grace_failed" | "question" | "beyond" | "both" | "nothing" | "reason"
+        | "control" | "fair_play" | "specificity" | "undecidable" => 1.0,
+        "shape" | "destruction" | "symbols" | "will" | "being" | "contradiction" | "illumine"
+        | "redeemer" | "free_will" | "captain" | "particles" | "shadow" => 1.4,
+        "rise" => 1.8,
+        _ => 0.0,
+    };
     let mut stressed_that = false;
     let mut consonant_accents = Vec::new();
     let phrases: Vec<_> = g
@@ -55,13 +67,26 @@ fn synthesize(
                 p.segments
                     .split_inclusive_mut(|phone| phone.word_end == Some(true)),
             ) {
-                if emphasize_being && (word == "nothing" || (word == "that" && !stressed_that)) {
-                    for vowel in phones.iter_mut().filter(|p| p.stress.is_some()).take(1) {
-                        vowel.stress = Some(1);
-                        vowel.f0 = Some(pitch * 1.35);
-                        vowel.dur = Some(0.22);
+                let stress = match (cue, word.as_str()) {
+                    ("being" | "legacy_being", "that") if !stressed_that => {
+                        stressed_that = true;
+                        Some((1.35, 0.22))
                     }
-                    stressed_that |= word == "that";
+                    ("being" | "legacy_being", "nothing") => Some((1.35, 0.22)),
+                    ("question", "you") => Some((1.38, 0.17)),
+                    ("question", "end") => Some((0.94, 0.21)),
+                    ("both", "both") => Some((1.28, 0.22)),
+                    ("both", "us") => Some((0.98, 0.19)),
+                    ("captain", "captainess") => Some((1.16, 0.24)),
+                    ("shadow", "silence") | ("rise", "dark") => Some((1.08, 0.20)),
+                    _ => None,
+                };
+                if let Some((ratio, duration)) = stress {
+                    if let Some(vowel) = phones.iter_mut().find(|p| p.stress.is_some()) {
+                        vowel.stress = Some(1);
+                        vowel.f0 = Some(pitch * ratio);
+                        vowel.dur = Some(duration);
+                    }
                 }
                 let onset = &mut phones[0];
                 match (word.as_str(), onset.ipa.as_str()) {
@@ -85,29 +110,48 @@ fn synthesize(
                     }
                 }
             }
+            let pause = match (cue, p.words.last().map(String::as_str)) {
+                ("hope_detected", Some("detected")) => 0.67,
+                ("captain", Some("captain")) => 0.58,
+                _ if intimacy >= 1.4 && p.words.len() > 4 => p.pause + 0.09,
+                _ => p.pause,
+            };
             PhraseInput {
                 segments: p.segments,
                 intonation: Some(p.intonation),
-                pause: Some(p.pause),
+                pause: Some(pause),
             }
         })
         .collect();
-    let plan = plan_phrases(
+    let mut plan = plan_phrases(
         &phrases,
         &PlanOptions {
             body: "male".into(),
-            t0: 0.025,
+            t0: if cue == "rise" { 0.36 } else { 0.025 },
             f0: Some(pitch),
-            rate: Some(0.95),
-            accent: Some(0.36),
+            rate: Some(0.95 - 0.04 * intimacy),
+            accent: Some(if intimacy == 1.4 { 0.40 } else { 0.36 }),
             english_speech: true,
             ..Default::default()
         },
     );
+    if cue == "rise" {
+        let inhale = Targets::default()
+            .with(ControlKey::BREATH, -0.64)
+            .with(ControlKey::ABDUCTION, 0.32);
+        plan.gestures
+            .push(Gesture::new(0.02, 0.22, 0.055, 0.065, 3.0, inhale));
+    }
     let n = ((plan.end + 0.16) * 48000.0).ceil() as usize;
     let pcm = samples.get_mut(..n)?;
     let mut voice = HumanVoice::new(48000.0, BODY_MALE, 2);
-    voice.set_source(&SourcePatch::f0(pitch));
+    voice.set_source(&SourcePatch {
+        f0: Some(pitch),
+        breathiness: Some(0.15 + 0.10 * intimacy),
+        tension: Some(0.50 - 0.06 * intimacy),
+        drift: Some(5.0 + 2.0 * intimacy),
+        ..Default::default()
+    });
     voice.schedule(&plan.gestures);
     for block in pcm.chunks_mut(128) {
         voice.render(block);
@@ -141,8 +185,9 @@ fn synthesize(
     if peak < 0.0001 {
         return None;
     }
+    let target_peak = if cue == "rise" { 0.52 } else { 0.82 };
     for x in pcm {
-        *x *= 0.82 / peak;
+        *x *= target_peak / peak;
     }
     Some(n)
 }
@@ -202,7 +247,43 @@ pub unsafe extern "C" fn fps_narrator_render_line(
     std::panic::catch_unwind(|| {
         let path = unsafe { CStr::from_ptr(dir) }.to_str().ok()?;
         let line = unsafe { CStr::from_ptr(text) }.to_str().ok()?;
-        synthesize(Path::new(path), line, level, emphasize_being != 0, unsafe {
+        synthesize(
+            Path::new(path),
+            line,
+            level,
+            if emphasize_being != 0 {
+                "legacy_being"
+            } else {
+                ""
+            },
+            unsafe { std::slice::from_raw_parts_mut(out, capacity) },
+        )
+    })
+    .ok()
+    .flatten()
+    .unwrap_or(0)
+}
+
+/// Render a campaign segment with the delivery associated with its catalog key.
+/// # Safety
+/// dir, cue and text must be terminated UTF-8; out must hold capacity floats.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn fps_narrator_render_story(
+    dir: *const c_char,
+    cue: *const c_char,
+    text: *const c_char,
+    level: u8,
+    out: *mut f32,
+    capacity: usize,
+) -> usize {
+    if dir.is_null() || cue.is_null() || text.is_null() || out.is_null() {
+        return 0;
+    }
+    std::panic::catch_unwind(|| {
+        let path = unsafe { CStr::from_ptr(dir) }.to_str().ok()?;
+        let key = unsafe { CStr::from_ptr(cue) }.to_str().ok()?;
+        let line = unsafe { CStr::from_ptr(text) }.to_str().ok()?;
+        synthesize(Path::new(path), line, level, key, unsafe {
             std::slice::from_raw_parts_mut(out, capacity)
         })
     })

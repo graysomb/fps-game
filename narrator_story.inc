@@ -1,7 +1,7 @@
 /* The queue owns copies of the caption segments. One worker renders the
  * next segment while the game thread plays and captions the current one. */
 typedef struct { StoryCue cue; int level; char text[513]; } StoryPart;
-typedef size_t (*StoryRender)(const char *,const char *,uint8_t,uint8_t,float *,size_t);
+typedef size_t (*StoryRender)(const char *,const char *,const char *,uint8_t,float *,size_t);
 static struct {
     StoryPart queue[128],current,next;
     unsigned head,count;
@@ -61,15 +61,15 @@ static void *story_worker(void *unused) {
     (void)unused;
 #ifdef _WIN32
     HMODULE lib=LoadLibraryA(narrator.library);
-    StoryRender render=lib?(StoryRender)GetProcAddress(lib,"fps_narrator_render_line"):NULL;
+    StoryRender render=lib?(StoryRender)GetProcAddress(lib,"fps_narrator_render_story"):NULL;
 #else
     void *lib=dlopen(narrator.library,RTLD_NOW|RTLD_LOCAL);
-    StoryRender render=lib?(StoryRender)dlsym(lib,"fps_narrator_render_line"):NULL;
+    StoryRender render=lib?(StoryRender)dlsym(lib,"fps_narrator_render_story"):NULL;
 #endif
     const size_t capacity=18*48000;
     if(render && (story.pcm=malloc(capacity*sizeof(float))))
-        story.frames=render(narrator.directory,story.next.text,story.next.level,
-                            story.next.cue==STORY_being,story.pcm,capacity);
+        story.frames=render(narrator.directory,storyKeys[story.next.cue],story.next.text,
+                            story.next.level,story.pcm,capacity);
 #ifdef _WIN32
     if(lib)FreeLibrary(lib);
 #else
