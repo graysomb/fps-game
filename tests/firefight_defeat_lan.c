@@ -13,7 +13,7 @@ static void receive(NetTransport *t,int peer,uint8_t channel,const uint8_t *data
     }
 }
 int main(int argc,char **argv){
-    bool host=argc>1&&!strcmp(argv[1],"host"),defeated=false,watched=false,results=false,restarted=false;
+    bool host=argc>1&&!strcmp(argv[1],"host"),defeated=false,watched=false,results=false,restarted=false,moved=false;
     SetLoggingEnabled(false);SetTraceLogLevel(LOG_WARNING);SetConfigFlags(FLAG_WINDOW_HIDDEN);
     InitWindow(640,360,"Defeat LAN regression");SetExitKey(KEY_NULL);
     character_renderer_init();weapon_renderer_init();duck_renderer_init(NULL);
@@ -28,16 +28,20 @@ int main(int argc,char **argv){
         double now=GetTime();float dt=(float)(now-last);last=now;
         if((host&&joined)||(!host&&netWorldReady)){
             if(at<0)at=now;
-            if(host&&now-at>1&&!defeated){
+            if(host&&now-at>5&&!defeated){
                 firefightWave=7;firefightWaveState=FIREFIGHT_STATE_DEFEAT;
                 firefightScore=1234;firefightKillsTotal=42;gameState=GAME_STATE_GAMEOVER;defeated=true;
             }
             if(host)net_host_tick();
+            if(ffloss.phase==FFLOSS_MOVIE&&ffloss.elapsed<2){
+                int local=netLocalPlayerSlots[0];ffloss_move(local,(Vector2){1,0},dt);
+            }
             ffloss_frame(dt);
             if(ffloss.phase==FFLOSS_MOVIE){
                 assert(gameState==GAME_STATE_GAMEOVER&&firefightWaveState==FIREFIGHT_STATE_DEFEAT);
                 assert(firefightWave==7&&firefightScore==1234&&firefightKillsTotal==42);
                 watched=true;defeatGeneration=fpGeneration;
+                moved|=Vector2Length(ffloss.offset[host?1:0])>.1f;
             }
             if(ffloss.phase==FFLOSS_RESULTS){
                 assert(watched&&ffloss.elapsed>=10);results=true;
@@ -56,7 +60,7 @@ int main(int argc,char **argv){
         WaitTime(.008);
     }
     fprintf(stderr,"Defeat LAN %s: watched=%d results=%d restart=%d state=%d phase=%d ready=%d connected=%d generation=%u previous=%u\n",host?"host":"client",watched,results,restarted,gameState,ffloss.phase,netWorldReady,netTransport.connected,fpGeneration,defeatGeneration);
-    assert(watched&&results&&restarted);
+    assert(watched&&results&&restarted&&moved);
     ffloss_reset();net_transport_shutdown(&netTransport);net_transport_global_shutdown();
     camp_shutdown();duck_renderer_shutdown();character_renderer_shutdown();weapon_renderer_shutdown();CloseWindow();return 0;
 }

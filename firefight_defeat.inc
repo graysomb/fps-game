@@ -7,6 +7,9 @@ static struct {
     int humans,wave,score,kills,selection,lastTyped;
     int playerKills[4],physicsKills[4],revives[4];
     Color colors[4];
+    Vector2 offset[4];
+    float yaw[4],speed[4],travel[4];
+    uint32_t motionSequence[4];
     char deaths[4][128];
     RenderTexture2D ratImages[4];
     Shader shader;
@@ -29,9 +32,62 @@ static bool ffloss_eligible(void){
         firefightWaveState==FIREFIGHT_STATE_DEFEAT&&!enemyLab&&!firefightPractice;
 }
 static bool ffloss_live(void){return ffloss_eligible()&&ffloss.phase!=FFLOSS_RESULTS;}
+static bool ffloss_movable(void){return ffloss_live()&&ffloss.elapsed<3.2;}
 static CharacterPose ffloss_pose(int i,Vector3 position,float flatten){
     CharacterPose p=character_pose(position,0,0,0,true,false,ffloss.colors[i],0);
+    p.yaw=ffloss.yaw[i]*(1-flatten);
+    p.stride=sinf(ffloss.travel[i]*18)*fminf(1,ffloss.speed[i]/2)*(1-flatten);
     p.breath=0;p.flatten=flatten;return p;
+}
+static void ffloss_send_motion(int i){
+    if(netTransport.role==NET_ROLE_OFFLINE)return;
+    uint8_t packet[64];NetWriter w;net_writer_init(&w,packet,sizeof(packet));
+    net_write_header(&w,NET_MSG_FIREFIGHT_DEFEAT_MOVE,0,netTransport.session_id,netServerTick);
+    net_write_u32(&w,ffloss.generation);net_write_u8(&w,i);net_write_u32(&w,ffloss.motionSequence[i]);
+    net_write_f32(&w,ffloss.offset[i].x);net_write_f32(&w,ffloss.offset[i].y);
+    net_write_f32(&w,ffloss.yaw[i]);net_write_f32(&w,ffloss.speed[i]);net_write_f32(&w,ffloss.travel[i]);
+    if(netTransport.role==NET_ROLE_CLIENT)net_transport_send(&netTransport,0,FPS_NET_CHANNEL_CONTROL,packet,w.length,true);
+    else net_transport_broadcast(&netTransport,FPS_NET_CHANNEL_CONTROL,packet,w.length,true);
+}
+static bool ffloss_receive(NetTransport *transport,int peer,const NetPacketHeader *header,NetReader *r){
+    if(header->type!=NET_MSG_FIREFIGHT_DEFEAT_MOVE)return false;
+    if(header->session_id!=transport->session_id||!ffloss_movable()||ffloss.phase!=FFLOSS_MOVIE)return true;
+    uint32_t generation=net_read_u32(r);int i=net_read_u8(r);uint32_t sequence=net_read_u32(r);
+    Vector2 offset={net_read_f32(r),net_read_f32(r)};
+    float yaw=net_read_f32(r),speed=net_read_f32(r),travel=net_read_f32(r);
+    if(r->failed||generation!=ffloss.generation||i>=ffloss.humans||sequence<=ffloss.motionSequence[i]||
+       !isfinite(offset.x)||!isfinite(offset.y)||Vector2Length(offset)>1.001f||
+       !isfinite(yaw)||fabsf(yaw)>180||!isfinite(speed)||speed<0||speed>2.01f||!isfinite(travel)||travel<0||travel>6.5f)return true;
+    if(transport->role==NET_ROLE_HOST){if(peer<1||peer>=MAX_PLAYERS||!(netPeerPlayerMask[peer]&(1u<<i)))return true;}
+    else if(transport->role!=NET_ROLE_CLIENT||net_player_is_local(i))return true;
+    ffloss.motionSequence[i]=sequence;ffloss.offset[i]=offset;ffloss.yaw[i]=yaw;ffloss.speed[i]=speed;ffloss.travel[i]=travel;
+    if(transport->role==NET_ROLE_HOST)ffloss_send_motion(i);
+    return true;
+}
+static void ffloss_move(int i,Vector2 input,float dt){
+    if(!ffloss_movable()||!isfinite(dt)||dt<=0)return;
+    float remaining=(float)fmin(dt,3.2-ffloss.elapsed);
+    if(Vector2Length(input)>1)input=Vector2Normalize(input);
+    Vector2 direction={input.x*.936329f-input.y*.351123f,input.x*.351123f+input.y*.936329f};
+    // Integrate the final slowing squish in small steps, even after a long frame.
+    float time=0;Vector2 previous=ffloss.offset[i];
+    while(time<remaining){
+        float step=fminf(1.f/120,remaining-time);
+        float speed=2*(1-ffloss_ramp(ffloss.elapsed+time+step*.5,2,3.2));
+        Vector2 next=Vector2Add(ffloss.offset[i],Vector2Scale(direction,speed*step));
+        if(Vector2Length(next)>1)next=Vector2Normalize(next);
+        ffloss.travel[i]+=Vector2Distance(next,ffloss.offset[i]);ffloss.offset[i]=next;time+=step;
+    }
+    float oldSpeed=ffloss.speed[i];ffloss.speed[i]=Vector2Distance(previous,ffloss.offset[i])/remaining;
+    if(ffloss.speed[i]>.001f)ffloss.yaw[i]=atan2f(-direction.x,-direction.y)*RAD2DEG;
+    if(ffloss.elapsed+dt>=3.2)ffloss.speed[i]=0;
+    if(Vector2Distance(previous,ffloss.offset[i])>.00001f||oldSpeed!=ffloss.speed[i]){++ffloss.motionSequence[i];ffloss_send_motion(i);}
+}
+static void ffloss_input(float dt){
+    for(int i=0;i<ffloss.humans;i++){
+        if(netTransport.role!=NET_ROLE_OFFLINE&&!net_player_is_local(i))continue;
+        int seat=ct_seat(i);if(seat>=0&&seat<4)ffloss_move(i,ct_move_axes(seat),dt);
+    }
 }
 static void ffloss_rat(CharacterPose p){character_draw(p,false);character_draw_idle_arms(p);character_draw_visor(p);}
 static bool ffloss_images(void){
@@ -71,8 +127,9 @@ static void ffloss_start(void){
     if(!ffloss_images()){ffloss_release();ffloss.phase=FFLOSS_RESULTS;}
 }
 static Vector3 ffloss_spot(int i){
-    if(ffloss.humans<=2)return (Vector3){(i-(ffloss.humans-1)*.5f)*2.5f,1,0};
-    return (Vector3){(i%2-.5f)*2.9f,1,(i/2-.5f)*2.6f};
+    Vector3 base=ffloss.humans<=2?(Vector3){(i-(ffloss.humans-1)*.5f)*2.5f,1,0}:
+        (Vector3){(i%2-.5f)*2.9f,1,(i/2-.5f)*2.6f};
+    return Vector3Add(base,(Vector3){ffloss.offset[i].x,0,ffloss.offset[i].y});
 }
 static void ffloss_image(int i,Vector3 spot,float alpha){
     float progress=ffloss_ramp(ffloss.elapsed,4.8,8.6),fade=ffloss_ramp(ffloss.elapsed,8.6,9.6),seed=23.0f+i*17;
@@ -120,7 +177,7 @@ static void ffloss_console(void){
 }
 static void ffloss_draw(void){
     int w=GetScreenWidth(),h=GetScreenHeight();
-    Camera3D camera={{3,6,-7},{0,1.5f,1},{0,1,0},43,CAMERA_PERSPECTIVE};
+    Camera3D camera={{3.6f,6.8f,-8.4f},{0,1.1f,.6f},{0,1,0},46,CAMERA_PERSPECTIVE};
     ClearBackground((Color){26,36,48,255});
     float oldAspect=periodicAspect,oldTime=nightSkyTime;bool periodic=worldPeriodic;
     periodicAspect=(float)w/h;nightSkyTime=(float)ffloss.elapsed;worldPeriodic=true;periodic_skyline(camera);
@@ -171,6 +228,7 @@ static bool ffloss_frame(float dt){
     if(netTransport.role==NET_ROLE_CLIENT&&!netTransport.connected){ffloss_leave();return false;}
     if(ffloss.phase==FFLOSS_NONE)ffloss_start();
     if(ffloss.phase==FFLOSS_MOVIE){
+        ffloss_input(dt);
         if(isfinite(dt)&&dt>0)ffloss.elapsed=fmin(10,ffloss.elapsed+dt);
         BeginDrawing();ffloss_draw();EndDrawing();
         if(ffloss.elapsed>=10){ffloss_release();ffloss.phase=FFLOSS_RESULTS;}

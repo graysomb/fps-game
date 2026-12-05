@@ -1,6 +1,6 @@
 # Firefight defeat
 
-A true squad defeat plays a ten-second shared third-person scene before the existing defeat statistics and retry/menu choices. All mice flatten together. The console then starts parallel zero-fill commands and black zero glyphs replace their ground images. The glyphs fade completely before `NO BACKUP FOUND` appears.
+A true squad defeat plays a ten-second shared third-person scene before the existing defeat statistics and retry/menu choices. Players can move their mice with their configured movement keys or left stick during the opening. Movement is camera-relative and bounded to keep everyone on screen; walking slows during the squash and stops at 3.2 seconds. All mice flatten together at their final positions. The console then starts parallel zero-fill commands and black zero glyphs replace their ground images. The glyphs fade completely before `NO BACKUP FOUND` appears.
 
 The commands are display strings. They never reach a shell, filesystem, or game simulation.
 
@@ -16,7 +16,7 @@ The commands are display strings. They never reach a shell, filesystem, or game 
 
 `firefight_defeat.inc` owns the local presentation state, frozen result rows, four cached transparent rat images, erasure shader, and quiet synthesized typing tick. The character renderer's optional `flatten` pose value is zero during gameplay. The stage does not add, remove, or simulate world voxels. Arms, feet, tails, ears, and scouters use the existing character renderer.
 
-The existing authoritative `DEFEAT` match state triggers the scene independently on each peer. No protocol changed. Checkpoint retries, practice, Enemy Lab, and individual downs bypass it. Input cannot skip the scene. Results support keyboard and controller. Only the host can restart an online match; clients can wait or return to the menu. Restart, generation changes, disconnect, completion, and shutdown release scene resources. Shader/texture failure falls back to the results screen.
+The existing authoritative `DEFEAT` match state triggers the scene independently on each peer. Cosmetic movement is relayed by the host with ownership, session, generation, sequence, and bounds checks. LAN protocol 40 requires matching builds; the movement never changes gameplay positions or physics. Checkpoint retries, practice, Enemy Lab, and individual downs bypass it. Input cannot skip the scene. Results support keyboard and controller. Only the host can restart an online match; clients can wait or return to the menu. Restart, generation changes, disconnect, completion, and shutdown release scene resources. Shader/texture failure falls back to the results screen.
 
 ## Reproduce
 
@@ -36,9 +36,10 @@ Shader assets are copied by the existing shader-directory packaging paths. Firef
 
 ## Validation on Windows
 
+- Movement checks cover configured keyboard/controller input, disabled combat, camera-relative movement bounds, frozen gameplay positions, and stopping when fully flat. The controls regression suite also passes.
 - OpenGL 3.3 and 4.3 regression runs passed, including missing-shader fallback and offline keyboard/controller retry and menu selection.
 - The 4.3 capture run compared the final ground pixels against the same stage with zero participants. They matched exactly below the console, with no residual body, scouter, shadow, or glyph pixels.
-- Actual localhost host/client processes both played the scene, reached results, and resumed the next authoritative match generation. The host waits long enough for the client's local presentation before restarting in this test.
+- Actual localhost host/client processes both observed each other's movement, played the scene, reached results, and resumed the next authoritative match generation. The host waits long enough for the client's local presentation before restarting in this test.
 - Existing Firefight victory and versus victory regressions passed independently.
 - Windows CPU and GPU builds and their physics smoke tests passed. Other operating systems were not tested.
 

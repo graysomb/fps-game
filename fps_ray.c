@@ -8612,6 +8612,7 @@ static int clamp_active_players(int count);
 static void ResetGame(void);
 static void ffend_reset(void);
 static void ffloss_reset(void);
+static bool ffloss_receive(NetTransport *transport,int peer,const NetPacketHeader *header,NetReader *reader);
 #include "enemy_specialists.h"
 #include "combat_clarity.h"
 #include "combat_ui.h"
@@ -20573,6 +20574,7 @@ static void net_on_receive(NetTransport *transport, int peer_slot, uint8_t chann
         return;
     }
     if(vswin_receive(transport,peer_slot,&header,&reader))return;
+    if(ffloss_receive(transport,peer_slot,&header,&reader))return;
     if (transport->role == NET_ROLE_HOST && header.type == NET_MSG_HELLO) {
         uint16_t version = net_read_u16(&reader);
         bool creative = net_read_u8(&reader) != 0;

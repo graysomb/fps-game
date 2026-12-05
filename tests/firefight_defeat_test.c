@@ -1,10 +1,15 @@
 #define FIREFIGHT_TESTING
 #include "raylib.h"
 static int pressed,pad=-1,padPressed;
+static bool heldKeys[512];
+static float moveAxis;
+static bool key_down(int k){return k>=0&&k<512&&heldKeys[k];}
 static bool key_press(int k){return k==pressed&&k!=0;}
 static bool pad_available(int p){return p==pad&&pad>=0;}
 static bool pad_press(int p,int b){return pad_available(p)&&b==padPressed&&b!=0;}
-static float pad_axis(int p,int a){(void)p;(void)a;return 0;}
+static float pad_axis(int p,int a){return p==pad&&a==GAMEPAD_AXIS_LEFT_Y?moveAxis:0;}
+#define IsKeyDown key_down
+#define IsWindowFocused() true
 #define IsKeyPressed key_press
 #define IsGamepadAvailable pad_available
 #define IsGamepadButtonPressed pad_press
@@ -31,6 +36,18 @@ int main(void){
     character_renderer_init();weapon_renderer_init();
     clear_all_chunks();clear_world_voxels();add_static_box_at_grid(0,1,0,1,0,1,GRAY);init_static_hash();rebuild_voxel_hash();
     int count=voxel_count;Voxel before=voxels[0];
+    defeat(2);frame(0);playerInput[0]=INPUT_TYPE_KEYBOARD;playerInput[1]=INPUT_TYPE_GAMEPAD;
+    localSeats[1].device=0;pad=0;ct_frame(0);ct_frame(0);
+    Vector3 playerBefore=players[0].pos;
+    heldKeys[KEY_W]=heldKeys[KEY_LEFT_CONTROL]=true;moveAxis=-.7f;ct_frame(.25f);
+    assert(ct_down(0,CT_FORWARD)&&!ct_down(0,CT_FIRE));frame(.25f);
+    assert(Vector2Length(ffloss.offset[0])>.4f&&Vector2Length(ffloss.offset[1])>.2f);
+    assert(Vector3Distance(players[0].pos,playerBefore)==0);
+    heldKeys[KEY_W]=heldKeys[KEY_LEFT_CONTROL]=false;moveAxis=0;pad=-1;ct_frame(0);
+    ffloss.elapsed=3.1;ffloss_move(0,(Vector2){1,1},1);assert(Vector2Length(ffloss.offset[0])<=1.0001f);
+    ffloss.elapsed=3.2;Vector2 stopped=ffloss.offset[0];ffloss_move(0,(Vector2){-1,0},1);
+    assert(Vector2Distance(stopped,ffloss.offset[0])==0);
+    frame(.1f);assert(Vector2Distance(stopped,ffloss.offset[0])==0);
     for(int n=1;n<=4;n++){
         defeat(n);frame(0);assert(ffloss.phase==FFLOSS_MOVIE&&ffloss.humans==n);
         for(int i=0;i<n;i++)assert(ffloss.ratImages[i].id);
@@ -67,7 +84,11 @@ int main(void){
         const char *names[]={"standing","flattening","flat","erasing","zeros","empty"};
         double times[]={1.9,2.65,3.2,6.7,8.6,9.85};
         for(int i=0;i<6;i++)capture(target,TextFormat("artifacts/firefight-defeat/%s.png",names[i]),times[i]);
-        for(int i=0;i<200;i++)capture(target,TextFormat("artifacts/firefight-defeat/frame-%03d.png",i),i*.05);
+        ffloss.elapsed=0;
+        for(int i=0;i<200;i++){
+            for(int rat=0;rat<4;rat++)ffloss_move(rat,(Vector2){sinf(i*.13f+rat*1.7f),cosf(i*.13f+rat*1.7f)},.05f);
+            capture(target,TextFormat("artifacts/firefight-defeat/frame-%03d.png",i),i*.05);
+        }
         ffloss.elapsed=9.9;BeginTextureMode(target);ffloss_draw();EndTextureMode();
         Image empty=LoadImageFromTexture(target.texture);
         int humans=ffloss.humans;ffloss.humans=0;
