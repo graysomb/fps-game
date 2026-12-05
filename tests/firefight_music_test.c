@@ -3,12 +3,10 @@
 #undef main
 #include <assert.h>
 
-static void set_living(int living)
+static void defeat_one_enemy(void)
 {
-    for(int i=MAX_PLAYERS;i<MAX_COMBATANTS;i++) {
-        combatantLife[i]=i<MAX_PLAYERS+living?LIFE_ALIVE:LIFE_UNUSED;
-        players[i].respawn_timer=i<MAX_PLAYERS+living?0:9999;
-    }
+    init_firefight_bot_entity(MAX_PLAYERS,ENEMY_TYPE_STANDARD,INPUT_TYPE_BOT_EASY);
+    kill_player(MAX_PLAYERS,0,true,false);
 }
 
 static void receive_music(NetTransport *client,int peer,uint8_t channel,const uint8_t *data,size_t length,void *unused)
@@ -35,13 +33,13 @@ static void crowded_lan_join(void)
     client.session_id=netTransport.session_id;
     netTransport.peers[1].welcomed=true;netPlayerPresent[1]=true;
     firefightHumans=2;firefightWaveState=FIREFIGHT_STATE_ACTIVE;
-    set_living(6);update_game_music(1.5f);
+    start_firefight_wave(5);update_game_music(1.5f);
     assert(intenseMusicWanted);
-    set_living(5); /* New client joins in the band where count alone is ambiguous. */
+    assert(firefightEnemiesSpawned==0);
     fp_snapshot(1);enet_host_flush(netTransport.host);
 
     netTransport.role=NET_ROLE_CLIENT;replicatedMusicWanted=-1;
-    set_living(0);intenseMusicWanted=false;stop_game_music();
+    intenseMusicWanted=false;stop_game_music();
     while(replicatedMusicWanted<0 && GetTime()<end) {
         net_transport_pump(&client,receive_music,NULL,NULL);WaitTime(.001);
     }
@@ -62,10 +60,13 @@ int main(void)
     firefightWaveState=FIREFIGHT_STATE_ACTIVE;
     static short samples[48000];
     Sound voice=LoadSoundFromWave((Wave){.frameCount=48000,.sampleRate=48000,.sampleSize=16,.channels=1,.data=samples});
+    activePlayers=MAX_COMBATANTS;
+    start_firefight_wave(5);
+    assert(storyOpeningWave==5 && firefightEnemiesSpawned==0);
     story.sound=voice;
     PlaySound(voice);
     update_game_music(.1f);
-    assert(musicNarrationGain==.25f);
+    assert(musicNarrationGain==.25f && intenseMusicPlaying);
     StopSound(voice);
     story.sound=(Sound){0};
     update_game_music(.25f);
@@ -73,7 +74,7 @@ int main(void)
     narrator.clips[NARRATOR_MULTI].sound=voice;
     PlaySound(voice);
     update_game_music(.1f);
-    assert(musicNarrationGain==.25f);
+    assert(musicNarrationGain==.25f && intenseMusicPlaying);
     ctLibrary.musicMuted=true;
     update_game_music(.1f);
     assert(!gameMusicPlaying && !intenseMusicPlaying && IsSoundPlaying(voice));
@@ -83,24 +84,42 @@ int main(void)
     ctLibrary.musicMuted=false;
     update_game_music(1);
     assert(gameMusicPlaying && musicNarrationGain==1);
-    const int high[]={4,6,7,8},low[]={2,3,3,4};
+    const int cutoff[]={2,3,3,4};
     for(int n=1;n<=4;n++) {
         firefightHumans=n;
-        set_living(high[n-1]);firefightWave=4;
-        assert(!firefight_music_target(true));
-        firefightWave=5;
-        assert(firefight_music_target(false));
-        set_living(high[n-1]-1);
-        assert(!firefight_music_target(false) && firefight_music_target(true));
-        set_living(low[n-1]);
-        assert(!firefight_music_target(true));
+        start_firefight_wave(4);
+        assert(!firefight_music_target());
+        start_firefight_wave(5);
+        assert(firefight_music_target() && firefightEnemiesSpawned==0);
+        firefightWaveEnemiesRemaining=cutoff[n-1]+2;
+        defeat_one_enemy();
+        assert(firefight_music_target());
+        defeat_one_enemy();
+        assert(!firefight_music_target());
+        debug_console_exec("nextround");
+        assert(firefightRound==2 && firefight_music_target() && firefightEnemiesSpawned==0);
+        firefightWaveEnemiesTotal=firefightWaveEnemiesRemaining=2;
+        update_game_music(.1f);
+        assert(intenseMusicPlaying);
+        defeat_one_enemy();
+        assert(!firefight_music_target());
     }
-    firefightHumans=1;set_living(4);
+    firefightHumans=multiplayerActivePlayers=1;
+    start_firefight_wave(5);
+    firefightWaveEnemiesRemaining=3;
+    defeat_one_enemy();
+    assert(!firefight_music_target());
+    fp_restore();
+    assert(firefightWave==5 && firefightRound==1 && firefight_music_target());
+    stop_game_music();
     update_game_music(.75f);
     assert(intenseMusicMix==.5f && intenseMusicPlaying);
-    set_living(2);update_game_music(.375f);
+    firefightWaveEnemiesRemaining=3;
+    defeat_one_enemy();
+    update_game_music(.375f);
     assert(intenseMusicMix==.25f);
-    set_living(4);update_game_music(1.125f);
+    debug_console_exec("nextround");
+    update_game_music(1.125f);
     assert(intenseMusicMix==1 && originalMusicPaused);
     float position=GetMusicTimePlayed(gameMusic);
     double start=GetTime(),end=start+2*GetMusicTimeLength(intenseMusic)+.5;

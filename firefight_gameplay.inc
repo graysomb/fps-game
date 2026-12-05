@@ -139,13 +139,22 @@ static void ff_update_coop(float dt) {
     }
 }
 
+static void ff_clear_enemy_roster(void) {
+    enemy_cleanup(true);
+    for(int i=MAX_PLAYERS;i<MAX_COMBATANTS;i++) {
+        if(goliathStates[i].count>0) explode_goliath_armor(i);
+        players[i].respawn_timer=9999; combatantLife[i]=LIFE_UNUSED;
+    }
+}
+
 static void start_firefight_wave(int wave_number) {
     memset(narratorChains,0,sizeof narratorChains);
     if(ff_between_waves()) ff_restore_casualties();
     camp_end();
-    enemy_cleanup(true);
+    ff_clear_enemy_roster();
     firefightWave=wave_number<1?1:wave_number;
     firefightRound=1;
+    intenseMusicWanted=firefightWave>=5;
     if(story_enabled() && netTransport.role!=NET_ROLE_CLIENT && !fpRestoring)storyOpeningWave=firefightWave;
     firefightWaveState=FIREFIGHT_STATE_ACTIVE;
     firefightWaveBannerTimer=3.5f;
@@ -160,10 +169,6 @@ static void start_firefight_wave(int wave_number) {
     firefightWaveEnemiesRemaining=firefightWaveEnemiesTotal;
     ffSpawnOrdinal=0; ffSpawnTimer=2; ffCleanupTimer=0; ffEntrance=(firefightWave-1)%2;
     ffEntrancePosition[0]=ffEntrancePosition[1]=0;
-    for(int i=MAX_PLAYERS;i<MAX_COMBATANTS;i++) {
-        if(goliathStates[i].count>0) explode_goliath_armor(i);
-        players[i].respawn_timer=9999; combatantLife[i]=LIFE_UNUSED;
-    }
     fp_capture();
 }
 
@@ -188,6 +193,7 @@ static void ff_wave_complete(void) {
     story_round_end(firefightWave,firefightRound);
     if(!firefightPractice && firefightRound<ff_rounds(firefightWave)) {
         firefightRound++;
+        intenseMusicWanted=firefightWave>=5;
         story_round_start(firefightWave,firefightRound);
         memset(ffRemaining,0,sizeof(ffRemaining));
         firefightWaveEnemiesTotal=0;
@@ -203,6 +209,7 @@ static void ff_wave_complete(void) {
         ffSpawnTimer=5;firefightWaveBannerTimer=5;
         return;
     }
+    intenseMusicWanted=false;
     enemyCleanupPending=true;
     if(firefightPractice) {
         if(practiceStep>=4) { firefightWaveState=FIREFIGHT_STATE_VICTORY; gameState=GAME_STATE_GAMEOVER; }

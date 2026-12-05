@@ -199,6 +199,15 @@ static void console_unlocks(void){
  debug_console_exec("wave 12");assert(fpUnlocked==(((1u<<FP_RULE_COUNT)-1)&~(1u<<fp_rule(PICKUP_IGLOO))));
  netTransport.role=NET_ROLE_CLIENT;debug_console_exec("wave 5");assert(firefightWave==12);netTransport.role=NET_ROLE_OFFLINE;
  fixture(1);debug_console_exec("wave 1");assert(!fpUnlocked);
+ init_firefight_bot_entity(MAX_PLAYERS,ENEMY_TYPE_SWARMER,INPUT_TYPE_BOT_EASY);
+ netTransport.role=NET_ROLE_CLIENT;debug_console_exec("nextround");
+ assert(firefightRound==1 && players[MAX_PLAYERS].respawn_timer==0);
+ netTransport.role=NET_ROLE_HOST;debug_console_exec("nextround");
+ assert(firefightRound==2 && firefightWave==1 && combatantLife[MAX_PLAYERS]==LIFE_UNUSED);
+ assert(players[MAX_PLAYERS].respawn_timer>0 && firefightEnemiesSpawned==0 && firefightWaveEnemiesRemaining>0);
+ netTransport.role=NET_ROLE_OFFLINE;debug_console_exec("nextround");assert(firefightRound==3);
+ debug_console_exec("nextround");assert(firefightWaveState==FIREFIGHT_STATE_LOOT && firefightWaveEnemiesRemaining==0);
+ debug_console_exec("nextround");assert(firefightWaveState==FIREFIGHT_STATE_LOOT && firefightRound==3);
  puts("Console skips: earlier-wave unlocks, cache claims, nextwave, checkpoint persistence, idempotence and host authority passed");
 }
 static void glass_visible_at_rest(void) {

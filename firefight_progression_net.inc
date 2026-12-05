@@ -15,7 +15,7 @@ static void fp_snapshot(int peer){
  net_write_f32(&w,firefightIntermissionTimer);net_write_f32(&w,fpRestartTimer);net_write_u32(&w,fpUnlocked);
  for(int i=0;i<MAX_PLAYERS;i++)for(int k=0;k<3;k++)net_write_u8(&w,personalRanks[i][k]);
  for(int i=0;i<MAX_PLAYERS;i++){net_write_u8(&w,combatantLife[i]);net_write_u8(&w,prepReady[i]);net_write_u8(&w,prepChoices[i]);net_write_u8(&w,prepMenuOpen[i]);net_write_f32(&w,reviveProgress[i]);net_write_u8(&w,reviveOwner[i]+1);}
- net_write_u8(&w,firefight_music_target(intenseMusicWanted));
+ net_write_u8(&w,firefight_music_target());
  fp_send(peer,&w,false);
  net_writer_init(&w,data,sizeof(data));net_write_header(&w,NET_MSG_FIREFIGHT,0,netTransport.session_id,netServerTick);net_write_u8(&w,5);
  net_write_u8(&w,fpCacheReady);if(fpCacheReady){eq_write_vec(&w,fpCacheOrigin);for(int n=0;n<FP_RULE_COUNT;n++)eq_write_vec(&w,fpCachePositions[n]);}fp_send(peer,&w,false);

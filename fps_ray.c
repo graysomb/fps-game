@@ -1922,7 +1922,7 @@ static int replicatedMusicWanted=-1;
 static float intenseMusicMix;
 static float musicNarrationGain=1.0f;
 static bool narration_playing(void);
-static bool firefight_music_target(bool previous);
+static bool firefight_music_target(void);
 static bool gameMusicReady = false;
 static bool gameMusicPlaying = false;
 
@@ -2416,13 +2416,12 @@ static bool gameplay_music_wanted(void)
 
 static void update_game_music(float dt)
 {
-    intenseMusicWanted=firefight_music_target(intenseMusicWanted);
     if (!gameMusicReady) return;
     if (ctLibrary.musicMuted || !gameplay_music_wanted()) {
         stop_game_music();
         return;
     }
-    bool intense=intenseMusicWanted && intenseMusic.ctxData;
+    bool intense=firefight_music_target() && intenseMusic.ctxData;
     float step=dt/1.5f;
     intenseMusicMix=intense?fminf(1,intenseMusicMix+step):fmaxf(0,intenseMusicMix-step);
     // Drop to 25% in 0.1 s and ease back to normal over 0.75 s.
@@ -10507,6 +10506,9 @@ static void kill_player(int player_index, int attacker_index,
             }
             if (firefightWaveEnemiesRemaining > 0) {
                 firefightWaveEnemiesRemaining--;
+                static const int quietAtRemaining[]={2,3,3,4};
+                if (firefightWaveEnemiesRemaining<=quietAtRemaining[clamp_active_players(fp_team_size())-1])
+                    intenseMusicWanted=false;
             }
             firefightKillsTotal++;
             combatantLife[player_index]=LIFE_UNUSED;
@@ -19953,19 +19955,12 @@ static void bot_apply_move(Player *bot, BotState *bs, Vector3 desired_dir, float
 #include "builder_towers.inc"
 #include "firefight_progression.inc"
 
-static bool firefight_music_target(bool previous)
+static bool firefight_music_target(void)
 {
-    if (gameMode!=GAME_MODE_FIREFIGHT || firefightPractice || enemyLab || equipmentLab ||
-        (gameState!=GAME_STATE_PLAYING && gameState!=GAME_STATE_PAUSED) ||
-        firefightWave<5 || firefightWaveState!=FIREFIGHT_STATE_ACTIVE) return false;
-    if (netTransport.role==NET_ROLE_CLIENT && replicatedMusicWanted>=0)
-        return replicatedMusicWanted!=0;
-    static const int enter[]={4,6,7,8},leave[]={2,3,3,4};
-    int squad=clamp_active_players(fp_team_size())-1;
-    int living=0;
-    for (int i=MAX_PLAYERS;i<MAX_COMBATANTS;i++)
-        if (combatantLife[i]==LIFE_ALIVE && players[i].respawn_timer<=0) living++;
-    return previous?living>leave[squad]:living>=enter[squad];
+    if (!fp_active() || firefightWaveState!=FIREFIGHT_STATE_ACTIVE ||
+        (gameState!=GAME_STATE_PLAYING && gameState!=GAME_STATE_PAUSED)) return false;
+    if (netTransport.role==NET_ROLE_CLIENT) return replicatedMusicWanted==1;
+    return intenseMusicWanted;
 }
 
 #include "shield_escort.inc"
@@ -21199,7 +21194,7 @@ static void debug_console_exec(const char *line)
         debug_console_print("give shield|glob|glock|dmr|gravity|igloo; cycle grenades: D-pad Down / Tab / ;");
         debug_console_print("help | controls | traplab | weaponlab | clear | god [on|off] | matter [n] | exposed");
         debug_console_print("kill | pos | tp x y z | players | particles | belief | smush");
-        debug_console_print("wave n | nextwave | lives n | armor | spawn swarmer|goliath|standard");
+        debug_console_print("wave n | nextwave | nextround | lives n | armor | spawn swarmer|goliath|standard");
         return;
     }
     if (strcmp(cmd, "clear") == 0) {
@@ -21294,6 +21289,28 @@ static void debug_console_exec(const char *line)
         fp_unlock_previous_waves(wave);
         start_firefight_wave(wave);
         debug_console_printf("started wave %d", firefightWave);
+        return;
+    }
+    if (strcmp(cmd, "nextround") == 0) {
+        if (netTransport.role == NET_ROLE_CLIENT) {
+            debug_console_print("nextround: host only");
+            return;
+        }
+        if (gameMode != GAME_MODE_FIREFIGHT || gameState != GAME_STATE_PLAYING ||
+            firefightWaveState != FIREFIGHT_STATE_ACTIVE || enemyLab || firefightPractice) {
+            debug_console_print("nextround: requires an active Firefight round");
+            return;
+        }
+        for (int i=MAX_PLAYERS; i<activePlayers; ++i) {
+            if (combatantLife[i]==LIFE_ALIVE) fp_death(i,players[i].pos);
+        }
+        ff_clear_enemy_roster();
+        firefightWaveEnemiesRemaining=0;
+        story_reset();
+        ff_wave_complete();
+        if (firefightWaveState==FIREFIGHT_STATE_ACTIVE)
+            debug_console_printf("started wave %d round %d",firefightWave,firefightRound);
+        else debug_console_printf("completed wave %d",firefightWave);
         return;
     }
     if (strcmp(cmd, "nextwave") == 0) {

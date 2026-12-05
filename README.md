@@ -325,6 +325,8 @@ copy or replace the selected gun. Cache stands persist and require interaction;
 they never automatically collect or convert duplicate guns to Matter. Unlocks are
 shared by the team, survive Continue/checkpoint restoration, and reset on New Game.
 Wave-start disk saves give restored ground drops a fresh 60-second timer.
+Use `nextround` in the in-game console to finish the current Firefight round. On the final round it completes the wave. In LAN play, the host runs the command.
+
 Console `wave n` and `nextwave` also unlock equipment introduced in earlier waves
 for the shared cache; equipment introduced in the selected wave still needs collecting.
 
