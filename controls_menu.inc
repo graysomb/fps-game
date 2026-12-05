@@ -13,6 +13,7 @@ enum {
     CT_PROFILE_SEAT,
     CT_PROFILE_ASSIGNMENT,
     CT_PROFILE_FOV,
+    CT_PROFILE_MUSIC,
     CT_PROFILE_CREATE,
     CT_PROFILE_DUPLICATE,
     CT_PROFILE_RENAME,
@@ -118,6 +119,7 @@ static bool ct_menu_frame(void){
         if (ctRow == CT_PROFILE_ASSIGNMENT && (horizontal || confirm)) {
             ctDraft.assigned[ctEditSeat] = (ctDraft.assigned[ctEditSeat] + (horizontal ? horizontal : 1) + ctDraft.count) % ctDraft.count;
         }
+        if (ctRow == CT_PROFILE_MUSIC && (horizontal || confirm)) ctDraft.musicMuted = !ctDraft.musicMuted;
         if (ctRow == CT_PROFILE_FOV) {
             if (click && CheckCollisionPointRec(mouse, fovDecrease)) horizontal = -1;
             if (click && CheckCollisionPointRec(mouse, fovIncrease)) horizontal = 1;
@@ -157,6 +159,7 @@ static bool ct_menu_frame(void){
                 case CT_PROFILE_SEAT: label = TextFormat("Local player: %d", ctEditSeat + 1); break;
                 case CT_PROFILE_ASSIGNMENT: label = TextFormat("Assigned profile: %s", p->name); break;
                 case CT_PROFILE_FOV: label = TextFormat("Vertical FOV: %d°", p->verticalFov); break;
+                case CT_PROFILE_MUSIC: label = ctDraft.musicMuted ? "Music: Off" : "Music: On"; break;
                 case CT_PROFILE_CREATE: label = "Create profile"; break;
                 case CT_PROFILE_DUPLICATE: label = "Duplicate profile"; break;
                 case CT_PROFILE_RENAME: label = "Rename profile"; break;

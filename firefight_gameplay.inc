@@ -1,6 +1,7 @@
 /* Firefight orchestration; included after enemy initialization. */
 static int ffRemaining[FF_TYPE_COUNT], ffSpawnOrdinal;
 static float ffSpawnTimer, ffCleanupTimer;
+static const float ffPostNarrationDelay = 1.0f;
 static int ffEntrance, ffEntrancePosition[2];
 static float ff_build_cost(int i){(void)i;return MATTER_BUILD_COST;}
 static int ff_upgrade_choice(int i,int choice,int direction){
@@ -311,6 +312,8 @@ static void update_firefight_logic(float dt) {
     if(firefightPractice && practiceStep==0) return;
     ffCleanupTimer+=dt;
     ffSpawnTimer-=dt;
+    if(firefightEnemiesSpawned==0 && story_enabled() && story_busy())
+        ffSpawnTimer=fmaxf(ffSpawnTimer,ffPostNarrationDelay);
     if(ffSpawnTimer>0) return;
     int living=0,goliaths=0,specialists=0,slot=-1;
     for(int i=MAX_PLAYERS;i<MAX_COMBATANTS;i++) {

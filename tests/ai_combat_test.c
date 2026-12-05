@@ -39,8 +39,16 @@ static void swarmer_checks(void) {
     arena(INPUT_TYPE_BOT_EASY);firefightWave=2;firefightWaveEnemiesRemaining=999;
     players[0].matter=100;players[0].isExposed=false;players[0].invuln_timer=0;
     for(int hit=1;hit<=5;hit++) {
-        enemy_lab_spawn(4,ENEMY_TYPE_SWARMER,players[0].pos);
+        Vector3 feet=players[0].pos;
+        feet.y-=BASE_EYE_HEIGHT;
+        feet.y+=PLAYER_SIZE*.25f;
+        feet.x+=CHARACTER_HALF_WIDTH;
+        enemy_lab_spawn(4,ENEMY_TYPE_SWARMER,feet);
         players[4].invuln_timer=0;players[4].contactDamageTimer=0;
+        players[4].pos.x+=1.0f;
+        update_enemy_contact_damage(.1f);
+        assert(players[4].respawn_timer<=0);
+        players[4].pos=feet;
         update_enemy_contact_damage(.1f);
         assert(players[4].respawn_timer>0);
         if(hit<=4){assert(players[0].matter==100-25*hit);assert(players[0].respawn_timer<=0);}

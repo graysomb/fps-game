@@ -75,7 +75,7 @@ typedef enum {CT_ACTIONS(CT_ENUM) CT_COUNT} CtAction;
 typedef struct {int kind,code,mods;} CtBinding;
 typedef struct {float x,y,zoom,accel,brake,inner,outer,curve,trigger,assist,smooth,moveInner,moveOuter;int invertX,invertY,direct,swap;} CtTuning;
 typedef struct {char name[CT_NAME];CtBinding bindings[3][CT_COUNT][2];CtTuning tuning[3];int aimToggle[3],tetherToggle[3],combined[3],layout,verticalFov;} CtProfile;
-typedef struct {int version,count,assigned[4];CtProfile profiles[CT_PROFILES];} CtLibrary;
+typedef struct {int version,count,assigned[4];bool musicMuted;CtProfile profiles[CT_PROFILES];} CtLibrary;
 typedef struct {bool down,pressed,released;} CtActionState;
 static CtLibrary ctLibrary;
 static bool ctReady,ctMenuOpen,ctPauseOpened;

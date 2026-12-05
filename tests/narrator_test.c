@@ -208,6 +208,31 @@ static void story_script(void) {
     enemyLab=false;
 }
 
+static void round_spawn_timing(void) {
+    gameMode=GAME_MODE_FIREFIGHT;
+    gameState=GAME_STATE_PLAYING;
+    firefightHumans=multiplayerActivePlayers=1;
+    ResetGame();
+    for(int round=1;round<=2;round++) {
+        if(round==2)ff_wave_complete();
+        story_frame();
+        assert(story_busy());
+        update_firefight_logic(6);
+        assert(firefightEnemiesSpawned==0);
+        double timeout=GetTime()+60;
+        while(story_busy() && GetTime()<timeout) {
+            story_frame();
+            if(story_busy())update_firefight_logic(.05f);
+            WaitTime(.01);
+        }
+        assert(!story_busy());
+        update_firefight_logic(.9f);
+        assert(firefightEnemiesSpawned==0);
+        update_firefight_logic(.11f);
+        assert(firefightEnemiesSpawned>0);
+    }
+}
+
 int main(void) {
     SetConfigFlags(FLAG_WINDOW_HIDDEN);
     InitWindow(320,240,"Announcer regression");
@@ -231,6 +256,7 @@ int main(void) {
     caption_rendering(320,180);
     caption_rendering(960,540);
     story_script();
+    round_spawn_timing();
     shutdown_sfx();
     CloseWindow();
     puts("Firefight narrator script, captions, Golem audio, streaks and LAN playback passed");

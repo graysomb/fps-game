@@ -1920,6 +1920,8 @@ static Music gameMusic, intenseMusic;
 static bool intenseMusicPlaying, originalMusicPaused, intenseMusicWanted;
 static int replicatedMusicWanted=-1;
 static float intenseMusicMix;
+static float musicNarrationGain=1.0f;
+static bool narration_playing(void);
 static bool firefight_music_target(bool previous);
 static bool gameMusicReady = false;
 static bool gameMusicPlaying = false;
@@ -2390,6 +2392,7 @@ static void stop_game_music(void)
     if (intenseMusicPlaying) StopMusicStream(intenseMusic);
     gameMusicPlaying=originalMusicPaused=intenseMusicPlaying=false;
     intenseMusicMix=0;
+    musicNarrationGain=1.0f;
 }
 
 static void shutdown_game_music(void)
@@ -2415,14 +2418,18 @@ static void update_game_music(float dt)
 {
     intenseMusicWanted=firefight_music_target(intenseMusicWanted);
     if (!gameMusicReady) return;
-    if (!gameplay_music_wanted()) {
+    if (ctLibrary.musicMuted || !gameplay_music_wanted()) {
         stop_game_music();
         return;
     }
     bool intense=intenseMusicWanted && intenseMusic.ctxData;
     float step=dt/1.5f;
     intenseMusicMix=intense?fminf(1,intenseMusicMix+step):fmaxf(0,intenseMusicMix-step);
-    SetMusicVolume(gameMusic,.45f*(1-intenseMusicMix));
+    // Drop to 25% in 0.1 s and ease back to normal over 0.75 s.
+    if (narration_playing()) musicNarrationGain=fmaxf(.25f,musicNarrationGain-7.5f*dt);
+    else musicNarrationGain=fminf(1.0f,musicNarrationGain+dt);
+    float volume=.45f*musicNarrationGain;
+    SetMusicVolume(gameMusic,volume*(1-intenseMusicMix));
     if (!gameMusicPlaying) {
         PlayMusicStream(gameMusic);
         gameMusicPlaying=true;
@@ -2436,7 +2443,7 @@ static void update_game_music(float dt)
     }
     if (!originalMusicPaused) UpdateMusicStream(gameMusic);
     if (intenseMusicMix>0) {
-        SetMusicVolume(intenseMusic,.45f*intenseMusicMix);
+        SetMusicVolume(intenseMusic,volume*intenseMusicMix);
         if (!intenseMusicPlaying) PlayMusicStream(intenseMusic);
         intenseMusicPlaying=true;
         UpdateMusicStream(intenseMusic);
@@ -22202,7 +22209,12 @@ static void update_enemy_contact_damage(float dt) {
 
                 Vector3 diff = world_delta(victim->pos, bot->pos);
                 float distSq = v_dot(diff, diff);
-                if (distSq <= contactRadius * contactRadius) {
+                bool inReach = distSq <= contactRadius * contactRadius;
+                if (bot->enemyType == ENEMY_TYPE_SWARMER && player_uses_rat(j)) {
+                    Vector3 center = world_image(bot->pos, victim->pos);
+                    inReach = CheckCollisionBoxSphere(combatant_bounds(j, PLAYER_SIZE*.5f), center, contactRadius);
+                }
+                if (inReach) {
                     float dist = sqrtf(distSq);
                     Vector3 knockDir = (dist > 1e-4f) ? v_mul(diff, 1.0f / dist) : (Vector3){ 0.0f, 0.5f, 1.0f };
                     knockDir.y = fmaxf(knockDir.y, 0.35f);
@@ -22372,9 +22384,9 @@ int main(int argc, char **argv) {
         macos_gamepad_poll();
 #endif
         ct_frame(GetFrameTime());
-        update_game_music(GetFrameTime());
         narrator_update();
         story_frame();
+        update_game_music(GetFrameTime());
         structural_audio_update();
         lab_update_audio();
         update_exposed_audio();
@@ -23628,6 +23640,13 @@ int main(int argc, char **argv) {
                     DrawText(TextFormat("Winning Score: %d (Press [ / ])", winningScore), 100, startY + spacing*6, 20, DARKGRAY);
                     DrawText(TextFormat("Drone Intro: %s (Press D)", droneIntroEnabled ? "ON" : "OFF"), 100, startY + spacing*7, 20, DARKGRAY);
 
+                    Rectangle musicButton = {100, startY + spacing * 8, 210, 30};
+                    bool toggleMusic = DrawMenuButton(musicButton, ctLibrary.musicMuted ? "Music: Off (T)" : "Music: On (T)",
+                                                      18, false, LIGHTGRAY, GRAY, BLACK);
+                    if (toggleMusic || IsKeyPressed(KEY_T)) {
+                        ctLibrary.musicMuted = !ctLibrary.musicMuted;
+                        if (!ct_save_file("controls.cfg", &ctLibrary)) ctLibrary.musicMuted = !ctLibrary.musicMuted;
+                    }
                     int controlsY = startY + spacing * 9;
                     int controlsSize = 18;
                     int controlsSpacing = 24;

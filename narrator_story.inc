@@ -18,6 +18,15 @@ static struct {
     int bossIndex;
 } story;
 
+static bool narration_playing(void) {
+    if(story.sound.frameCount && sfxEnabled && IsSoundPlaying(story.sound))return true;
+    for(int i=0;i<NARRATOR_COUNT;i++) {
+        Sound sound=narrator.clips[i].sound;
+        if(sound.frameCount && IsSoundPlaying(sound))return true;
+    }
+    return false;
+}
+
 static bool story_enabled(void) {
     return gameMode==GAME_MODE_FIREFIGHT && !firefightPractice && !enemyLab;
 }

@@ -44,13 +44,13 @@ static void persistence(void){
     fputs("CONTROLS 1 1\nSEATS 0 0 0 0\nPROFILE 0 0\nNAME Legacy\nTUNE 1 x 2\nENDPROFILE\nEND\n", f);
     fclose(f);
     assert(ct_read_file("legacy.cfg", &b));
-    assert(b.profiles[0].verticalFov == 60 && b.profiles[0].tuning[1].x == 2);
+    assert(!b.musicMuted && b.profiles[0].verticalFov == 60 && b.profiles[0].tuning[1].x == 2);
     f = fopen("bad-fov.cfg", "w");
     assert(f);
     fputs("CONTROLS 1 1\nSEATS 0 0 0 0\nPROFILE 0 0\nNAME Invalid FOV\nFOV 95\nENDPROFILE\nEND\n", f);
     fclose(f);
     assert(!ct_read_file("bad-fov.cfg", &b));
-    assert(b.profiles[0].verticalFov == 60 && b.profiles[0].tuning[1].x == 2);
+    assert(!b.musicMuted && b.profiles[0].verticalFov == 60 && b.profiles[0].tuning[1].x == 2);
     puts("Profiles: round trip, migration, invalid input and atomic save failure PASS");
 }
 static void actions(void){
@@ -219,6 +219,8 @@ static void menus(void){
     fixture();gameState=GAME_STATE_PAUSED;ctPauseOpened=true;couchSelection=0;tp[KEY_PAUSE]=true;couch_frame();assert(gameState==GAME_STATE_PAUSED);tp[KEY_PAUSE]=true;couch_frame();assert(gameState==GAME_STATE_PLAYING);neutral();
     ct_open();CtLibrary saved=ctLibrary;ctDraft.profiles[0].tuning[1].x=3;ct_close(false);assert(!memcmp(&saved,&ctLibrary,sizeof(saved)));
     ct_open();ct_edit_profile()->verticalFov=75;ctNameAction=1;strcpy(ctNameBuffer,"My layout");ct_name_finish();assert(ctDraft.count==5&&!strcmp(ct_edit_profile()->name,"My layout")&&ct_edit_profile()->verticalFov==75);
+    ctTab=0;ctRow=CT_PROFILE_MUSIC;tp[KEY_ENTER]=true;ct_menu_frame();neutral();
+    assert(ctDraft.musicMuted && !ctLibrary.musicMuted);
     ctTab=1;ctDevice=0;ctCapture=CT_FIRE;ctBindingSlot=0;ctCandidate=ct_edit_profile()->bindings[0][CT_JUMP][0];ctConflict=ct_conflict(ct_edit_profile(),CT_FIRE,ctCandidate);assert(ctConflict==CT_JUMP);CtBinding old=ct_edit_profile()->bindings[0][CT_FIRE][0];ct_assign_binding(0);assert(ct_equal_binding(ct_edit_profile()->bindings[0][CT_JUMP][0],old));
     ct_close(true);CtLibrary loaded;assert(ct_read_file("controls.cfg",&loaded));assert(!memcmp(&loaded,&ctLibrary,sizeof(loaded)));
     ct_open();couchMenuDevice=3;ctDevice=2;ctCapture=CT_JUMP;ctCaptureArmed=true;pp[3][GAMEPAD_BUTTON_RIGHT_FACE_RIGHT]=pb[3][GAMEPAD_BUTTON_RIGHT_FACE_RIGHT]=true;ct_frame(.016f);ct_menu_frame();assert(ctCapture<0);neutral();ct_close(false);

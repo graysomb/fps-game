@@ -55,6 +55,7 @@ static bool ct_save_file(const char *path,const CtLibrary *l){
     if(!ct_validate(l)){snprintf(ctError,sizeof(ctError),"Invalid control settings");return false;}
     char tmp[600];if(snprintf(tmp,sizeof(tmp),"%s.tmp",path)>=(int)sizeof(tmp))return false;FILE *f=fopen(tmp,"w");if(!f){snprintf(ctError,sizeof(ctError),"Cannot write %s",path);return false;}
     fprintf(f,"CONTROLS 1 %d\nSEATS %d %d %d %d\n",l->count,l->assigned[0],l->assigned[1],l->assigned[2],l->assigned[3]);
+    if(l->musicMuted) fputs("MUSIC OFF\n",f);
     for(int i=0;i<l->count;i++){const CtProfile *p=&l->profiles[i];fprintf(f,"PROFILE %d %d\nNAME %s\n",i,p->layout,p->name);
         if (p->verticalFov != CT_FOV_DEFAULT) fprintf(f, "FOV %d\n", p->verticalFov);
         for(int d=0;d<3;d++){CtTuning t=p->tuning[d];fprintf(f,"OPTIONS %d %d %d %d %d %d %d %d\n",d,p->aimToggle[d],p->tetherToggle[d],p->combined[d],t.invertX,t.invertY,t.direct,t.swap);
@@ -78,6 +79,7 @@ static bool ct_read_file(const char *path,CtLibrary *out){
         if(!strchr(line,'\n')&&!feof(f)){ok=false;break;}line[strcspn(line,"\r\n")]=0;
         if(!strcmp(line,"END")){end=true;break;}
         int d,a,b,c,e,g,h;float value;
+        if(profile<0 && !strcmp(line,"MUSIC OFF")){l->musicMuted=true;continue;}
         if(!strncmp(line,"SEATS ",6)){ok=sscanf(line+6,"%d %d %d %d",&l->assigned[0],&l->assigned[1],&l->assigned[2],&l->assigned[3])==4;continue;}
         if(!strncmp(line,"PROFILE ",8)){ok=sscanf(line+8,"%d %d",&a,&b)==2&&a==seen&&a<count&&b>=0&&b<2;if(ok){profile=a;ct_default_profile(&l->profiles[a],b,"Imported");seen++;}continue;}
         if(!strcmp(line,"ENDPROFILE")){profile=-1;continue;}if(profile<0){ok=false;break;}CtProfile *p=&l->profiles[profile];

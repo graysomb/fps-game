@@ -61,7 +61,7 @@ static bool ffend_start_movie(void){
     }
     for(int i=0;i<ffend.humans;i++)townPlayerColors[i]=ffend.colors[i];
     duck_renderer_init(NULL);
-    if(IsAudioDeviceReady()){
+    if(!ctLibrary.musicMuted && IsAudioDeviceReady()){
         ffend.music=LoadMusicStream(TOWN_MUSIC_PATH);
         if(IsMusicValid(ffend.music)){ffend.music.looping=false;SetMusicVolume(ffend.music,.75f);PlayMusicStream(ffend.music);}
     }

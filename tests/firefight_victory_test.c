@@ -35,13 +35,15 @@ int main(void){
  for(int i=0;i<12;i++)frame(.25f);assert(ffend.phase==FFEND_RESULTS);frame(.016f);
  frame(.016f);assert(ffend.runSeconds==1234);screenshot("artifacts/victory-town/in-game-results.png");
  players[0].kills=999;assert(ffend.playerKills[0]==10);
- pressed=KEY_ENTER;frame(.016f);assert(ffend.phase==FFEND_EPILOGUE&&town.ready);
+ ctLibrary.musicMuted=true;
+ pressed=KEY_ENTER;frame(.016f);assert(ffend.phase==FFEND_EPILOGUE&&town.ready&&!IsMusicValid(ffend.music));
  assert(voxel_count==count&&memcmp(&before,&voxels[0],sizeof(before))==0&&activePlayers==originalInputs);
  for(int i=0;i<4;i++)assert(ColorToInt(townPlayerColors[i])==ColorToInt(ffend.colors[i]));
  frame(.016f);frame(.016f);screenshot("artifacts/victory-town/in-game-epilogue.png");
  held=KEY_ESCAPE;for(int i=0;i<6;i++)frame(.2f);held=0;
  assert(ffend.phase==FFEND_RESULTS&&!town.ready&&!ffend.scenes[0].id&&!IsMusicValid(ffend.music));
  assert(gameState==GAME_STATE_GAMEOVER&&firefightScore==456&&ffend.playerKills[0]==10);
+ ctLibrary.musicMuted=false;
  /* Controller replay, and a tap must not skip. */
  pad=0;padPressed=GAMEPAD_BUTTON_RIGHT_FACE_DOWN;frame(.016f);assert(ffend.phase==FFEND_EPILOGUE);
  padHeld=GAMEPAD_BUTTON_RIGHT_FACE_RIGHT;frame(.1f);padHeld=0;frame(.1f);assert(ffend.phase==FFEND_EPILOGUE&&ffend.skip==0);
