@@ -61,6 +61,7 @@ static bool fp_receive(NetMessageType type,NetReader *r,uint32_t tick){
  if(type==NET_MSG_FIREFIGHT_RESET){
   if(netTransport.role!=NET_ROLE_CLIENT)return true;uint32_t generation=net_read_u32(r),session=net_read_u32(r);
   if(r->failed || generation<=fpGeneration || !session)return true;
+  story_reset();
   netTransport.session_id=session;fpGeneration=generation;fpCount=0;fpUnlocked=0;fpCacheReady=false;fpReceivedRevision=fpStateTick=0;memset(fpActorTick,0,sizeof(fpActorTick));
   free(fpIncoming);fpIncoming=NULL;fpIncomingNext=fpIncomingCount=0;fpBannerRead=fpBannerWrite=0;fpBannerTimer=0;
   memset(netPredictionCount,0,sizeof(netPredictionCount));memset(netPredictionHead,0,sizeof(netPredictionHead));

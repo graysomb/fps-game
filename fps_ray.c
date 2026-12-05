@@ -2411,6 +2411,7 @@ static void update_game_music(void)
     }
 }
 
+#include "narrator_story.h"
 #include "narrator_audio.inc"
 #include "structural_audio.inc"
 #include "weapon_audio.inc"
@@ -8624,7 +8625,7 @@ static void narrator_credit(int attacker,int victim) {
     if(chain->streak==5)cue=NARRATOR_RAMPAGE;
     if(chain->streak==10)cue=NARRATOR_UNSTOPPABLE;
     if(cue!=NARRATOR_COUNT) {
-        narrator_play(cue);
+        narrator_announce(cue);
         clarity_net_event((ClarityEffect){.kind=CLARITY_NARRATOR,.type=cue,.attacker=attacker,.id=clarityNextId++});
     }
     chain->last=clarityClock;
@@ -9570,6 +9571,9 @@ static void ResetCreative(void) {
 }
 
 static void ResetGame(void) {
+    story_reset();
+    if(!fpRestoring)storyPickupSeen=false;
+    narratorCaptionUntil=0;
     memset(narratorChains,0,sizeof narratorChains);
     ffend_reset();
     ducks_reset();
@@ -19714,6 +19718,7 @@ static void bot_apply_move(Player *bot, BotState *bs, Vector3 desired_dir, float
 #include "duck_gameplay.inc"
 #include "combat_ui.inc"
 #include "equipment.inc"
+#include "narrator_story.inc"
 #include "shield_regeneration.inc"
 #include "builder_towers.inc"
 #include "firefight_progression.inc"
@@ -20500,6 +20505,7 @@ static void net_on_receive(NetTransport *transport, int peer_slot, uint8_t chann
     }
     if (transport->role != NET_ROLE_CLIENT) return;
     if (header.type == NET_MSG_WELCOME) {
+        story_reset();
         structural_network_reset();
         structural_audio_stop();
         ducks_reset();
@@ -20899,14 +20905,25 @@ static void debug_console_exec(const char *line)
         char *cue=strtok(NULL," \t");
         if(action && cue && !strcmp(action,"preview")) {
             for(int i=0;i<NARRATOR_COUNT;i++)if(!strcmp(cue,narratorKeys[i])) {
-                narrator_play(i);
+                narrator_announce(i);
                 if(narrator.started)debug_console_print("Rendering announcer voice...");
                 else if(narrator.clips[i].sound.frameCount)debug_console_printf("Preview: %s",cue);
                 else debug_console_print("Announcer voice unavailable");
                 return;
             }
         }
-        debug_console_print("narrator preview multi_kill|rampage|unstoppable");
+        if(action && cue && !strcmp(action,"preview")) {
+            const char *pitch=strtok(NULL," \t");
+            int level=!pitch?0:!strcmp(pitch,"2")?1:!strcmp(pitch,"4")?2:!strcmp(pitch,"0")?0:-1;
+            for(int i=0;level>=0 && i<STORY_COUNT;i++)if(!strcmp(cue,storyKeys[i])) {
+                story_reset();
+                story.preview=true;
+                story_queue(i,level);
+                debug_console_printf("Preview: %s (+%d semitones)",cue,level*2);
+                return;
+            }
+        }
+        debug_console_print("narrator preview <catalog key> [0|2|4]");
         return;
     }
     if (!strcmp(cmd,"weaponaudio")) {
@@ -21492,6 +21509,10 @@ static void render_gameplay_view(RenderTexture2D *screens,
                 if(aimStates[i].blend<.02f)DrawLine(cx - cross, cy, cx + cross, cy, cross_color);
                 if(aimStates[i].blend<.02f)DrawLine(cx, cy - cross, cx, cy + cross, cross_color);
             }
+            if(gameMode==GAME_MODE_FIREFIGHT && gameState==GAME_STATE_PLAYING && !creative_mode && !enemyLab) {
+                narrator_draw_caption(view_w,view_h);
+            }
+            if(gameState==GAME_STATE_PLAYING)story_draw(view_w,view_h);
         EndTextureMode();
     }
 
@@ -22105,6 +22126,7 @@ int main(int argc, char **argv) {
         ct_frame(GetFrameTime());
         update_game_music();
         narrator_update();
+        story_frame();
         structural_audio_update();
         lab_update_audio();
         update_exposed_audio();

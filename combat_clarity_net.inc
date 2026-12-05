@@ -1,8 +1,8 @@
 /* Fixed two-part snapshots fit the existing 1100-byte transport budget. */
-static uint32_t claritySnapshotSequence,clarityReceiveSequence,clarityPendingSequence,clarityLastEvent;
+static uint32_t claritySnapshotSequence,clarityReceiveSequence,clarityPendingSequence,clarityLastEvent,clarityLastStory;
 static unsigned clarityReceiveMask;
 static GrenadeState clarityPending[CLARITY_GRENADES];
-static void clarity_net_reset(void){clarityReceiveSequence=clarityPendingSequence=clarityLastEvent=0;clarityReceiveMask=0;}
+static void clarity_net_reset(void){clarityReceiveSequence=clarityPendingSequence=clarityLastEvent=clarityLastStory=0;clarityReceiveMask=0;}
 static void clarity_net_snapshot(int peer) {
     if(netTransport.role!=NET_ROLE_HOST)return;
     uint32_t sequence=++claritySnapshotSequence;
@@ -19,13 +19,16 @@ static void clarity_net_event(ClarityEffect e) {
     uint8_t packet[80];NetWriter w;net_writer_init(&w,packet,sizeof(packet));net_write_header(&w,NET_MSG_GAME_EVENT,0,netTransport.session_id,netServerTick);
     net_write_u32(&w,e.id);net_write_u8(&w,e.kind);net_write_u8(&w,e.type);net_write_u8(&w,e.attacker<0?255:e.attacker);
     net_write_f32(&w,e.pos.x);net_write_f32(&w,e.pos.y);net_write_f32(&w,e.pos.z);net_write_f32(&w,e.yaw);
-    net_transport_broadcast(&netTransport,FPS_NET_CHANNEL_CONTROL,packet,w.length,true);
+    // Order story cues after world/reset packets carrying the new session.
+    int channel=e.kind==CLARITY_STORY?FPS_NET_CHANNEL_WORLD:FPS_NET_CHANNEL_CONTROL;
+    net_transport_broadcast(&netTransport,channel,packet,w.length,true);
 }
 static bool clarity_net_receive(NetMessageType type,NetReader *r,uint32_t tick) {
     (void)tick;
     if(type==NET_MSG_GAME_EVENT){ClarityEffect e={0};e.id=net_read_u32(r);e.kind=net_read_u8(r);e.type=net_read_u8(r);int owner=net_read_u8(r);e.attacker=owner==255?-1:owner;
         e.pos=(Vector3){net_read_f32(r),net_read_f32(r),net_read_f32(r)};e.yaw=net_read_f32(r);
-        if(!r->failed && e.id>clarityLastEvent && (e.kind>=1 && e.kind<=CLARITY_NARRATOR) && e.type<(e.kind==CLARITY_WEAPON_SOUND ? LAB_VARIANTS*LAB_VOICE_COUNT : e.kind==CLARITY_NARRATOR ? NARRATOR_COUNT : ENEMY_TYPE_COUNT) && v_isfinite(e.pos) && isfinite(e.yaw) && (owner==255 || owner<MAX_COMBATANTS)){clarityLastEvent=e.id;clarity_effect(e,false);}return true;}
+        uint32_t *last=e.kind==CLARITY_STORY?&clarityLastStory:&clarityLastEvent;
+        if(!r->failed && e.id>*last && (e.kind>=1 && e.kind<=CLARITY_STORY) && e.type<(e.kind==CLARITY_WEAPON_SOUND ? LAB_VARIANTS*LAB_VOICE_COUNT : e.kind==CLARITY_STORY ? STORY_COUNT*3 : e.kind==CLARITY_NARRATOR ? NARRATOR_COUNT : ENEMY_TYPE_COUNT) && v_isfinite(e.pos) && isfinite(e.yaw) && (owner==255 || owner<MAX_COMBATANTS)){*last=e.id;clarity_effect(e,false);}return true;}
     if(type!=NET_MSG_GRENADES)return false;
     uint32_t sequence=net_read_u32(r);int part=net_read_u8(r);GrenadeState incoming[16]={0};
     if(part>1 || sequence<=clarityReceiveSequence || sequence<clarityPendingSequence)return true;

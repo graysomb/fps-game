@@ -1,5 +1,5 @@
 /* Versioned, pointer-free wave saves. Never serialize Player/Equipment runtime state. */
-#define FP_SAVE_VERSION 2u
+#define FP_SAVE_VERSION 3u
 #define FP_SAVE_MAX_ITEMS 100000u
 #define FP_SAVE_MAX_WAVE 100000
 /* Fixed-width fields keep CPU/GPU builds compatible. Bump the version on schema changes. */
@@ -15,6 +15,7 @@ typedef struct {
     int32_t templeStage,megalithStage,megalithType,hyperStage,forerunnerStage,forerunnerType,sanctumSteps,sanctumTopology;
     FpSavedPlayer player[MAX_PLAYERS];
     uint32_t ranks[MAX_PLAYERS][3];
+    uint32_t narratorPickup;
 } FpSavedRun;
 typedef struct {uint32_t id;int32_t type,owner,slot;float x,y,z;} FpSavedItem;
 static int fpSaveWave=-1,fpSaveHumans;
@@ -46,7 +47,7 @@ static uint32_t fp_save_hash(uint32_t hash,const void *data,size_t size) {
     return hash;
 }
 static bool fp_save_valid(const FpSavedRun *s) {
-    if(s->version!=FP_SAVE_VERSION || s->size!=sizeof(*s) || s->count>FP_SAVE_MAX_ITEMS ||
+    if(s->narratorPickup>1 || s->version!=FP_SAVE_VERSION || s->size!=sizeof(*s) || s->count>FP_SAVE_MAX_ITEMS ||
        s->wave<1 || s->wave>FP_SAVE_MAX_WAVE || s->humans<1 || s->humans>MAX_PLAYERS ||
        s->world<0 || s->world>=WORLD_TYPE_COUNT || s->pendingCount<0 || s->pendingCount>8 ||
        s->lives<0 || s->lives>FP_SAVE_MAX_WAVE || s->score<0 || s->kills<0 ||
@@ -93,9 +94,13 @@ static bool fp_save_read(FpSavedRun *s,FfItem **items) {
             s->ranks[i][UPGRADE_SPEED]=s->upgrades[2];
         }
         s->version=FP_SAVE_VERSION;s->size=sizeof(*s);
-    }else if(ok && s->version==FP_SAVE_VERSION){
+    }else if(ok && ((s->version==2 && s->size==offsetof(FpSavedRun,narratorPickup)) || (s->version==FP_SAVE_VERSION && s->size==sizeof(*s)))){
         ok=fread(s->ranks,sizeof(s->ranks),1,f)==1;
         hash=fp_save_hash(hash,s->ranks,sizeof(s->ranks));
+        if(s->version==FP_SAVE_VERSION){
+            ok=ok && fread(&s->narratorPickup,sizeof(s->narratorPickup),1,f)==1;
+            hash=fp_save_hash(hash,&s->narratorPickup,sizeof(s->narratorPickup));
+        } else {s->version=FP_SAVE_VERSION;s->size=sizeof(*s);}
     }else ok=false;
     ok=ok && fp_save_valid(s);
     FfItem *copy=ok && s->count?calloc(s->count,sizeof(*copy)):NULL;
@@ -130,6 +135,7 @@ static void fp_save_write(void) {
         .customMap=useCustomMap,.mapSlot=creativeMapSlot,.templeStage=templeTargetStage,.megalithStage=megalithTargetStage,
         .megalithType=megalithArchetype,.hyperStage=hyperTargetStage,.forerunnerStage=forerunnerTargetStage,
         .forerunnerType=forerunnerArchetype,.sanctumSteps=sanctumGrowthSteps,.sanctumTopology=sanctumTopologyMode};
+    s.narratorPickup=storyPickupSeen;
     memcpy(s.remaining,c->remaining,sizeof(s.remaining));memcpy(s.pending,c->pending,sizeof(s.pending));memcpy(s.ranks,c->upgrades,sizeof(s.ranks));
     for(int i=0;i<s.humans;i++) {
         Player *p=&c->humans[i];Equipment *e=&c->equipment[i];
@@ -201,6 +207,7 @@ static bool fp_save_continue(void) {
         fpCheckpoint.selected[i]=p->selected;fpCheckpoint.revives[i]=p->revives;
         multiplayerPlayerInput[i]=p->input;localSeats[i].device=p->device;
     }
+    storyPickupSeen=s.narratorPickup!=0;
     fpSaveEnabled=true;fp_restore();fpSaveError=NULL;fpSaveWave=s.wave;fpSaveHumans=s.humans;
     return true;
 }
