@@ -1387,6 +1387,7 @@ static int gpu_physics_steps(float dt, int fixed_steps) {
             return 0;
         }
     }
+    structural_begin(gpuPhysics.compact_to_voxel, gpuPhysics.dynamic_voxel_count);
     float sub_dt = dt / (float)PBD_SUBSTEPS;
 #if defined(__APPLE__) && defined(FPS_GPU_METAL)
     if(goActive && !goCombatDead){
@@ -1445,6 +1446,7 @@ static int gpu_physics_steps(float dt, int fixed_steps) {
         gpu_set_step_failure(PHYSICS_GPU_FAILURE_VALIDATION, "GPU readback or state validation failed");
         return 0;
     }
+    structural_end(dt * fixed_steps);
     return fixed_steps;
 }
 

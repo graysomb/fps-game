@@ -15,6 +15,8 @@ bin_dir="$build_root/bin"
 raylib33="$build_root/raylib-gl33"
 raylib43="$build_root/raylib-gl43"
 mkdir -p "$bin_dir"
+cargo build --locked --release --manifest-path "$project_root/narrator/Cargo.toml" --target-dir "$build_root/narrator"
+cp "$build_root/narrator/release/libfps_narrator.so" "$bin_dir/"
 
 if [ ! -d "$raylib33/src" ]; then
     mkdir -p "$raylib33"

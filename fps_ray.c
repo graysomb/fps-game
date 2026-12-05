@@ -1916,7 +1916,11 @@ static const float PARTICLE_DEBUG_MARKER_RADIUS = 0.6f;
 static const float PARTICLE_DEBUG_MAX_SPEED = 20.0f;
 static bool debugLogGlueClusters = false;
 static bool sfxEnabled = true;
-static Music gameMusic;
+static Music gameMusic, intenseMusic;
+static bool intenseMusicPlaying, originalMusicPaused, intenseMusicWanted;
+static int replicatedMusicWanted=-1;
+static float intenseMusicMix;
+static bool firefight_music_target(bool previous);
 static bool gameMusicReady = false;
 static bool gameMusicPlaying = false;
 
@@ -2343,59 +2347,58 @@ static Wave make_win_song_wave(void) {
     return wave;
 }
 
-static bool load_game_music_from(const char *path)
+static bool load_game_music_from(Music *track,const char *path)
 {
-    if (!path || !path[0] || !FileExists(path)) {
+    if (!FileExists(path)) return false;
+    *track=LoadMusicStream(path);
+    if (!track->ctxData || !track->frameCount) {
+        if (track->ctxData) UnloadMusicStream(*track);
+        *track=(Music){0};
         return false;
     }
-    gameMusic = LoadMusicStream(path);
-    if (gameMusic.ctxData == NULL || gameMusic.frameCount == 0) {
-        if (gameMusic.ctxData != NULL) {
-            UnloadMusicStream(gameMusic);
-        }
-        gameMusic = (Music){ 0 };
-        return false;
-    }
-    gameMusic.looping = true;
-    SetMusicVolume(gameMusic, 0.45f);
-    gameMusicReady = true;
+    track->looping=true;
     return true;
+}
+
+static bool load_game_track(Music *track,const char *name)
+{
+    if (load_game_music_from(track,name)) return true;
+    const char *app_dir=GetApplicationDirectory();
+    if (!app_dir || !app_dir[0]) return false;
+    char path[1024];
+    return (snprintf(path,sizeof(path),"%s%s",app_dir,name)<(int)sizeof(path) &&
+            load_game_music_from(track,path)) ||
+           (snprintf(path,sizeof(path),"%s../Resources/%s",app_dir,name)<(int)sizeof(path) &&
+            load_game_music_from(track,path));
 }
 
 static void init_game_music(void)
 {
+    if (gameMusicReady) return;
+    gameMusicReady=load_game_track(&gameMusic,"game_song.mp3");
     if (gameMusicReady) {
-        return;
+        SetMusicVolume(gameMusic,.45f);
+        if (load_game_track(&intenseMusic,"assets/music/firefight_intense.ogg"))
+            SetMusicVolume(intenseMusic,0);
     }
-    const char *name = "game_song.mp3";
-    if (load_game_music_from(name)) {
-        return;
-    }
-    const char *app_dir = GetApplicationDirectory();
-    if (app_dir && app_dir[0]) {
-        char path[1024];
-        if (snprintf(path, sizeof(path), "%s%s", app_dir, name) < (int)sizeof(path) &&
-            load_game_music_from(path)) {
-            return;
-        }
-        if (snprintf(path, sizeof(path), "%s../Resources/%s", app_dir, name) < (int)sizeof(path) &&
-            load_game_music_from(path)) {
-            return;
-        }
-    }
+}
+
+static void stop_game_music(void)
+{
+    if (originalMusicPaused) ResumeMusicStream(gameMusic);
+    if (gameMusicPlaying) StopMusicStream(gameMusic);
+    if (intenseMusicPlaying) StopMusicStream(intenseMusic);
+    gameMusicPlaying=originalMusicPaused=intenseMusicPlaying=false;
+    intenseMusicMix=0;
 }
 
 static void shutdown_game_music(void)
 {
-    if (gameMusicPlaying) {
-        StopMusicStream(gameMusic);
-        gameMusicPlaying = false;
-    }
-    if (gameMusicReady) {
-        UnloadMusicStream(gameMusic);
-        gameMusic = (Music){ 0 };
-        gameMusicReady = false;
-    }
+    stop_game_music();
+    if (gameMusicReady) UnloadMusicStream(gameMusic);
+    if (intenseMusic.ctxData) UnloadMusicStream(intenseMusic);
+    gameMusic=intenseMusic=(Music){0};
+    gameMusicReady=false;
 }
 
 static bool gameplay_music_wanted(void)
@@ -2408,25 +2411,44 @@ static bool gameplay_music_wanted(void)
     return gameMode == GAME_MODE_DEATHMATCH || gameMode == GAME_MODE_FIREFIGHT;
 }
 
-static void update_game_music(void)
+static void update_game_music(float dt)
 {
-    if (!gameMusicReady) {
+    intenseMusicWanted=firefight_music_target(intenseMusicWanted);
+    if (!gameMusicReady) return;
+    if (!gameplay_music_wanted()) {
+        stop_game_music();
         return;
     }
-    bool want = gameplay_music_wanted();
-    if (want && !gameMusicPlaying) {
+    bool intense=intenseMusicWanted && intenseMusic.ctxData;
+    float step=dt/1.5f;
+    intenseMusicMix=intense?fminf(1,intenseMusicMix+step):fmaxf(0,intenseMusicMix-step);
+    SetMusicVolume(gameMusic,.45f*(1-intenseMusicMix));
+    if (!gameMusicPlaying) {
         PlayMusicStream(gameMusic);
-        gameMusicPlaying = true;
-    } else if (!want && gameMusicPlaying) {
-        StopMusicStream(gameMusic);
-        SeekMusicStream(gameMusic, 0.0f);
-        gameMusicPlaying = false;
+        gameMusicPlaying=true;
     }
-    if (gameMusicPlaying) {
-        UpdateMusicStream(gameMusic);
+    if (intenseMusicMix==1 && !originalMusicPaused) {
+        PauseMusicStream(gameMusic);
+        originalMusicPaused=true;
+    } else if (intenseMusicMix<1 && originalMusicPaused) {
+        ResumeMusicStream(gameMusic);
+        originalMusicPaused=false;
+    }
+    if (!originalMusicPaused) UpdateMusicStream(gameMusic);
+    if (intenseMusicMix>0) {
+        SetMusicVolume(intenseMusic,.45f*intenseMusicMix);
+        if (!intenseMusicPlaying) PlayMusicStream(intenseMusic);
+        intenseMusicPlaying=true;
+        UpdateMusicStream(intenseMusic);
+    } else if (intenseMusicPlaying) {
+        StopMusicStream(intenseMusic);
+        intenseMusicPlaying=false;
     }
 }
 
+#include "narrator_story.h"
+#include "narrator_audio.inc"
+#include "structural_audio.inc"
 #include "weapon_audio.inc"
 static void init_sfx(void)
 {
@@ -2500,6 +2522,8 @@ static void init_sfx(void)
     wave=make_hologram_squeak();
     sfxSounds[SFX_SQUEAK]=LoadSoundFromWave(wave);UnloadWave(wave);
     lab_audio_init();
+    structural_audio_init();
+    narrator_init();
     sfxReady = true;
     init_game_music();
 }
@@ -2517,6 +2541,10 @@ static void shutdown_sfx(void)
         UnloadAudioStream(labChargeStream[i]);
     }
     for (int n=0; n<32; ++n) lab_release_sustain(&labMotors[n]);
+    narrator_shutdown();
+    structural_audio_stop();
+    if (structuralReady) UnloadAudioStream(structuralStream);
+    structuralReady = false;
     clarity_audio_shutdown();
     shutdown_game_music();
     for (int i = 0; i < SFX_COUNT; ++i) {
@@ -8615,6 +8643,31 @@ static void ffloss_reset(void);
 static bool ffloss_receive(NetTransport *transport,int peer,const NetPacketHeader *header,NetReader *reader);
 #include "enemy_specialists.h"
 #include "combat_clarity.h"
+
+typedef struct { float last; int streak; bool announced; } NarratorChain;
+static NarratorChain narratorChains[MAX_PLAYERS];
+static void narrator_credit(int attacker,int victim) {
+    if(gameMode!=GAME_MODE_FIREFIGHT || netTransport.role==NET_ROLE_CLIENT ||
+       attacker<0 || attacker>=firefightHumans || !player_uses_rat(attacker) ||
+       victim<firefightHumans || combatantTeam[attacker]==combatantTeam[victim])return;
+    NarratorChain *chain=&narratorChains[attacker];
+    bool rapid=chain->streak && clarityClock-chain->last<=3.f;
+    if(!rapid)chain->announced=false;
+    ++chain->streak;
+    NarratorCue cue=NARRATOR_COUNT;
+    if(rapid && !chain->announced) {
+        chain->announced=true;
+        cue=NARRATOR_MULTI;
+    }
+    if(chain->streak==5)cue=NARRATOR_RAMPAGE;
+    if(chain->streak==10)cue=NARRATOR_UNSTOPPABLE;
+    if(cue!=NARRATOR_COUNT) {
+        narrator_announce(cue);
+        clarity_net_event((ClarityEffect){.kind=CLARITY_NARRATOR,.type=cue,.attacker=attacker,.id=clarityNextId++});
+    }
+    chain->last=clarityClock;
+}
+
 #include "combat_ui.h"
 #include "equipment.h"
 #include "equipment_expansion.h"
@@ -9029,7 +9082,7 @@ static void clear_pickups(void) {
     }
 }
 
-static void clear_world_voxels(void) {
+static void clear_voxel_storage(void) {
     memset(playerSupport,0,sizeof(playerSupport));
     memset(playerStepVisual,0,sizeof(playerStepVisual));
     trapLabCase=LAB_NONE;
@@ -9069,6 +9122,12 @@ static void clear_world_voxels(void) {
     dynamic_voxels_dirty = true;
     dynamic_voxel_count = 0;
     active_voxel_count = 0;
+}
+
+static void clear_world_voxels(void) {
+    structural_network_reset();
+    structural_audio_stop();
+    clear_voxel_storage();
 }
 
 static const char *map_slot_path(int slot) {
@@ -9552,6 +9611,11 @@ static void ResetCreative(void) {
 
 static void ResetGame(void) {
     vswin_reset();
+    intenseMusicWanted=false;
+    story_reset();
+    if(!fpRestoring)storyPickupSeen=false;
+    narratorCaptionUntil=0;
+    memset(narratorChains,0,sizeof narratorChains);
     ffend_reset();
     ffloss_reset();
     ducks_reset();
@@ -10356,6 +10420,7 @@ static void kill_player(int player_index, int attacker_index,
     }
     if(gameMode==GAME_MODE_FIREFIGHT && player_index<firefightHumans && player->invuln_timer>0) return;
     playerSupport[player_index]=(PlayerSupportContact){0};
+    if(player_index<MAX_PLAYERS)narratorChains[player_index]=(NarratorChain){0};
     aim_cancel(player_index);
     combat_ui_damage(player_index,attacker_index);
     combat_ui_death(player_index,attacker_index,award_debris,
@@ -10384,6 +10449,7 @@ static void kill_player(int player_index, int attacker_index,
                  player->matter, player->isExposed ? 1 : 0);
     }
     if(explosionDamageContext && (attacker_index==player_index || (gameMode==GAME_MODE_FIREFIGHT && attacker_index>=0 && combatantTeam[player_index]==combatantTeam[attacker_index])))award_kill=award_debris=false;
+    if(award_kill || award_debris)narrator_credit(attacker_index,player_index);
     fp_death(player_index,player->pos);
     ex_reset_player(player_index);
     eq_reset(player_index);
@@ -11279,7 +11345,6 @@ static void evaluate_voxel_fracture(Voxel *voxel) {
         }
 
         collisionTopologyDirty = true;
-        play_sfx(SFX_GLUE_BREAK);
         pthread_mutex_unlock(&fracture_mutex);
     }
 }
@@ -14136,6 +14201,7 @@ static void simulate_voxel_pbd_cpu_steps(float sub_dt, int substeps) {
         if (debugLogVoxelBlowup) {
             debugBlowupLogBudget = 32;
         }
+        structural_begin(active_voxels, active_voxel_count);
         double t0 = pbdProfileEnabled ? pbd_time_now_ms() : 0.0;
         golem_physics_tick(sub_dt);
         periodic_wrap_particles();
@@ -14214,6 +14280,7 @@ static void simulate_voxel_pbd_cpu_steps(float sub_dt, int substeps) {
         decrement_particle_timers();
         update_particle_velocities(sub_dt);
         if (pbdProfileEnabled) pbdCpuProfile.t_velocities_ms += pbd_time_now_ms() - tu;
+        structural_end(sub_dt);
         if (debugLogVoxelBlowup && debugBlowupLogBudget > 0) {
             for (int i = 0; i < voxel_count && debugBlowupLogBudget > 0; ++i) {
                 Voxel *voxel = &voxels[i];
@@ -19874,9 +19941,26 @@ static void bot_apply_move(Player *bot, BotState *bs, Vector3 desired_dir, float
 #include "duck_gameplay.inc"
 #include "combat_ui.inc"
 #include "equipment.inc"
+#include "narrator_story.inc"
 #include "shield_regeneration.inc"
 #include "builder_towers.inc"
 #include "firefight_progression.inc"
+
+static bool firefight_music_target(bool previous)
+{
+    if (gameMode!=GAME_MODE_FIREFIGHT || firefightPractice || enemyLab || equipmentLab ||
+        (gameState!=GAME_STATE_PLAYING && gameState!=GAME_STATE_PAUSED) ||
+        firefightWave<5 || firefightWaveState!=FIREFIGHT_STATE_ACTIVE) return false;
+    if (netTransport.role==NET_ROLE_CLIENT && replicatedMusicWanted>=0)
+        return replicatedMusicWanted!=0;
+    static const int enter[]={4,6,7,8},leave[]={2,3,3,4};
+    int squad=clamp_active_players(fp_team_size())-1;
+    int living=0;
+    for (int i=MAX_PLAYERS;i<MAX_COMBATANTS;i++)
+        if (combatantLife[i]==LIFE_ALIVE && players[i].respawn_timer<=0) living++;
+    return previous?living>leave[squad]:living>=enter[squad];
+}
+
 #include "shield_escort.inc"
 #include "sapper_ai.inc"
 #include "chunk_regeneration_net.inc"
@@ -20530,6 +20614,7 @@ static void net_on_connect(NetTransport *transport, int slot, bool connected, vo
     (void)user;
     if (transport->role == NET_ROLE_CLIENT && connected) net_send_hello();
     if (transport->role == NET_ROLE_HOST && !connected && slot >= 1 && slot < MAX_PLAYERS) {
+        structuralPending[slot].count = 0;
         uint8_t owned = netPeerPlayerMask[slot];
         for (int player_slot = 0; player_slot < MAX_PLAYERS; ++player_slot) {
             if (!(owned & (1u << player_slot))) continue;
@@ -20661,6 +20746,10 @@ static void net_on_receive(NetTransport *transport, int peer_slot, uint8_t chann
     }
     if (transport->role != NET_ROLE_CLIENT) return;
     if (header.type == NET_MSG_WELCOME) {
+        replicatedMusicWanted=-1;
+        story_reset();
+        structural_network_reset();
+        structural_audio_stop();
         ducks_reset();
         fp_new_run();fpStateTick=fpReceivedRevision=0;memset(fpActorTick,0,sizeof(fpActorTick));free(fpIncoming);fpIncoming=NULL;fpIncomingNext=fpIncomingCount=0;
         clarity_net_reset();
@@ -20692,6 +20781,11 @@ static void net_on_receive(NetTransport *transport, int peer_slot, uint8_t chann
         return;
     }
     if (header.session_id != transport->session_id) return;
+    if (header.type == NET_MSG_STRUCTURAL_AUDIO) {
+        if ((channel==FPS_NET_CHANNEL_INPUT || channel==FPS_NET_CHANNEL_SNAPSHOT) &&
+            (gameState==GAME_STATE_PLAYING || gameState==GAME_STATE_CREATIVE)) structural_receive(&reader,header.server_tick);
+        return;
+    }
     if(fp_receive((NetMessageType)header.type,&reader,header.server_tick))return;
     if(regeneration_net_receive((NetMessageType)header.type,&reader))return;
     if(ex_receive((NetMessageType)header.type,&reader,header.server_tick))return;
@@ -20723,7 +20817,9 @@ static void net_on_receive(NetTransport *transport, int peer_slot, uint8_t chann
         if(reader.failed || !isfinite(extent) || extent<20 || extent>128 || periodic>1) return;
         int custom=net_read_u8(&reader);if(reader.failed||custom>1)return;useCustomMap=custom!=0;
         worldFloorHalfSize=extent;worldPeriodic=periodic!=0;
-        clear_world_voxels(); clear_pickups(); net_proxy_map_clear(); netWorldReady = false;
+        /* A static-geometry refresh can arrive during a collapse. Its audio
+         * comes from world-space packets and has no references into this storage. */
+        clear_voxel_storage(); clear_pickups(); net_proxy_map_clear(); netWorldReady = false;
     } else if (header.type == NET_MSG_WORLD_STATIC) {
         uint16_t count = net_read_u16(&reader);
         for (uint16_t i = 0; i < count && !reader.failed; ++i) {
@@ -20870,6 +20966,7 @@ static void net_host_send_dynamic_poses(void) {
 
 static void net_host_tick(void) {
     ++netServerTick;
+    structural_send_pending();
     if(vswin_active()){vswin_host_tick();return;}
     if (!netLobbyStarted) {
         if ((netServerTick % 15u) == 0u) net_broadcast_lobby_state();
@@ -21045,6 +21142,32 @@ static void debug_console_exec(const char *line)
         }
         for(int g=0;name && g<EQ_GUN_COUNT;g++)if(!strcasecmp(name,eqGuns[g].name)){equipment[local].gun[equipment[local].selected]=g;equipment[local].switchTime=eqSwitchSeconds;aim_cancel(local);debug_console_printf("Equipped %s",eqGuns[g].name);return;}
         debug_console_print("give shield|glob|glock|dmr|gravity|igloo (or existing gun name)");return;
+    }
+    if (!strcmp(cmd,"narrator")) {
+        char *action=strtok(NULL," \t");
+        char *cue=strtok(NULL," \t");
+        if(action && cue && !strcmp(action,"preview")) {
+            for(int i=0;i<NARRATOR_COUNT;i++)if(!strcmp(cue,narratorKeys[i])) {
+                narrator_announce(i);
+                if(narrator.started)debug_console_print("Rendering announcer voice...");
+                else if(narrator.clips[i].sound.frameCount)debug_console_printf("Preview: %s",cue);
+                else debug_console_print("Announcer voice unavailable");
+                return;
+            }
+        }
+        if(action && cue && !strcmp(action,"preview")) {
+            const char *pitch=strtok(NULL," \t");
+            int level=!pitch?0:!strcmp(pitch,"2")?1:!strcmp(pitch,"4")?2:!strcmp(pitch,"0")?0:-1;
+            for(int i=0;level>=0 && i<STORY_COUNT;i++)if(!strcmp(cue,storyKeys[i])) {
+                story_reset();
+                story.preview=true;
+                story_queue(i,level);
+                debug_console_printf("Preview: %s (+%d semitones)",cue,level*2);
+                return;
+            }
+        }
+        debug_console_print("narrator preview <catalog key> [0|2|4]");
+        return;
     }
     if (!strcmp(cmd,"weaponaudio")) {
         const char *mode = strtok(NULL," \t");
@@ -21632,6 +21755,10 @@ static void render_gameplay_view(RenderTexture2D *screens,
                 if(aimStates[i].blend<.02f)DrawLine(cx - cross, cy, cx + cross, cy, cross_color);
                 if(aimStates[i].blend<.02f)DrawLine(cx, cy - cross, cx, cy + cross, cross_color);
             }
+            if(gameMode==GAME_MODE_FIREFIGHT && gameState==GAME_STATE_PLAYING && !creative_mode && !enemyLab) {
+                narrator_draw_caption(view_w,view_h);
+            }
+            if(gameState==GAME_STATE_PLAYING)story_draw(view_w,view_h);
         EndTextureMode();
     }
 
@@ -22245,7 +22372,10 @@ int main(int argc, char **argv) {
         macos_gamepad_poll();
 #endif
         ct_frame(GetFrameTime());
-        update_game_music();
+        update_game_music(GetFrameTime());
+        narrator_update();
+        story_frame();
+        structural_audio_update();
         lab_update_audio();
         update_exposed_audio();
         voxel_ca_update(GetTime());

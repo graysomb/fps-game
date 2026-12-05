@@ -103,7 +103,6 @@ static void foundry_trap_release(int n) {
     }
     refresh_activation_surfaces(&buffer);buffer.count=0;
     collisionTopologyDirty=true;dynamic_voxels_dirty=true;rebuild_voxel_hash();rebuild_glue_constraints();
-    play_sfx_at(SFX_GLUE_BREAK,(Vector3){(t->rx+.5f)*VOXEL_SIZE,(t->ry+.5f)*VOXEL_SIZE,(t->rz+.5f)*VOXEL_SIZE},t->owner,2,.65f);
 }
 static void foundry_traps_blast(Vector3 pos,int owner,const RocketBlastCover *cover) {
     for(int n=0;n<foundryTrapCount;n++) {

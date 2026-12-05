@@ -37,6 +37,7 @@ static void prepare_saved_wave(void){
     players[0].kills=7;players[0].deaths=2;players[0].debrisKills=3;players[0].goldTetherCharged=true;
     grenadeInventory[0]=2;exGrenades[0][0]=1;exSelectedGrenade[0]=GRENADE_STICKY;reviveCount[0]=4;
     firefightScore=12345;firefightKillsTotal=39;firefightTeamLives=5;personalRanks[0][UPGRADE_HARVEST]=2;personalRanks[1][UPGRADE_CAPACITY]=3;
+    storyPickupSeen=true;
     start_firefight_wave(7);assert(fpSaveWave==7 && !fpSaveError);
 }
 static void verify_saved_wave(void){
@@ -44,7 +45,9 @@ static void verify_saved_wave(void){
     assert(fp_save_available() && fpSaveWave==7 && fpSaveHumans==2);
     gameMode=GAME_MODE_DEATHMATCH;firefightPractice=true;currentWorldType=WORLD_TYPE_BLOOD;
     multiplayerActivePlayers=1;firefightScore=0;firefightCheckpoints=true;
+    storyPickupSeen=false;
     assert(fp_save_continue());
+    assert(storyPickupSeen && !storyIntroPending && storyOpeningWave==7);
     assert(gameState==GAME_STATE_PLAYING && firefightWave==7 && firefightRound==1 && !firefightCheckpoints && firefightEndless);
     assert(currentWorldType==WORLD_TYPE_TEST && !firefightFoundry && firefightHumans==2 && multiplayerActivePlayers==2);
     assert(firefightScore==12345 && firefightKillsTotal==39 && firefightTeamLives==5 && personalRanks[0][UPGRADE_HARVEST]==2);
@@ -60,6 +63,11 @@ static void verify_saved_wave(void){
 }
 static void legacy_ranks(void){
     FpSavedRun s;FfItem *items;assert(fp_save_read(&s,&items));free(items);
+    s.version=2;s.size=offsetof(FpSavedRun,narratorPickup);s.count=0;
+    uint32_t oldHash=fp_save_hash(2166136261u,&s,s.size);
+    FILE *v2=fopen(savePath,"wb");assert(v2);
+    fwrite("FPSFFSV1",1,8,v2);fwrite(&oldHash,4,1,v2);fwrite(&s,s.size,1,v2);assert(!fclose(v2));
+    assert(fp_save_read(&s,&items) && !s.narratorPickup);free(items);
     s.version=1;s.size=offsetof(FpSavedRun,ranks);s.count=0;
     s.upgrades[0]=9;s.upgrades[1]=2;s.upgrades[2]=3;
     uint32_t hash=fp_save_hash(2166136261u,&s,s.size);

@@ -237,6 +237,7 @@ static void go_combat_prepare(float dt){
     for(int n=0;n<3;n++)goFight.cooldown[n]=fmaxf(0,goFight.cooldown[n]-dt);
     if(goFight.time-goFight.lastHit>=goShieldDelay&&goFight.suppressed<=0&&!ex_suppressed(MAX_PLAYERS))goFight.shield=fminf(goShieldMax,goFight.shield+goShieldRate*dt);
     bool kneel=!go_part_alive(GOLEM_SHIN_L)||!go_part_alive(GOLEM_SHIN_R)||goPose.kneel>.01f;
+    story_boss_tick(dt,!kneel && goFight.state==GC_KNEEL);
     if(kneel){go_arsenal_drop();goArsenal.rocketWindup=0;goFight.state=GC_KNEEL;goFight.elapsed=0;goFight.progress=0;go_combat_sync();return;}
     if(goFight.state==GC_KNEEL){go_arsenal_drop();goFight.state=GC_RECOVER;goFight.elapsed=0;}
     if(!go_target_valid(goFight.target)){

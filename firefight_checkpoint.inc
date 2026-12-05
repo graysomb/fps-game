@@ -44,5 +44,6 @@ static void fp_restore(void){
   memcpy(fpOpeningCarriers,fpPending,fpPendingCount*sizeof(*fpPending));
  }
  firefightWaveEnemiesTotal=firefightWaveEnemiesRemaining=fpCheckpoint.total;fpRepeatCursor=fpCheckpoint.repeatCursor;
+ storyOpeningWave=fpCheckpoint.wave;
  fpRestoring=false;fpRestartTimer=0;++fpGeneration;++fpRevision;fp_network_reset();
 }

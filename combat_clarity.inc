@@ -70,6 +70,14 @@ static void clarity_reset(void) {
     for(int i=0;i<MAX_COMBATANTS;i++)grenadeInventory[i]=fp_active()?0:1;
 }
 static void clarity_effect_sound(ClarityEffect e,bool broadcast,SfxId explosionSound) {
+    if(e.kind==CLARITY_STORY) {
+        if(e.type>=0 && e.type<STORY_COUNT*3 && story_enabled())story_queue(e.type/3,e.type%3);
+        return;
+    }
+    if(e.kind==CLARITY_NARRATOR){
+        if(e.type<NARRATOR_COUNT && gameMode==GAME_MODE_FIREFIGHT && gameState==GAME_STATE_PLAYING)narrator_announce(e.type);
+        return;
+    }
     if(e.kind==CLARITY_PLAYER_HURT || e.kind==CLARITY_SIGHT_GROWL) {
         if(e.kind==CLARITY_SIGHT_GROWL)play_sfx_at(SFX_SIGHT_GROWL,e.pos,e.attacker,2,1);
         else if(e.attacker>=0 && e.attacker<MAX_PLAYERS && net_player_is_local(e.attacker))

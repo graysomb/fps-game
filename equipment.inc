@@ -24,7 +24,7 @@ static bool eq_pickup(int i,int type,bool replace){
         if(e->gun[0]==gun || e->gun[1]==gun)return false;
         int slot=e->gun[0]==EQ_EMPTY?0:e->gun[1]==EQ_EMPTY?1:replace?e->selected:-1;
         if(slot<0)return false;aim_cancel(i);eq_cancel_charge(i);e->gun[slot]=gun;e->selected=slot;e->switchTime=eqSwitchSeconds;e->charge=0;e->held=false;
-        players[i].dynamicShotActive=gun==EQ_VOXEL;return true;
+        players[i].dynamicShotActive=gun==EQ_VOXEL;story_pickup();return true;
     }
     int flag=type==PICKUP_ADHESIVE?EQ_ADHESIVE:type==PICKUP_REINFORCED?EQ_BUILD:type==PICKUP_SHIELD_REGEN?EQ_SHIELD:0;
     if(!flag || (e->upgrades&flag) || (flag==EQ_SHIELD && (i>=MAX_PLAYERS || is_player_bot(i))))return false;e->upgrades|=flag;if(flag==EQ_SHIELD){e->shieldDelay=eqShieldDelay;e->shieldRegenerating=false;}return true;

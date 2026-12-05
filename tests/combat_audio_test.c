@@ -39,6 +39,22 @@ int main(void) {
     printf("Right-minus-left energy, dB: right %.2f, left %.2f, front %.2f, turned %.2f\n",right,left,center,turned);
     assert(right>15 && left< -15 && fabs(center)<.1 && turned< -15);
 
+    structural_audio_update();
+    assert(structuralPlaying && IsAudioStreamPlaying(structuralStream));
+    WaitTime(.25);
+    pthread_mutex_lock(&captureLock);
+    energy[0]=energy[1]=0;
+    pthread_mutex_unlock(&captureLock);
+    structural_publish((StructuralFrame){.channel={{0},{.body=.7f}},.samples=STRUCT_RATE/30});
+    WaitTime(.2);
+    pthread_mutex_lock(&captureLock);
+    assert(energy[1]>.001 && energy[0]<energy[1]*.01);
+    pthread_mutex_unlock(&captureLock);
+    gameState=GAME_STATE_PAUSED;
+    structural_audio_update();
+    assert(!IsAudioStreamPlaying(structuralStream));
+    gameState=GAME_STATE_PLAYING;
+
     players[0].matter=80;
     apply_matter_damage(0,-1,5);
     float first=sfxLastPlay[SFX_PLAYER_HURT];assert(first>=0);

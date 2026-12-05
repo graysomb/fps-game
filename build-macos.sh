@@ -40,6 +40,21 @@ raylib_build="$build_root/raylib-macos"
 app_dir="$build_root/FPS Game.app"
 mkdir -p "$bin_dir" "$raylib_build" "$app_dir/Contents/MacOS" "$app_dir/Contents/Resources"
 
+# Bundle a native CHIMERA library beside each game executable.
+narrator_target="$build_root/narrator"
+if [ "$architecture" = universal ]; then
+    for target in aarch64-apple-darwin x86_64-apple-darwin; do
+        rustup target add "$target"
+        cargo build --locked --release --manifest-path "$project_root/narrator/Cargo.toml" --target-dir "$narrator_target" --target "$target"
+    done
+    lipo -create "$narrator_target/aarch64-apple-darwin/release/libfps_narrator.dylib" \
+        "$narrator_target/x86_64-apple-darwin/release/libfps_narrator.dylib" -output "$bin_dir/libfps_narrator.dylib"
+else
+    cargo build --locked --release --manifest-path "$project_root/narrator/Cargo.toml" --target-dir "$narrator_target"
+    cp "$narrator_target/release/libfps_narrator.dylib" "$bin_dir/"
+fi
+cp "$bin_dir/libfps_narrator.dylib" "$app_dir/Contents/MacOS/"
+
 if [ ! -f "$raylib_build/src/Makefile" ]; then
     cp -R "$raylib_source/." "$raylib_build/"
 fi

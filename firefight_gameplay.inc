@@ -139,11 +139,13 @@ static void ff_update_coop(float dt) {
 }
 
 static void start_firefight_wave(int wave_number) {
+    memset(narratorChains,0,sizeof narratorChains);
     if(ff_between_waves()) ff_restore_casualties();
     camp_end();
     enemy_cleanup(true);
     firefightWave=wave_number<1?1:wave_number;
     firefightRound=1;
+    if(story_enabled() && netTransport.role!=NET_ROLE_CLIENT && !fpRestoring)storyOpeningWave=firefightWave;
     firefightWaveState=FIREFIGHT_STATE_ACTIVE;
     firefightWaveBannerTimer=3.5f;
     firefightWaveEnemiesTotal=0; firefightEnemiesSpawned=0;
@@ -176,13 +178,16 @@ static void reset_firefight_match(void) {
         players[0].yaw=0;players[0].pitch=0;
     }
     fp_cache_place();
+    storyIntroPending=!fpRestoring;
     start_firefight_wave(1);
 }
 
 static void ff_wave_complete(void) {
     if(enemyLab) return;
+    story_round_end(firefightWave,firefightRound);
     if(!firefightPractice && firefightRound<ff_rounds(firefightWave)) {
         firefightRound++;
+        story_round_start(firefightWave,firefightRound);
         memset(ffRemaining,0,sizeof(ffRemaining));
         firefightWaveEnemiesTotal=0;
         for(int t=0;t<FF_TYPE_COUNT;t++){

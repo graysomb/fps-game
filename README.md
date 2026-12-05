@@ -12,6 +12,33 @@ runs in linux and windows so far
 
 # Raylib Split-Screen FPS with Voxel PBD Physics
 
+## Firefight announcer
+
+Two enemy kills credited to one human within three seconds trigger the squad's
+“Multi-kill!” callout. Five kills in one life trigger “Rampage!” and ten trigger
+“Unstoppable!” once each per player per wave. These two streaks have no time limit
+between kills. Debris kills count. Edit the callouts in
+`assets/audio/announcer/en.txt` beside the game executable and relaunch to hear
+your wording. Use `narrator preview multi_kill`, `narrator preview rampage`,
+or `narrator preview unstoppable` in the game console to audition them. For local development the game also searches the working directory
+if the executable has no announcer asset directory.
+
+The campaign narrator identifies the squad at the start, reacts to its first weapon
+pickup, and speaks at round transitions through wave 11. During wave 12 the
+voice comes from the Golem. Scripted dialogue has its own subtitles. Kill-streak
+text still appears while the narrator speaks.
+
+Story lines use the same `en.txt` catalog. A vertical bar separates successive
+spoken segments and subtitle cards in a long passage. In the game console,
+`narrator preview shape` auditions a wave 9 passage and
+`narrator preview termination_failed 4` auditions the highest failure report.
+The optional pitch offset is 0, 2, or 4 semitones.
+
+Building the game requires a current Rust toolchain with Cargo. The build scripts
+package the native CHIMERA speech library and English dictionary. Speech renders
+locally on a startup worker and plays from memory. Players can run the packaged
+game offline.
+
 ## Couch sessions and Firefight
 
 ### Hologram decoys and persistent upgrades
