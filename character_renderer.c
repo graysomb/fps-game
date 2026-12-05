@@ -105,7 +105,16 @@ Matrix character_body_transform(CharacterPose p) {
     if(p.downed) root=MatrixMultiply(root,MatrixRotateZ(PI/2));
     root=MatrixMultiply(root,MatrixRotateY(p.yaw*DEG2RAD));
     float lift=p.downed?.205f*CHARACTER_MODEL_SCALE:.25f*CHARACTER_MODEL_SCALE+p.breath;
-    return MatrixMultiply(root,MatrixTranslate(p.position.x,p.position.y-1+lift+p.bodyOffset,p.position.z));
+    root=MatrixMultiply(root,MatrixTranslate(p.position.x,p.position.y-1+lift+p.bodyOffset,p.position.z));
+    if(p.flatten>0){
+        float f=Clamp(p.flatten,0,1);
+        Matrix projection=MatrixTranslate(-p.position.x,1-p.position.y,-p.position.z);
+        projection=MatrixMultiply(projection,MatrixRotateX(PI*.5f*f));
+        projection=MatrixMultiply(projection,MatrixScale(1+.35f*f,1-.98f*f,1+.2f*f));
+        projection=MatrixMultiply(projection,MatrixTranslate(p.position.x,p.position.y-1+.035f*f,p.position.z));
+        root=MatrixMultiply(root,projection);
+    }
+    return root;
 }
 static Vector3 nominal_sole(CharacterPose p,int foot) {
     float side=foot?1:-1;
@@ -255,7 +264,13 @@ void character_draw(CharacterPose p,bool emission) {
     for(int i=0;i<3;i++) {
         float angle=.15f+i*.30f,sway=sinf(p.time*2+i*.4f)*.13f;
         Vector3 delta={sway*.12f,sinf(angle)*.16f,cosf(angle)*.16f};
-        part(CR_TAIL,Vector3Add(tail,Vector3Scale(delta,.5f)),(Vector3){1-i*.24f,1-i*.24f,.8f},(Vector3){-angle,sway,0},root,WHITE,false,emission);
+        delta.x+=Clamp(p.flatten,0,1)*.14f;
+        Vector3 tailScale={1-i*.24f,1-i*.24f,.8f},tailRotation={-angle,sway,0};
+        if(p.flatten>0){
+            tailScale.z=Vector3Length(delta)/.20f;
+            tailRotation=(Vector3){-atan2f(delta.y,sqrtf(delta.x*delta.x+delta.z*delta.z)),atan2f(delta.x,delta.z),0};
+        }
+        part(CR_TAIL,Vector3Add(tail,Vector3Scale(delta,.5f)),tailScale,tailRotation,root,WHITE,false,emission);
         tail=Vector3Add(tail,delta);
     }
 }

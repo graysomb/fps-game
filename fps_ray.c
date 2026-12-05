@@ -8611,6 +8611,7 @@ static bool menuSetupSubmenuOpen = false;
 static int clamp_active_players(int count);
 static void ResetGame(void);
 static void ffend_reset(void);
+static void ffloss_reset(void);
 #include "enemy_specialists.h"
 #include "combat_clarity.h"
 #include "combat_ui.h"
@@ -9551,6 +9552,7 @@ static void ResetCreative(void) {
 static void ResetGame(void) {
     vswin_reset();
     ffend_reset();
+    ffloss_reset();
     ducks_reset();
     fp_new_run();
     memset(holograms,0,sizeof(holograms));hologramReceiveTick=0;
@@ -22023,6 +22025,7 @@ static bool run_ai_awareness_smoke_test(void) {
 #include "victory_town.inc"
 #include "victory_town_credits.inc"
 #include "firefight_victory.inc"
+#include "firefight_defeat.inc"
 #include "enemy_lab.inc"
 #include "trap_lab.inc"
 static void eq_lab(void){
@@ -22269,13 +22272,15 @@ int main(int argc, char **argv) {
             //SetLoggingEnabled(!logsEnabled);
         }
         for(int s=0;s<MAX_PLAYERS;s++){
-            if(!vswin_live()&&ct_pressed(s,CT_SETTINGS))ct_open();
+            if(!vswin_live()&&!ffloss_live()&&ct_pressed(s,CT_SETTINGS))ct_open();
             if(!ctMenuOpen&&!debugConsoleOpen&&gameState==GAME_STATE_PLAYING&&(ct_pressed(s,CT_PAUSE)||(s==0&&!enemyLab&&IsKeyPressed(KEY_ESCAPE))||(ct_pad(s)&&IsGamepadButtonPressed(seat_device(s),GAMEPAD_BUTTON_MIDDLE_RIGHT)))){ct_cancel_all();if(netTransport.role!=NET_ROLE_OFFLINE)ct_open();else {gameState=GAME_STATE_PAUSED;couchSelection=0;ctPauseOpened=true;}}
         }
+        if(ffloss_live()){ctMenuOpen=false;debugConsoleOpen=false;}
         if(ctMenuOpen&&(netTransport.role==NET_ROLE_OFFLINE||gameState!=GAME_STATE_PLAYING)){ct_menu_frame();continue;}
         if(ce_frame())continue;
         if(enemyLab&&!cmTesting) enemy_lab_controls();
         if (vswin_frame(GetFrameTime()))continue;
+        if (ffloss_frame(GetFrameTime())){for(int i=0;i<MAX_PLAYERS;i++)equipment[i].buildHeld=false;continue;}
         if (ffend_frame(GetFrameTime())){for(int i=0;i<MAX_PLAYERS;i++)equipment[i].buildHeld=false;continue;}
         if (couch_frame()){aim_focus_tick();for(int i=0;i<MAX_PLAYERS;i++)equipment[i].buildHeld=false;continue;}
         if(gameState!=GAME_STATE_PLAYING)for(int i=0;i<MAX_PLAYERS;i++)equipment[i].buildHeld=false;
@@ -23551,6 +23556,7 @@ int main(int argc, char **argv) {
     }
     vswin_reset();
     ffend_reset();
+    ffloss_reset();
     shutdown_pbd_thread_pool();
     trapLabCase=LAB_NONE;
     golem_physics_reset();
