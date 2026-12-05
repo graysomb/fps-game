@@ -5,7 +5,7 @@ use chimera::{
     anatomy::human::BODY_MALE,
     control::score::{ControlKey, Gesture, Targets},
     phonetics::{
-        english::EnglishG2P,
+        english::{EnglishG2P, Phrase},
         planner::{PhraseInput, PlanOptions, plan_phrases},
     },
     voice::human_voice::{HumanVoice, SourcePatch},
@@ -135,6 +135,35 @@ fn synthesize(
     Some(n)
 }
 
+fn punctuation_rest(text: &str) -> f64 {
+    match text.trim_end().as_bytes().last() {
+        Some(b',') => 0.45,
+        Some(b'.') => 0.80,
+        _ => 0.0,
+    }
+}
+
+// Keep the written delimiter alongside CHIMERA's phrase. Its default pause
+// alone cannot distinguish a period from a question or exclamation mark.
+fn narrator_phrases(g: &EnglishG2P, text: &str) -> Vec<(Phrase, f64)> {
+    let mut result = Vec::new();
+    for clause in text.split_inclusive([',', '.']) {
+        let mut phrases = g.to_phrases(&clause.replace('-', " ").replace('—', ", "));
+        let last = phrases.len().saturating_sub(1);
+        for (i, phrase) in phrases.drain(..).enumerate() {
+            result.push((
+                phrase,
+                if i == last {
+                    punctuation_rest(clause)
+                } else {
+                    0.0
+                },
+            ));
+        }
+    }
+    result
+}
+
 fn catalog_plan(
     g: &EnglishG2P,
     line: &str,
@@ -144,10 +173,9 @@ fn catalog_plan(
     consonant_accents: &mut Vec<bool>,
 ) -> chimera::phonetics::Plan {
     let mut stressed_that = false;
-    let phrases: Vec<_> = g
-        .to_phrases(&line.replace('-', " ").replace('—', ", "))
+    let phrases: Vec<_> = narrator_phrases(g, line)
         .into_iter()
-        .map(|mut p| {
+        .map(|(mut p, rest)| {
             // Shape the onset of the named word, preserving other words'
             // consonants when the author edits the line.
             for (word, phones) in p.words.iter().zip(
@@ -206,11 +234,11 @@ fn catalog_plan(
             PhraseInput {
                 segments: p.segments,
                 intonation: Some(p.intonation),
-                pause: Some(pause),
+                pause: Some(pause.max(rest)),
             }
         })
         .collect();
-    plan_phrases(
+    let mut plan = plan_phrases(
         &phrases,
         &PlanOptions {
             body: "male".into(),
@@ -221,7 +249,9 @@ fn catalog_plan(
             english_speech: true,
             ..Default::default()
         },
-    )
+    );
+    plan.end += punctuation_rest(line);
+    plan
 }
 
 /// Renders 48 kHz mono float PCM. Returns zero on failure.

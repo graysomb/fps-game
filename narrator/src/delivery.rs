@@ -147,7 +147,7 @@ pub(super) fn plan(g: &EnglishG2P, cue: &str, line: &str, pitch: f64) -> Option<
         let (rate, semitones, level) = reading.settings();
         let base = pitch * 2.0_f64.powf(semitones / 12.0);
         let mut focus_used = false;
-        for mut phrase in g.to_phrases(&text.replace('-', " ").replace('—', ",")) {
+        for (mut phrase, rest) in super::narrator_phrases(g, text) {
             for (word, phones) in phrase.words.iter().zip(
                 phrase
                     .segments
@@ -186,9 +186,9 @@ pub(super) fn plan(g: &EnglishG2P, cue: &str, line: &str, pitch: f64) -> Option<
             plan.gestures.extend(part.gestures);
             plan.segments.extend(part.segments);
             plan.end = part.end;
-            time = part.end + phrase.pause * 0.6;
+            time = part.end + (phrase.pause * 0.6).max(rest);
         }
-        time = plan.end + pause;
+        time = plan.end + pause.max(super::punctuation_rest(text));
         gains.push(Gain {
             start,
             end: time,
