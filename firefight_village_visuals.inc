@@ -67,10 +67,7 @@ static void village_feast(TownMesh *mesh) {
     village_box(mesh,(Vector3){0,.658f,0},(Vector3){.34f,.016f,.85f},(Color){76,119,118,255});
     for(int x=-1;x<=1;x+=2)for(int z=-1;z<=1;z+=2)
         village_box(mesh,(Vector3){x*.64f,.28f,z*.30f},(Vector3){.11f,.56f,.11f},townWood);
-    for(int k=-1;k<=1;k++){
-        Vector3 foot={k*.42f,.66f,k%2?-.16f:.13f},rim=foot;rim.y+=.10f;
-        town_tube(mesh,foot,rim,.07f,.12f,(Color){177,146,98,255});
-    }
+
 }
 
 static const Color villageSteel={122,147,151,255}, villageCream={220,198,157,255};
@@ -210,7 +207,7 @@ static void village_bread_stall(TownMesh *mesh) {
     for(int n=0;n<10;n++)
         village_box(mesh,(Vector3){-1.171f+n*.26f,2.34f,0},(Vector3){.26f,.09f,1.65f},
                     n%2?villageTeal:villageCream);
-    for(int n=-2;n<=2;n++)village_loaf(mesh,(Vector3){n*.44f,1.09f,-.17f},1);
+
 }
 
 static void village_scale(TownMesh *mesh) {
@@ -375,7 +372,7 @@ static void village_draw_burst(int id) {
     for(int i=0;i<18;i++){
         float angle=i*2.39996f+id*.63f;
         float hop=.7f+(i%5)*.16f;
-        Vector3 at=prop->position;
+        Vector3 at=village_position(id);
         at.x+=cosf(angle)*age*hop*1.5f;
         at.z+=sinf(angle)*age*hop*1.5f;
         at.y=fmaxf(.04f,prop->size.y*(.3f+(i%4)*.16f)+age*(hop-age*2.6f));
@@ -393,9 +390,9 @@ static void village_draw(void) {
     village_visuals_init();
     for(int id=0;id<VILLAGE_COUNT;id++){
         const VillageProp *prop=&villageProps[id];
-        if(!periodic_visible(prop->position,3))continue;
+        if(!periodic_visible(village_position(id),3))continue;
         if(!(villageBroken&(1u<<id)))
-            DrawModelEx(villageModels[id],prop->position,(Vector3){0,1,0},prop->yaw,(Vector3){1,1,1},WHITE);
+            DrawModelEx(villageModels[id],village_position(id),(Vector3){0,1,0},prop->yaw,(Vector3){1,1,1},WHITE);
         else if(villageBurst[id]>0)village_draw_burst(id);
     }
 }

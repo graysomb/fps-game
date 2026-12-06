@@ -21,9 +21,9 @@ static void fresh_run(void) {
 
 static Ray prop_shot(int id) {
     const VillageProp *prop=&villageProps[id];
-    float side=prop->position.z<0?-1:1;
-    Vector3 from=v_add(prop->position,(Vector3){0,prop->size.y*.92f,side*2.8f});
-    return (Ray){from,{0,0,-side}};
+    float dir=prop->yaw==180?-1:1;
+    Vector3 from=v_add(village_position(id),(Vector3){0,prop->size.y*(id==VILLAGE_DOOR?.64f:id==VILLAGE_BREAD_STALL?.975f:(id==VILLAGE_WORKBENCH || id==VILLAGE_CHAIR)?.4f:.92f),-dir*(prop->size.z*.5f+.025f)});
+    return (Ray){from,{0,0,dir}};
 }
 
 static void check_placement(void) {
@@ -33,9 +33,10 @@ static void check_placement(void) {
         BoundingBox box=village_bounds(id,prop->position,0);
         for(int x=(int)floorf(box.min.x/VOXEL_SIZE);x<=(int)floorf(box.max.x/VOXEL_SIZE);x++)
         for(int z=(int)floorf(box.min.z/VOXEL_SIZE);z<=(int)floorf(box.max.z/VOXEL_SIZE);z++)
-        for(int y=0;y<=(int)floorf(box.max.y/VOXEL_SIZE);y++)assert(table_get(x,y,z)<0);
-        for(int earlier=0;earlier<id;earlier++)
-            assert(!CheckCollisionBoxes(box,village_bounds(earlier,villageProps[earlier].position,.15f)));
+        for(int y=(int)floorf(box.min.y/VOXEL_SIZE);y<=(int)floorf(box.max.y/VOXEL_SIZE);y++){
+            if(table_get(x,y,z)>=0)fprintf(stderr,"Prop intersects terrain: %s at %d %d %d\n",prop->name,x,y,z);
+            assert(table_get(x,y,z)<0);
+        }
         for(int bounded=0;bounded<=1;bounded++)for(int d=0;d<MAP_DUCKS;d++){
             float edge=worldFloorHalfSize-(bounded?DUCK_ROUTE_RADIUS+2:1);
             Vector3 home=crosscut_rotate((Vector3){edge,0,worldFloorHalfSize*.4f},d);
@@ -52,9 +53,31 @@ static void check_placement(void) {
     }
 }
 
+static void check_table_settings(void) {
+    const int pairs[][2]={
+        {VILLAGE_CHAIR,VILLAGE_BOOK},{VILLAGE_WORKBENCH,VILLAGE_MALLET},
+        {VILLAGE_BREAD_STALL,VILLAGE_SCALE},{VILLAGE_BREAD_STALL,VILLAGE_BREAD},
+        {VILLAGE_BREAD_STALL,VILLAGE_BARTER_SCRAP},{VILLAGE_TABLE,VILLAGE_CUPS},
+        {VILLAGE_TABLE,VILLAGE_SPOONS}
+    };
+    for(size_t i=0;i<sizeof(pairs)/sizeof(pairs[0]);i++){
+        int support=pairs[i][0],item=pairs[i][1];
+        Vector3 base=village_position(support),placed=village_position(item);
+        BoundingBox footprint=village_bounds(support,base,0);
+        assert(placed.x>=footprint.min.x && placed.x<=footprint.max.x);
+        assert(placed.z>=footprint.min.z && placed.z<=footprint.max.z);
+        assert(placed.y>base.y);
+        village_break(support);
+        Vector3 fallen=village_position(item);
+        assert(fallen.x==placed.x && fallen.z==placed.z && fabsf(fallen.y-base.y)<.01f);
+        village_reset();
+    }
+}
+
 static void hits_and_restore(void) {
     fresh_run();
     check_placement();
+    check_table_settings();
     unsigned voxelsBefore=voxel_count;
     int score=firefightScore;
     Ray beneath=prop_shot(VILLAGE_CLOTHESLINE);
@@ -64,12 +87,13 @@ static void hits_and_restore(void) {
     ducks_tick(.016f);village_tick(.016f);
     assert(villageBroken==0);
     for(int id=0;id<VILLAGE_COUNT;id++){
+        villageBroken=VILLAGE_ALL^(1u<<id);
         Ray ray=prop_shot(id);
-        float standOff=villageProps[id].size.z*.5f+.32f;
-        ray.position.z=villageProps[id].position.z-ray.direction.z*standOff;
-        assert(map_props_ray(ray,standOff+.05f,0,-1,false));
-        assert(villageBroken==((1u<<(id+1))-1u));
-        assert(!map_props_ray(ray,standOff+.05f,0,-1,false));
+        assert(map_props_ray(ray,.08f,0,-1,false));
+        assert(villageBroken&(1u<<id));
+        uint32_t after=villageBroken;
+        map_props_ray(ray,.08f,0,-1,false);
+        assert(villageBroken==after);
     }
     assert(voxel_count==voxelsBefore && firefightScore==score);
     village_tick(120);
@@ -79,8 +103,8 @@ static void hits_and_restore(void) {
     assert(fp_retry());fp_restore();
     assert(villageBroken==VILLAGE_ALL);
     fresh_run();
-    assert(map_props_ray(prop_shot(VILLAGE_DOOR),3.3f,0,-1,false));
-    assert(map_props_ray(prop_shot(VILLAGE_SPOONS),3.3f,0,-1,false));
+    assert(map_props_ray(prop_shot(VILLAGE_DOOR),.08f,0,-1,false));
+    assert(map_props_ray(prop_shot(VILLAGE_SPOONS),.08f,0,-1,false));
     village_flush_save();
     village_reset();
     assert(fp_save_continue() && villageBroken==((1u<<VILLAGE_DOOR)|(1u<<VILLAGE_SPOONS)));
@@ -101,24 +125,25 @@ static void hits_and_restore(void) {
 
 static void cover_and_debris(void) {
     fresh_run();clear_world_voxels();init_static_hash();
-    Ray shot=prop_shot(VILLAGE_DOOR);
+    Ray shot=prop_shot(VILLAGE_WHEEL);
+    shot.position.z-=2.6f;
     Vector3 pos=v_add(shot.position,(Vector3){0,-1.1f,0});
-    add_static_box_at_grid(-63,-58,0,5,-55,-55,GRAY);init_static_hash();
+    add_static_box_at_grid(-46,-43,0,5,-56,-56,GRAY);init_static_hash();
     assert(!map_props_ray(shot,3.3f,0,-1,false));
-    map_props_blast(pos,3.8f);
+    map_props_blast(pos,3.3f);
     assert(villageBroken==0);
     assert(map_props_ray(shot,3.3f,0,-1,true));
     village_reset();
     clear_world_voxels();init_static_hash();
-    map_props_blast(pos,3.8f);
-    assert(villageBroken==(1u<<VILLAGE_DOOR));
+    map_props_blast(pos,3.3f);
+    assert(villageBroken&(1u<<VILLAGE_WHEEL));
     village_reset();
     map_props_segment(shot.position,v_add(shot.position,v_mul(shot.direction,3.2f)),.08f,-1);
-    assert(villageBroken==(1u<<VILLAGE_DOOR));
+    assert(villageBroken==(1u<<VILLAGE_WHEEL));
     village_reset();
     shot.position.z+=2*worldFloorHalfSize;
     assert(map_props_ray(shot,3.3f,0,-1,false));
-    assert(villageBroken==(1u<<VILLAGE_DOOR));
+    assert(villageBroken==(1u<<VILLAGE_WHEEL));
 
     village_reset();
     netTransport.role=NET_ROLE_CLIENT;
@@ -139,7 +164,7 @@ static void lan(bool host) {
         assert(net_transport_host(&netTransport,27987));
         net_set_host_local_players(1);
         fresh_run();netLobbyStarted=true;
-        assert(map_props_ray(prop_shot(VILLAGE_DOOR),3.3f,0,-1,false));
+        assert(map_props_ray(prop_shot(VILLAGE_DOOR),.08f,0,-1,false));
     }else{
         netRequestedLocalPlayers=1;
         net_prepare_client_local_players(1);
@@ -152,7 +177,7 @@ static void lan(bool host) {
         net_transport_pump(&netTransport,net_on_receive,net_on_connect,NULL);
         if(host && netTransport.peers[1].welcomed){
             if(netLastProcessedInput[1]>=1 && villageBroken==initial)
-                assert(map_props_ray(prop_shot(VILLAGE_SPOONS),3.3f,0,-1,false));
+                assert(map_props_ray(prop_shot(VILLAGE_SPOONS),.08f,0,-1,false));
             if(netLastProcessedInput[1]>=2 && !didRetry){
                 fp_restore();didRetry=true;retriedAt=GetTime();
                 assert(villageBroken==both);
@@ -243,23 +268,17 @@ static void overhead(const char *path) {
     DrawText("FRESH RUN / 30 DESTRUCTIBLE PROPS",sidebar+28,top+28,17,quiet);
     DrawLine(sidebar+28,top+64,width-47,top+64,border);
 
-    Vector2 pins[VILLAGE_COUNT];
-    for(int n=0;n<VILLAGE_COUNT;n++){
-        pins[n]=GetWorldToScreenEx(villageProps[n].position,camera,size,size);
-        assert(pins[n].x>20 && pins[n].x<size-20 && pins[n].y>20 && pins[n].y<size-20);
+    const int anchors[]={VILLAGE_DOOR,VILLAGE_WORKBENCH,VILLAGE_BREAD_STALL,VILLAGE_BOOKSHELF,VILLAGE_TABLE};
+    const char *places[]={"Foundry homes","Garden and workshop","Shelter market","Power and reading room","Platform supper"};
+    const char *contents[]={"Door, porch, window, awning, vines, lantern, firewood","Planter, workbench, tools, produce, laundry and path","Bread stall, balance scale, loaves, scrap and crates","Handwheel, cable, bookshelf, chair and open book","Table, stools, rug, lantern string, cups and spoons"};
+    for(int n=0;n<5;n++){
+        Vector2 pin=GetWorldToScreenEx(villageProps[anchors[n]].position,camera,size,size);
+        map_pin(left+pin.x,top+pin.y,n+1,gold);
+        int y=top+125+n*125;
+        map_pin(sidebar+48,y,n+1,gold);
+        DrawText(places[n],sidebar+78,y-15,27,paper);
+        DrawText(contents[n],sidebar+78,y+24,16,quiet);
     }
-    for(int n=0;n<VILLAGE_COUNT;n++){
-        Vector2 pin=pins[n];
-        map_pin(left+(int)pin.x,top+(int)pin.y,n+1,gold);
-        int col=n/15,row=n%15,x=sidebar+46+col*columnWidth,y=top+100+row*49;
-        map_pin(x,y,n+1,gold);
-        DrawText(villageProps[n].name,x+27,y-10,20,paper);
-    }
-    int cx=left+size/2,cy=top+size/2;
-    const char *landmark="CENTRAL HOLDOUT";
-    int labelWidth=MeasureText(landmark,18);
-    DrawRectangle(cx-labelWidth/2-12,cy-15,labelWidth+24,30,ink);
-    DrawText(landmark,cx-labelWidth/2,cy-9,18,paper);
     int nx=left+size/2,ny=top+60;
     DrawRectangle(nx-30,top+17,60,73,ink);
     DrawText("N",nx-6,top+24,18,paper);

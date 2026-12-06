@@ -75,12 +75,30 @@ static bool map_props_ray(Ray ray,float distance,float radius,int ignore,bool pe
         }
     }
     if(village)for(int n=0;n<VILLAGE_COUNT;n++)if(!(villageBroken&(1u<<n))) {
-        Vector3 nearest=world_image(villageProps[n].position,ray.position);
+        Vector3 nearest=world_image(village_position(n),ray.position);
         bool hit=false;
         for(int x=-images;x<=images && !hit;x++)for(int z=-images;z<=images && !hit;z++) {
             Vector3 at=v_add(nearest,(Vector3){x*period,0,z*period});
             BoundingBox box=village_bounds(n,at,radius);
-            if(n==VILLAGE_AWNING || n==VILLAGE_LANTERN_STRING || n==VILLAGE_CLOTHESLINE){
+            if(n==VILLAGE_CHAIR || n==VILLAGE_WORKBENCH){
+                BoundingBox base=box,back=box;
+                base.max.y=at.y+(n==VILLAGE_CHAIR?.64f:.80f)+radius;
+                back.min.z=at.z+.24f-radius;
+                hit=map_prop_box_hit(ray,distance,sweep,base,ignore,penetrate) ||
+                    map_prop_box_hit(ray,distance,sweep,back,ignore,penetrate);
+            }else if(n==VILLAGE_BREAD_STALL){
+                if(!CheckCollisionBoxes(sweep,box))continue;
+                BoundingBox roof=box;roof.min.y=at.y+2.28f-radius;
+                BoundingBox counter=box;counter.max.y=at.y+.98f+radius;
+                hit=map_prop_box_hit(ray,distance,sweep,roof,ignore,penetrate) ||
+                    map_prop_box_hit(ray,distance,sweep,counter,ignore,penetrate);
+                for(int i=0;i<4 && !hit;i++){
+                    Vector3 foot=v_add(at,(Vector3){i&1?1.13f:-1.13f,0,i&2?.55f:-.55f});
+                    float half=.055f+radius;
+                    BoundingBox post={v_add(foot,(Vector3){-half,-radius,-half}),v_add(foot,(Vector3){half,2.3f+radius,half})};
+                    hit=map_prop_box_hit(ray,distance,sweep,post,ignore,penetrate);
+                }
+            }else if(n==VILLAGE_AWNING || n==VILLAGE_LANTERN_STRING || n==VILLAGE_CLOTHESLINE){
                 if(!CheckCollisionBoxes(sweep,box))continue;
                 bool awning=n==VILLAGE_AWNING;
                 bool lanterns=n==VILLAGE_LANTERN_STRING;
@@ -120,7 +138,7 @@ static void map_props_blast_with_cover(Vector3 pos,float radius,const RocketBlas
     }
     if(village_enabled() && gameState==GAME_STATE_PLAYING)for(int n=0;n<VILLAGE_COUNT;n++)if(!(villageBroken&(1u<<n))) {
         const VillageProp *prop=&villageProps[n];
-        Vector3 target=v_add(prop->position,(Vector3){0,prop->size.y*.5f,0});
+        Vector3 target=v_add(village_position(n),(Vector3){0,prop->size.y*.5f,0});
         if(map_prop_blast_reaches(pos,radius,target,cover))village_break(n);
     }
 }

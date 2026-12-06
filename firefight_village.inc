@@ -18,6 +18,27 @@ static void village_reset(void) {
 }
 
 #define VILLAGE_BURST_SECONDS 1.2f
+/* Loose items follow their supporting furniture when it disappears. */
+static Vector3 village_position(int id) {
+    Vector3 at=villageProps[id].position;
+    int support=-1;
+    switch(id){
+        case VILLAGE_BOOK: support=VILLAGE_CHAIR;break;
+        case VILLAGE_SCALE: case VILLAGE_BREAD: case VILLAGE_BARTER_SCRAP: support=VILLAGE_BREAD_STALL;break;
+        case VILLAGE_MALLET: support=VILLAGE_WORKBENCH;break;
+        case VILLAGE_CUPS: case VILLAGE_SPOONS: support=VILLAGE_TABLE;break;
+    }
+    if(support>=0 && (villageBroken&(1u<<support)))at.y=villageProps[support].position.y;
+    /* The supper setting sits on the four-voxel-high central platform. */
+    if(villageProps[id].position.y>=2){
+        int x=(int)floorf(at.x/VOXEL_SIZE),z=(int)floorf(at.z/VOXEL_SIZE);
+        int height=4;
+        while(height>0 && table_get(x,height-1,z)<0)height--;
+        at.y-=(4-height)*VOXEL_SIZE;
+    }
+    return at;
+}
+
 static void village_break(int id) {
     villageBroken|=1u<<id;
     villageBurst[id]=VILLAGE_BURST_SECONDS;
