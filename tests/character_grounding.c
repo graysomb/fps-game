@@ -39,6 +39,40 @@ static void test_goliath_pilot_inside_armor(void) {
     rifleman_renderer_shutdown();
 }
 
+static void test_swarmer_puddle(int slot) {
+    Player *slug=&players[slot];
+    RenderTexture2D target=LoadRenderTexture(256,256);
+    Camera3D camera={{.95f,.80f,-1.0f},{.25f,.13f,0},{0,1,0},42,CAMERA_PERSPECTIVE};
+    Image frames[3];
+    weaponFrameSampled=true;
+    weaponFrameTime=.25f;
+    for (int frame=0;frame<3;++frame) {
+        slug->onGround=frame==0;
+        BeginTextureMode(target);
+        ClearBackground(BLACK);
+        BeginMode3D(camera);
+        if (frame<2) {
+            draw_enemy_robot_world(slot,false);
+        } else {
+            Color status=enemy_render_status(slot,weaponFrameTime);
+            swarmer_robot_draw(swarmer_body_origin(slug->pos),slug->yaw,1,status,false);
+        }
+        EndMode3D();
+        EndTextureMode();
+        frames[frame]=LoadImageFromTexture(target.texture);
+        assert(frames[frame].data);
+    }
+    int bytes=GetPixelDataSize(target.texture.width,target.texture.height,frames[0].format);
+    assert(riflemanShader.id && swarmerShader.id);
+    assert(memcmp(frames[0].data,frames[1].data,bytes)!=0);
+    assert(memcmp(frames[1].data,frames[2].data,bytes)==0);
+    for (int frame=0;frame<3;++frame) UnloadImage(frames[frame]);
+    UnloadRenderTexture(target);
+    weaponFrameSampled=false;
+    slug->onGround=true;
+    swarmer_renderer_shutdown();
+}
+
 static void test_swarmer_grounding(void) {
     clear_world_voxels();
     reset_human((Vector3){.25f,BASE_EYE_HEIGHT,-2.5f});
@@ -76,8 +110,9 @@ static void test_swarmer_grounding(void) {
         }
         expect_near(sole,body.min.y);
     }
-    rifleman_renderer_shutdown();
     slug->yaw=0;
+    test_swarmer_puddle(slot);
+    rifleman_renderer_shutdown();
 
     cell(0,0,0);
     rebuild_static_hash_if_dirty();
