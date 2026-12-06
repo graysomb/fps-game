@@ -108,7 +108,9 @@ static bool map_props_ray(Ray ray,float distance,float radius,int ignore,bool pe
                 hit=map_prop_box_hit(ray,distance,sweep,box,ignore,penetrate);
                 float postX=awning?1.05f:lanterns?1.8f:1.55f;
                 for(int i=0;i<(awning?4:2) && !hit;i++){
-                    Vector3 post=v_add(at,(Vector3){i&1?postX:-postX,0,awning?(i&2?.54f:-.54f):0});
+                    Vector3 offset={i&1?postX:-postX,0,awning?(i&2?.54f:-.54f):0};
+                    if(villagePlacements[n].yaw==90 || villagePlacements[n].yaw==270)offset=(Vector3){offset.z,0,offset.x};
+                    Vector3 post=v_add(at,offset);
                     float half=.062f+radius;
                     BoundingBox pole={v_add(post,(Vector3){-half,-radius,-half}),
                                       v_add(post,(Vector3){half,villageProps[villagePlacements[n].kind].size.y+radius,half})};

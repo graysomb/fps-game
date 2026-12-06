@@ -47,22 +47,22 @@ static const VillageProp villageProps[VILLAGE_COUNT]={
 
 /* Placement index is the permanent save and LAN ID. */
 static const VillagePlacement villagePlacements[]={
-    {VILLAGE_DOOR,{21.5,0,15.16},0,-1},
+    {VILLAGE_DOOR,{-2.55,0,29.72},0,-1},
     {VILLAGE_PLANTER,{16,0,9.1},0,-1},
-    {VILLAGE_LANTERN,{19.9,0,14},0,-1},
+    {VILLAGE_LANTERN,{-4.15,0,28.55},0,-1},
     {VILLAGE_CRATES,{-23.5,0,-1.8},0,-1},
     {VILLAGE_WORKBENCH,{12.5,0,11.7},0,-1},
-    {VILLAGE_AWNING,{21.5,0,14.15},0,-1},
-    {VILLAGE_WINDOW,{24.15,0,15.15},0,-1},
+    {VILLAGE_AWNING,{-2.55,0,28.71},0,-1},
+    {VILLAGE_WINDOW,{1.1,0,29.69},0,-1},
     {VILLAGE_TABLE,{3.9,2.05,1.6},0,-1},
     {VILLAGE_WHEEL,{-22,0,-26.3},0,-1},
     {VILLAGE_CABLE,{-19.65,0,-26.6},0,-1},
     {VILLAGE_BOOKSHELF,{-18,0,-26.1},0,-1},
     {VILLAGE_CHAIR,{-17.8,0,-27.55},0,-1},
     {VILLAGE_BOOK,{-17.8,0.64,-27.6},0,VILLAGE_CHAIR},
-    {VILLAGE_PORCH,{21.5,0,13.96},0,-1},
-    {VILLAGE_FIREWOOD,{18.75,0,14.8},0,-1},
-    {VILLAGE_VINES,{26.05,0,15.15},0,-1},
+    {VILLAGE_PORCH,{-2.55,0,28.52},0,-1},
+    {VILLAGE_FIREWOOD,{2.45,0,29.41},0,-1},
+    {VILLAGE_VINES,{3.66,0,29.68},0,-1},
     {VILLAGE_LANTERN_STRING,{4,2,3.5},0,-1},
     {VILLAGE_BREAD_STALL,{-21,0,-1.8},0,-1},
     {VILLAGE_SCALE,{-21.55,0.985,-1.89},0,VILLAGE_BREAD_STALL},
@@ -72,7 +72,7 @@ static const VillagePlacement villagePlacements[]={
     {VILLAGE_PRODUCE_TRAY,{14.55,0,10.6},0,-1},
     {VILLAGE_MALLET,{12,0.8,11.5},0,VILLAGE_WORKBENCH},
     {VILLAGE_CLOTHESLINE,{16,0,7.9},0,-1},
-    {VILLAGE_PATH,{18.65,0,12.65},0,-1},
+    {VILLAGE_PATH,{-2.6,0,26.95},0,-1},
     {VILLAGE_STOOLS,{3.9,2.05,0.6},0,-1},
     {VILLAGE_RUG,{3.9,2,1.43},0,-1},
     {VILLAGE_CUPS,{3.67,2.72,1.67},0,VILLAGE_TABLE},
@@ -87,16 +87,16 @@ static const VillagePlacement villagePlacements[]={
     {VILLAGE_SCALE,{20.65,0.8,1.47},0,34},
     {VILLAGE_MALLET,{21.56,0.8,1.45},0,34},
     {VILLAGE_BARTER_SCRAP,{22.4,0,1.5},0,-1},
-    /* South-bay bakehouse */
-    {VILLAGE_DOOR,{-21,0,15.16},0,-1},
-    {VILLAGE_TABLE,{-23.1,0,14.25},0,-1},
-    {VILLAGE_BREAD,{-23.1,0.67,14.25},0,39},
-    {VILLAGE_FIREWOOD,{-19.3,0,14.7},0,-1},
+    /* West bakehouse */
+    {VILLAGE_DOOR,{-30.22,0,-0.2},270,-1},
+    {VILLAGE_TABLE,{-29.65,0,2.54},270,-1},
+    {VILLAGE_BREAD,{-29.65,0.67,2.54},270,39},
+    {VILLAGE_FIREWOOD,{-29.98,0,-2.38},270,-1},
     /* North gate desk */
-    {VILLAGE_TABLE,{4.8,0,-20.5},0,-1},
-    {VILLAGE_BOOK,{4.5,0.67,-20.55},0,42},
-    {VILLAGE_CHAIR,{4.9,0,-19.55},0,-1},
-    {VILLAGE_LANTERN,{3.65,0,-20.45},0,-1},
+    {VILLAGE_TABLE,{2.8,0,-28.07},180,-1},
+    {VILLAGE_BOOK,{2.53,0.67,-28.12},180,42},
+    {VILLAGE_CHAIR,{2.83,0,-26.98},180,-1},
+    {VILLAGE_LANTERN,{-3.65,0,-28.38},180,-1},
     /* Tea garden */
     {VILLAGE_TABLE,{-3.6,0,22},0,-1},
     {VILLAGE_CUPS,{-3.6,0.67,22},0,46},
@@ -108,11 +108,13 @@ static const VillagePlacement villagePlacements[]={
     {VILLAGE_FIREWOOD,{-24,0,26.7},180,-1},
     {VILLAGE_CRATES,{-25.2,0,27.05},180,-1},
     /* Lantern guesthouse */
-    {VILLAGE_DOOR,{22,0,26.35},180,-1},
-    {VILLAGE_PORCH,{22,0,27.6},180,-1},
-    {VILLAGE_RUG,{22,0.212,27.6},180,55},
-    {VILLAGE_LANTERN_STRING,{22,0,28.8},0,-1},
-    {VILLAGE_PLANTER,{24.15,0,27.15},180,-1},
+    {VILLAGE_DOOR,{31.22,0,-1.4},90,-1},
+    {VILLAGE_PORCH,{29.97,0,-1.4},90,-1},
+    {VILLAGE_RUG,{29.97,0.212,-1.4},90,55},
+    {VILLAGE_LANTERN_STRING,{28.77,0,-0.95},90,-1},
+    {VILLAGE_PLANTER,{30.25,0,1.14},90,-1},
+    /* North gate desk entrance; appended to preserve saved prop IDs. */
+    {VILLAGE_DOOR,{-2.19,0,-28.72},180,-1},
 };
 enum { VILLAGE_INSTANCES=sizeof(villagePlacements)/sizeof(villagePlacements[0]) };
 _Static_assert(VILLAGE_INSTANCES<64,"Village destruction mask exhausted");

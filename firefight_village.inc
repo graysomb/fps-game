@@ -5,6 +5,7 @@ static bool village_enabled(void) {
 
 static BoundingBox village_bounds(int id, Vector3 position, float pad) {
     Vector3 size=villageProps[villagePlacements[id].kind].size;
+    if(villagePlacements[id].yaw==90 || villagePlacements[id].yaw==270)size=(Vector3){size.z,size.y,size.x};
     return (BoundingBox){
         v_add(position,(Vector3){-size.x*.5f-pad,-pad,-size.z*.5f-pad}),
         v_add(position,(Vector3){size.x*.5f+pad,size.y+pad,size.z*.5f+pad})

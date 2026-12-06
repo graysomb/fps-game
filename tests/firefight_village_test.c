@@ -21,9 +21,11 @@ static void fresh_run(void) {
 
 static Ray prop_shot(int id) {
     const VillageProp *prop=&villageProps[villagePlacements[id].kind];
-    float dir=villagePlacements[id].yaw==180?-1:1;
-    Vector3 from=v_add(village_position(id),(Vector3){0,prop->size.y*(villagePlacements[id].kind==VILLAGE_DOOR?.64f:villagePlacements[id].kind==VILLAGE_BREAD_STALL?.975f:(villagePlacements[id].kind==VILLAGE_WORKBENCH || villagePlacements[id].kind==VILLAGE_CHAIR)?.4f:.92f),-dir*(prop->size.z*.5f+.025f)});
-    return (Ray){from,{0,0,dir}};
+    float yaw=villagePlacements[id].yaw*DEG2RAD;
+    Vector3 dir={sinf(yaw),0,cosf(yaw)};
+    Vector3 from=v_add(village_position(id),(Vector3){0,prop->size.y*(villagePlacements[id].kind==VILLAGE_DOOR?.64f:villagePlacements[id].kind==VILLAGE_BREAD_STALL?.975f:(villagePlacements[id].kind==VILLAGE_WORKBENCH || villagePlacements[id].kind==VILLAGE_CHAIR)?.4f:.92f),0});
+    from=v_sub(from,v_mul(dir,prop->size.z*.5f+.025f));
+    return (Ray){from,dir};
 }
 
 static void check_placement(void) {
@@ -49,7 +51,10 @@ static void check_placement(void) {
         for(int player=0;player<firefightHumans;player++)
             assert(!CheckCollisionBoxes(box,combatant_bounds_at(player,players[player].pos,.5f)));
         for(int n=0;n<MAX_PICKUPS;n++)
-            if(pickups[n].active)assert(v_length(world_delta(villagePlacements[id].position,pickups[n].pos))>2);
+            if(pickups[n].active && v_length(world_delta(villagePlacements[id].position,pickups[n].pos))<=2){
+                fprintf(stderr,"Prop %d overlaps pickup at %.2f %.2f %.2f\n",id,pickups[n].pos.x,pickups[n].pos.y,pickups[n].pos.z);
+                assert(false);
+            }
     }
 }
 
@@ -271,8 +276,8 @@ static void overhead(const char *path) {
     DrawLine(sidebar+28,top+64,width-47,top+64,border);
 
     const int anchors[]={VILLAGE_DOOR,VILLAGE_WORKBENCH,VILLAGE_BREAD_STALL,VILLAGE_BOOKSHELF,VILLAGE_TABLE,30,34,38,42,46,50,54};
-    const char *places[]={"Foundry homes","Garden and workshop","Shelter market","Power and reading room","Platform supper","Laundry court","Tool exchange","South-bay bakehouse","North gate desk","Tea garden","Timber yard","Lantern guesthouse"};
-    const char *contents[]={"Door, porch, window, awning, vines, lantern, firewood","Planter, workbench, tools, produce, laundry and path","Bread stall, balance scale, loaves, scrap and crates","Handwheel, cable, bookshelf, chair and open book","Table, stools, rug, lantern string, cups and spoons","Clothesline, wash water and a vine-covered window","Sheltered repair counter with scale, scrap and tools","Bakery door, cooling loaves and stacked firewood","A ledger desk and chair at the northern approach","Vine screen, two cushioned seats and a tea service","Woodpile, lift wheel, cable and shipping crates","A lit porch, a rug on the doorstep and a flower box"};
+    const char *places[]={"Foundry homes","Garden and workshop","Shelter market","Power and reading room","Platform supper","Laundry court","Tool exchange","West bakehouse","North gate desk","Tea garden","Timber yard","Lantern guesthouse"};
+    const char *contents[]={"Door, porch, window, awning, vines, lantern, firewood","Planter, workbench, tools, produce and laundry","Bread stall, balance scale, loaves, scrap and crates","Handwheel, cable, bookshelf, chair and open book","Table, stools, rug, lantern string, cups and spoons","Clothesline, wash water and a vine-covered window","Sheltered repair counter with scale, scrap and tools","Bakery door, cooling loaves and stacked firewood","Gatehouse door, ledger desk, chair and lantern","Vine screen, two cushioned seats and a tea service","Woodpile, lift wheel, cable and shipping crates","A lit porch, a rug on the doorstep and a flower box"};
     for(int n=0;n<12;n++){
         Vector2 pin=GetWorldToScreenEx(villagePlacements[anchors[n]].position,camera,size,size);
         map_pin(left+pin.x,top+pin.y,n+1,gold);
