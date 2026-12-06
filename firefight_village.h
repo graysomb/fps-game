@@ -7,7 +7,7 @@ enum VillagePropId {
     VILLAGE_BREAD_STALL, VILLAGE_SCALE, VILLAGE_BREAD, VILLAGE_BARTER_SCRAP,
     VILLAGE_WATERING_CAN, VILLAGE_PRODUCE_TRAY, VILLAGE_MALLET, VILLAGE_CLOTHESLINE,
     VILLAGE_PATH, VILLAGE_STOOLS, VILLAGE_RUG, VILLAGE_CUPS, VILLAGE_SPOONS,
-    VILLAGE_COUNT
+    VILLAGE_STEW, VILLAGE_COUNT
 };
 typedef struct { const char *name; Vector3 size; Color fragments[2]; } VillageProp;
 typedef struct { int kind; Vector3 position; float yaw; int support; } VillagePlacement;
@@ -43,6 +43,7 @@ static const VillageProp villageProps[VILLAGE_COUNT]={
     {"Striped rug",{2.25f,.055f,1.60f},{{83,131,133,255},{191,156,110,255}}},
     {"Cups",{.81f,.27f,.39f},{{179,152,106,255},{227,191,113,255}}},
     {"Spoons",{.80f,.12f,.53f},{{162,181,179,255},{200,165,112,255}}},
+    {"Camp stew",{.94f,.47f,.94f},{{70,73,77,255},{176,91,22,255}}},
 };
 
 /* Placement index is the permanent save and LAN ID. */
@@ -115,8 +116,9 @@ static const VillagePlacement villagePlacements[]={
     {VILLAGE_PLANTER,{30.25,0,1.14},90,-1},
     /* North gate desk entrance; appended to preserve saved prop IDs. */
     {VILLAGE_DOOR,{-2.19,0,-28.72},180,-1},
+    {VILLAGE_STEW,{5.25,2,1.65},0,-1},
 };
-enum { VILLAGE_INSTANCES=sizeof(villagePlacements)/sizeof(villagePlacements[0]) };
+enum { VILLAGE_STEW_INSTANCE=60, VILLAGE_INSTANCES=sizeof(villagePlacements)/sizeof(villagePlacements[0]) };
 _Static_assert(VILLAGE_INSTANCES<64,"Village destruction mask exhausted");
 #define VILLAGE_ALL ((UINT64_C(1)<<VILLAGE_INSTANCES)-1)
 static uint64_t villageBroken;
@@ -130,3 +132,8 @@ static void village_flush_save(void);
 static int villageSwingTarget[MAX_COMBATANTS];
 static bool village_finish_swing(int slot);
 static void village_stomp(int slot);
+
+#define VILLAGE_STEW_BIT (UINT64_C(1)<<VILLAGE_STEW_INSTANCE)
+static bool village_enabled(void);
+static Vector3 village_position(int id);
+static void village_restock_stew(void);

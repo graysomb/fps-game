@@ -304,6 +304,7 @@ static void village_small_prop(TownMesh *mesh,int id) {
 static void village_visuals_init(void) {
     if(villageModelsReady)return;
     for(int id=0;id<VILLAGE_COUNT;id++){
+        if(id==VILLAGE_STEW)continue; /* The camp renderer owns its animated model. */
         TownMesh parts[T_COUNT]={0};
         TownMesh *mesh=&parts[T_WOOD];
         switch(id){
@@ -362,7 +363,7 @@ static void village_visuals_init(void) {
 
 static void village_visuals_shutdown(void) {
     if(!villageModelsReady)return;
-    for(int id=0;id<VILLAGE_COUNT;id++)UnloadModel(villageModels[id]);
+    for(int id=0;id<VILLAGE_COUNT;id++)if(id!=VILLAGE_STEW)UnloadModel(villageModels[id]);
     villageModelsReady=false;
 }
 
@@ -375,7 +376,7 @@ static void village_draw_burst(int id) {
         Vector3 at=village_position(id);
         at.x+=cosf(angle)*age*hop*1.5f;
         at.z+=sinf(angle)*age*hop*1.5f;
-        at.y=fmaxf(.04f,prop->size.y*(.3f+(i%4)*.16f)+age*(hop-age*2.6f));
+        at.y+=fmaxf(.04f,prop->size.y*(.3f+(i%4)*.16f)+age*(hop-age*2.6f));
         float size=(.09f+(i%3)*.02f)*villageBurst[id]/VILLAGE_BURST_SECONDS;
         Vector3 tip=v_add(at,(Vector3){cosf(angle+age*8)*size,size,sinf(angle+age*8)*size});
         Vector3 side=v_add(at,(Vector3){-sinf(angle)*size,-size*.4f,cosf(angle)*size});
@@ -390,6 +391,7 @@ static void village_draw(void) {
     village_visuals_init();
     for(int id=0;id<VILLAGE_INSTANCES;id++){
         if(!periodic_visible(village_position(id),3))continue;
+        if(id==VILLAGE_STEW_INSTANCE && !(villageBroken&VILLAGE_STEW_BIT))continue;
         if(!(villageBroken&(UINT64_C(1)<<id)))
             DrawModelEx(villageModels[villagePlacements[id].kind],village_position(id),(Vector3){0,1,0},villagePlacements[id].yaw,(Vector3){1,1,1},WHITE);
         else if(villageBurst[id]>0)village_draw_burst(id);

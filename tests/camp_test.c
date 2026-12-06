@@ -12,7 +12,8 @@ static void fixture(int humans){
     memset(ctState,0,sizeof(ctState));
 }
 static void timing(void){
-    fixture(2);Vector3 before[2]={players[0].pos,players[1].pos};
+    fixture(2);village_break(VILLAGE_DOOR);village_break(VILLAGE_STEW_INSTANCE);
+    Vector3 before[2]={players[0].pos,players[1].pos};
     equipment[0].gun[0]=EQ_RAIL;players[0].goldTetherCharged=true;
     firefightRound=ff_rounds(firefightWave);ff_wave_complete();assert(!camp.active && firefightWaveState==FIREFIGHT_STATE_LOOT && firefightIntermissionTimer==30);
     for(int i=0;i<2;i++){assert(Vector3Distance(players[i].pos,before[i])==0);assert(!prepMenuOpen[i] && !ff_input_blocked(i));assert(!prepReady[i]);}
@@ -21,13 +22,17 @@ static void timing(void){
     assert(fp_reserve(1));fpCount=1;fpItems[0]=(FfItem){.id=1,.owner=-1,.type=PICKUP_GLOB,.pos=players[0].pos};
     fp_tick(0);assert(fpItems[0].owner==0 && eq_gun(0)==EQ_GLOB);
     update_firefight_logic(.11f);assert(firefightWaveState==FIREFIGHT_STATE_INTERMISSION && camp.active && firefightIntermissionTimer==30);
+    assert(villageBroken==(UINT64_C(1)<<VILLAGE_DOOR));
+    Ray pot={v_add(camp.pos,(Vector3){0,.3f,-.55f}),{0,0,1}};
+    assert(map_props_ray(pot,.2f,0,-1,false) && (villageBroken&VILLAGE_STEW_BIT));
     assert(equipment[0].gun[0]==EQ_RAIL && eq_gun(0)==EQ_GLOB && players[0].goldTetherCharged);
     for(int i=0;i<2;i++){assert(prepMenuOpen[i] && !prepReady[i]);prepReady[i]=true;}
     prepChoices[1]=UPGRADE_CAPACITY;
     update_firefight_logic(4.9f);assert(firefightWaveState==FIREFIGHT_STATE_INTERMISSION && camp.active);
     prepReady[1]=false;update_firefight_logic(.2f);assert(firefightWaveState==FIREFIGHT_STATE_INTERMISSION);
-    prepReady[1]=true;update_firefight_logic(.01f);assert(firefightWave==2 && !camp.active);
+    prepReady[1]=true;update_firefight_logic(.01f);assert(firefightWave==2 && !camp.active && (villageBroken&VILLAGE_STEW_BIT));
     firefightRound=ff_rounds(firefightWave);ff_wave_complete();update_firefight_logic(FF_LOOT_SECONDS);
+    assert(villageBroken==(UINT64_C(1)<<VILLAGE_DOOR));
     assert(ff_rank(0,UPGRADE_HARVEST)==1 && ff_capacity(1)==110);
     prepChoices[0]=UPGRADE_SPEED;
     update_firefight_logic(29.9f);assert(firefightWaveState==FIREFIGHT_STATE_INTERMISSION);
@@ -136,7 +141,7 @@ static void captures(void){
     for(int bloom=0;bloom<2;bloom++){
         weaponBloomEnabled=bloom!=0;
         for(int mode=0;mode<2;mode++){
-            camp.active=mode!=0;
+            if(mode)village_restock_stew();else villageBroken|=VILLAGE_STEW_BIT;
             for(int warm=0;warm<10;warm++)render_gameplay_view(screens,&views,&w,&h,false);
             double start=GetTime();for(int n=0;n<35;n++)render_gameplay_view(screens,&views,&w,&h,false);
             fprintf(stderr,"Camp four views bloom=%d camp=%d %.3f ms/frame\n",bloom,mode,(GetTime()-start)*1000/35);

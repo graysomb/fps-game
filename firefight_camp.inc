@@ -1,4 +1,4 @@
-/* Cosmetic intermission camp: no voxels, collision bodies, or gameplay effects. */
+/* The Foundry village and the intermission camp share one animated stew pot. */
 typedef struct { bool active; Vector3 pos; float age; } CampState;
 static CampState camp;
 static Model campSolid, campFlames, campSmoke;
@@ -127,7 +127,7 @@ static bool camp_site(Vector3 center,Vector3 *standing){
 }
 static void camp_begin(void){
     camp_end();if(firefightPractice || enemyLab || netTransport.role==NET_ROLE_CLIENT)return;
-    Vector3 center={0};if(!firefightFoundry){center=players[0].pos;Vector3 sum={0};for(int i=0;i<firefightHumans;i++)sum=v_add(sum,world_delta(players[i].pos,center));center=world_wrap(v_add(center,v_mul(sum,1.f/firefightHumans)));}
+    Vector3 center=village_enabled()?village_position(VILLAGE_STEW_INSTANCE):(Vector3){0};if(!firefightFoundry){center=players[0].pos;Vector3 sum={0};for(int i=0;i<firefightHumans;i++)sum=v_add(sum,world_delta(players[i].pos,center));center=world_wrap(v_add(center,v_mul(sum,1.f/firefightHumans)));}
     Vector3 authored;if(cm_spawn(CM_CAMP,0,&authored,NULL))center=authored;
     Vector3 standing[MAX_PLAYERS];
     for(int n=0;n<=160;n++){
@@ -166,8 +166,13 @@ static void camp_draw_at(Camera3D camera,Vector3 position,float time,bool emissi
     rlEnableBackfaceCulling();
 }
 static void camp_draw(Camera3D camera,bool emission){
-    if(!camp_visible() || !periodic_visible_box(camera,v_add(camp.pos,(Vector3){0,1.4f*campScale,0}),v_mul((Vector3){1,1.5f,1},campScale)))return;
-    camp_draw_at(camera,camp.pos,camp.age,emission);
+    Vector3 pos=camp.pos;
+    if(village_enabled()){
+        if((netTransport.role==NET_ROLE_CLIENT && !villageRemoteReady) || (villageBroken&VILLAGE_STEW_BIT))return;
+        pos=village_position(VILLAGE_STEW_INSTANCE);
+    }else if(!camp_visible())return;
+    if(!periodic_visible_box(camera,v_add(pos,(Vector3){0,1.4f*campScale,0}),v_mul((Vector3){1,1.5f,1},campScale)))return;
+    camp_draw_at(camera,pos,camp.active?camp.age:(float)GetTime(),emission);
 }
 static void camp_shutdown(void){
     camp_end();if(!campResources)return;

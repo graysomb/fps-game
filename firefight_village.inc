@@ -22,6 +22,7 @@ static void village_reset(void) {
 #define VILLAGE_BURST_SECONDS 1.2f
 /* Loose items follow their supporting furniture when it disappears. */
 static Vector3 village_position(int id) {
+    if(id==VILLAGE_STEW_INSTANCE && camp.active)return camp.pos;
     Vector3 at=villagePlacements[id].position;
     int support=villagePlacements[id].support;
     if(support>=0 && (villageBroken&(UINT64_C(1)<<support)))at.y=villagePlacements[support].position.y;
@@ -33,6 +34,13 @@ static Vector3 village_position(int id) {
         at.y-=(4-height)*VOXEL_SIZE;
     }
     return at;
+}
+
+static void village_restock_stew(void) {
+    if(!village_enabled() || netTransport.role==NET_ROLE_CLIENT || !(villageBroken&VILLAGE_STEW_BIT))return;
+    villageBroken&=~VILLAGE_STEW_BIT;
+    villageBurst[VILLAGE_STEW_INSTANCE]=0;
+    villageSaveDirty=netTransport.role==NET_ROLE_OFFLINE;
 }
 
 static void village_break(int id) {
@@ -133,7 +141,8 @@ static void village_receive(uint64_t broken, bool newGeneration) {
         uint64_t fresh=broken&~villageBroken;
         for(int id=0;id<VILLAGE_INSTANCES;id++)
             if(fresh&(UINT64_C(1)<<id))villageBurst[id]=VILLAGE_BURST_SECONDS;
-        villageBroken|=broken;
+        if(!(broken&VILLAGE_STEW_BIT))villageBurst[VILLAGE_STEW_INSTANCE]=0;
+        villageBroken=(villageBroken&~VILLAGE_STEW_BIT)|broken;
     }
     villageRemoteReady=true;
 }

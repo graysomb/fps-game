@@ -149,6 +149,7 @@ static void ff_clear_enemy_roster(void) {
 
 static void start_firefight_wave(int wave_number) {
     memset(narratorChains,0,sizeof narratorChains);
+    if(!fpRestoring && wave_number!=firefightWave && firefightWaveState!=FIREFIGHT_STATE_INTERMISSION)village_restock_stew();
     if(ff_between_waves()) ff_restore_casualties();
     camp_end();
     ff_clear_enemy_roster();
@@ -291,6 +292,7 @@ static void update_firefight_logic(float dt) {
             firefightWaveState=FIREFIGHT_STATE_INTERMISSION;
             firefightIntermissionTimer=FF_PREP_SECONDS;
             for(int i=0;i<firefightHumans;i++){prepReady[i]=false;prepMenuOpen[i]=true;}
+            village_restock_stew();
             camp_begin();
         }
         return;

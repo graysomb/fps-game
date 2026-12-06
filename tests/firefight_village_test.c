@@ -100,9 +100,9 @@ static void hits_and_restore(void) {
     village_tick(120);
     assert(villageBroken==VILLAGE_ALL && villageBurst[VILLAGE_DOOR]==0);
     start_firefight_wave(2);
-    assert(villageBroken==VILLAGE_ALL);
+    assert(villageBroken==(VILLAGE_ALL&~VILLAGE_STEW_BIT));
     assert(fp_retry());fp_restore();
-    assert(villageBroken==VILLAGE_ALL);
+    assert(villageBroken==(VILLAGE_ALL&~VILLAGE_STEW_BIT));
     fresh_run();
     assert(map_props_ray(prop_shot(VILLAGE_DOOR),.08f,0,-1,false));
     assert(map_props_ray(prop_shot(VILLAGE_INSTANCES-1),.08f,0,-1,false));
@@ -178,19 +178,24 @@ static void lan(bool host) {
         assert(net_transport_connect(&netTransport,"127.0.0.1",27987));
     }
     double begin=GetTime(),retriedAt=-1;
-    bool sawInitial=false,sawBreak=false,sawRetry=false,didRetry=false;
+    bool sawInitial=false,sawBreak=false,sawRetry=false,sawRestock=false,didRetry=false;
     uint32_t firstGeneration=0;
     while(GetTime()-begin<20){
         net_transport_pump(&netTransport,net_on_receive,net_on_connect,NULL);
         if(host && netTransport.peers[1].welcomed){
-            if(netLastProcessedInput[1]>=1 && villageBroken==initial)
+            if(!didRetry && netLastProcessedInput[1]>=1 && villageBroken==initial)
                 assert(map_props_ray(prop_shot(VILLAGE_INSTANCES-1),.08f,0,-1,false));
             if(netLastProcessedInput[1]>=2 && !didRetry){
                 fp_restore();didRetry=true;retriedAt=GetTime();
                 assert(villageBroken==both);
             }
+            if(didRetry && netLastProcessedInput[1]>=3 && !camp.active){
+                firefightWaveState=FIREFIGHT_STATE_LOOT;
+                update_firefight_logic(FF_LOOT_SECONDS);
+                assert(camp.active && villageBroken==initial);
+            }
             net_host_tick();
-            if(didRetry && GetTime()-retriedAt>2)break;
+            if(didRetry && camp.active && GetTime()-retriedAt>2)break;
         }else if(!host && netWorldReady && villageRemoteReady){
             uint32_t acknowledge=0;
             if(!sawInitial && villageBroken==initial){
@@ -200,10 +205,14 @@ static void lan(bool host) {
             if(!sawBreak && villageBroken==both && villageBurst[VILLAGE_INSTANCES-1]>0){
                 sawBreak=true;acknowledge=2;
             }
-            if(villageBroken==both && fpGeneration>firstGeneration){
+            if(!sawRetry && villageBroken==both && fpGeneration>firstGeneration){
                 sawRetry=true;
                 assert(villageBurst[VILLAGE_INSTANCES-1]==0);
-                break;
+                acknowledge=3;
+            }
+            if(sawRetry && villageBroken==initial && camp.active){
+                assert(firefightWaveState==FIREFIGHT_STATE_INTERMISSION && villageBurst[VILLAGE_STEW_INSTANCE]==0);
+                sawRestock=true;break;
             }
             if(acknowledge){
                 uint8_t packet[128];NetWriter writer;
@@ -216,15 +225,15 @@ static void lan(bool host) {
         }
         WaitTime(.01);
     }
-    if(host)assert(didRetry);
+    if(host)assert(didRetry && camp.active);
     else{
         if(!sawInitial || !sawBreak || !sawRetry)
             fprintf(stderr,"Village LAN state: initial=%d live=%d retry=%d world=%d props=%d mask=%llu generation=%u/%u\n",
                     sawInitial,sawBreak,sawRetry,netWorldReady,villageRemoteReady,(unsigned long long)villageBroken,fpGeneration,firstGeneration);
-        assert(sawInitial && sawBreak && sawRetry);
+        assert(sawInitial && sawBreak && sawRetry && sawRestock);
     }
     net_transport_shutdown(&netTransport);net_transport_global_shutdown();
-    puts(host?"Village LAN host passed":"Village LAN client: late join, live break and retry passed");
+    puts(host?"Village LAN host passed":"Village LAN client: late join, live break, retry and stew restock passed");
 }
 
 static void enemy_melee_props(void) {
@@ -295,10 +304,11 @@ static void overhead(const char *path) {
     SetTextureFilter(map.texture,TEXTURE_FILTER_BILINEAR);
     BeginTextureMode(map);ClearBackground((Color){31,43,46,255});BeginMode3D(camera);
     DrawPlane((Vector3){0,-.025f,0},(Vector2){80,80},(Color){51,67,68,255});
-    DrawVoxels(camera);village_draw();
+    DrawVoxels(camera);village_draw();camp_draw(camera,false);
     EndMode3D();EndTextureMode();
     bool boundsMatch=true;
     for(int id=0;id<VILLAGE_COUNT;id++){
+        if(id==VILLAGE_STEW)continue;
         assert(villageModels[id].meshes[0].triangleCount>0);
         BoundingBox rendered=GetMeshBoundingBox(villageModels[id].meshes[0]);
         BoundingBox target=village_bounds(id,(Vector3){0},.035f);
@@ -325,7 +335,7 @@ static void overhead(const char *path) {
 
     const int anchors[]={VILLAGE_DOOR,VILLAGE_WORKBENCH,VILLAGE_BREAD_STALL,VILLAGE_BOOKSHELF,VILLAGE_TABLE,30,34,38,42,46,50,54};
     const char *places[]={"Foundry homes","Garden and workshop","Shelter market","Power and reading room","Platform supper","Laundry court","Tool exchange","West bakehouse","North gate desk","Tea garden","Timber yard","Lantern guesthouse"};
-    const char *contents[]={"Door, porch, window, awning, vines, lantern, firewood","Planter, workbench, tools, produce and laundry","Bread stall, balance scale, loaves, scrap and crates","Handwheel, cable, bookshelf, chair and open book","Table, stools, rug, lantern string, cups and spoons","Clothesline, wash water and a vine-covered window","Sheltered repair counter with scale, scrap and tools","Bakery door, cooling loaves and stacked firewood","Gatehouse door, ledger desk, chair and lantern","Vine screen, two cushioned seats and a tea service","Woodpile, lift wheel, cable and shipping crates","A lit porch, a rug on the doorstep and a flower box"};
+    const char *contents[]={"Door, porch, window, awning, vines, lantern, firewood","Planter, workbench, tools, produce and laundry","Bread stall, balance scale, loaves, scrap and crates","Handwheel, cable, bookshelf, chair and open book","Stew pot, table, stools, rug, lanterns, cups and spoons","Clothesline, wash water and a vine-covered window","Sheltered repair counter with scale, scrap and tools","Bakery door, cooling loaves and stacked firewood","Gatehouse door, ledger desk, chair and lantern","Vine screen, two cushioned seats and a tea service","Woodpile, lift wheel, cable and shipping crates","A lit porch, a rug on the doorstep and a flower box"};
     for(int n=0;n<12;n++){
         Vector2 pin=GetWorldToScreenEx(villagePlacements[anchors[n]].position,camera,size,size);
         map_pin(left+pin.x,top+pin.y,n+1,gold);
@@ -341,7 +351,7 @@ static void overhead(const char *path) {
     DrawRectangle(nx-2,ny,4,20,gold);
     DrawLine(sidebar+28,top+837,width-47,top+837,border);
     DrawText("One hit breaks a prop.",sidebar+28,top+864,19,paper);
-    DrawText("Props return on a new run.",sidebar+28,top+894,18,quiet);
+    DrawText("Only the stew returns between waves.",sidebar+28,top+894,18,quiet);
     EndTextureMode();
     Image image=LoadImageFromTexture(page.texture);
     ImageFlipVertical(&image);assert(ExportImage(image,path));UnloadImage(image);

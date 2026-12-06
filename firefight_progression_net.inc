@@ -17,6 +17,7 @@ static void fp_snapshot(int peer){
  for(int i=0;i<MAX_PLAYERS;i++){net_write_u8(&w,combatantLife[i]);net_write_u8(&w,prepReady[i]);net_write_u8(&w,prepChoices[i]);net_write_u8(&w,prepMenuOpen[i]);net_write_f32(&w,reviveProgress[i]);net_write_u8(&w,reviveOwner[i]+1);}
  net_write_u8(&w,firefight_music_target());
  net_write_u64(&w,village_enabled()?villageBroken:0);
+ net_write_u8(&w,camp.active);if(camp.active)eq_write_vec(&w,camp.pos);
  fp_send(peer,&w,false);
  net_writer_init(&w,data,sizeof(data));net_write_header(&w,NET_MSG_FIREFIGHT,0,netTransport.session_id,netServerTick);net_write_u8(&w,5);
  net_write_u8(&w,fpCacheReady);if(fpCacheReady){eq_write_vec(&w,fpCacheOrigin);for(int n=0;n<FP_RULE_COUNT;n++)eq_write_vec(&w,fpCachePositions[n]);}fp_send(peer,&w,false);
@@ -79,11 +80,14 @@ static bool fp_receive(NetMessageType type,NetReader *r,uint32_t tick){
   int life[4],ready[4],votes[4],menus[4],owners[4];float progress[4];for(int i=0;i<4;i++){life[i]=net_read_u8(r);ready[i]=net_read_u8(r);votes[i]=net_read_u8(r);menus[i]=net_read_u8(r);progress[i]=net_read_f32(r);owners[i]=net_read_u8(r)-1;}
   int musicWanted=net_read_u8(r);
   uint64_t broken=net_read_u64(r);
+  int campActive=net_read_u8(r);Vector3 campPos={0};
+  if(campActive){campPos=eq_read_vec(r);if(campActive!=1 || state!=FIREFIGHT_STATE_INTERMISSION || !v_isfinite(campPos))return true;}
   if(musicWanted>1 || (broken&~VILLAGE_ALL) || (broken && !foundry) || (fpStateTick && generation<fpGeneration))return true;
   for(int n=0;n<4;n++)if(life[n]>LIFE_UNUSED||ready[n]>1||menus[n]>1||(votes[n]>2&&votes[n]!=255)||!isfinite(progress[n])||progress[n]<0||owners[n]>=4)return true;
   if(r->failed || round<1||round>3||humans<1||humans>4||wave<1||state>FIREFIGHT_STATE_LOOT||!isfinite(prep)||!isfinite(restart))return true;
   gameMode=GAME_MODE_FIREFIGHT;firefightPractice=false;activePlayers=MAX_COMBATANTS;firefightHumans=humans;firefightCheckpoints=checkpoints;firefightEndless=endless;firefightFoundry=foundry;
   village_receive(broken,generation!=fpGeneration);
+  camp=(CampState){.active=campActive,.pos=campPos,.age=campActive?fmaxf(0,FF_PREP_SECONDS-prep):0};
   replicatedMusicWanted=musicWanted;
   firefightRound=round;firefightWave=wave;firefightWaveState=state;firefightTeamLives=lives;firefightScore=score;firefightKillsTotal=kills;firefightWaveEnemiesTotal=total;firefightWaveEnemiesRemaining=remaining;firefightEnemiesSpawned=spawned;
   firefightIntermissionTimer=prep;fpRestartTimer=restart;memcpy(personalRanks,upgrades,sizeof(upgrades));for(int i=0;i<humans;i++)players[i].matterMax=ff_capacity(i);
