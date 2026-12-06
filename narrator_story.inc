@@ -13,6 +13,7 @@ static struct {
     double pausedAt;
     float *pcm;
     size_t frames;
+    bool openingBannerPending;
     bool bossSpoke;
     float bossDelay;
     int bossIndex;
@@ -46,6 +47,7 @@ static void story_reset(void) {
     story.head=story.count=0;
     story.preview=false;story.pausedAt=0;
     story.discard=story.preparing;
+    story.openingBannerPending=false;
     storyOpeningWave=0;
     storyIntroPending=false;
     story.bossSpoke=false;
@@ -92,7 +94,34 @@ static bool story_ambient(StoryCue cue) {
     return cue>=STORY_shift && cue<=STORY_lagrangian;
 }
 
+static void story_skip_summary(void) {
+    if(story.until && story.current.cue==STORY_summary)story_stop_sound();
+    if(story.preparing && story.next.cue==STORY_summary)story.discard=true;
+    unsigned kept=0;
+    for(unsigned i=0;i<story.count;i++) {
+        StoryPart *part=&story.queue[(story.head+i)%128];
+        if(part->cue==STORY_summary)continue;
+        if(kept!=i)story.queue[(story.head+kept)%128]=*part;
+        kept++;
+    }
+    story.count=kept;
+}
+
+static bool story_skip_pressed(void) {
+    if(ctMenuOpen || debugConsoleOpen || !IsWindowFocused())return false;
+    if(IsKeyPressed(KEY_ENTER))return true;
+    for(int d=0;d<MAX_PLAYERS;d++)
+        if(IsGamepadAvailable(d) && IsGamepadButtonPressed(d,GAMEPAD_BUTTON_MIDDLE_LEFT))return true;
+    return false;
+}
+
+static bool story_golem_cue(StoryCue cue) { return story_ambient(cue) || cue==STORY_rise; }
+
 static void story_queue(StoryCue cue,int level) {
+    if(cue==STORY_summary && !story.preview) {
+        story.openingBannerPending=true;
+        firefightWaveBannerTimer=0;
+    }
     if(cue==STORY_rise) {
         // A recovery interrupts ambient speech. Keep any preceding supervisor dialogue.
         if(story.until && story_ambient(story.current.cue))story_stop_sound();
@@ -179,7 +208,7 @@ static void story_boss_mix(Vector3 source,float *volume,float *pan) {
 static void story_mix(void) {
     if(!story.sound.frameCount)return;
     float volume=1,pan=.5f;
-    if(story.current.cue>=STORY_shift && (goCombatEnabled || goRemoteActive))
+    if(story_golem_cue(story.current.cue) && (goCombatEnabled || goRemoteActive))
         story_boss_mix(goCombatEnabled?go_core_position():goRemoteCore,&volume,&pan);
     SetSoundPan(story.sound,pan);
     SetSoundVolume(story.sound,sfxEnabled?volume:0);
@@ -206,20 +235,31 @@ static void story_frame(void) {
         return;
     }
     if(storyOpeningWave) {
-        if(storyIntroPending)story_emit(STORY_experiment_1+(int)Clamp(fp_team_size(),1,4)-1,0);
+        if(storyIntroPending && storyOpeningWave==1) {
+            story_emit(STORY_experiment_1+(int)Clamp(fp_team_size(),1,4)-1,0);
+            story_emit(STORY_summary,0);
+        }
         story_round_start(storyOpeningWave,1);
         storyOpeningWave=0;storyIntroPending=false;
     }
     if(!story.preview && ((goCombatEnabled && goCombatDead) || (goRemoteActive && goRemoteDead)) && story_busy() &&
-       ((story.until && story.current.cue>=STORY_shift) ||
-        (story.preparing && story.next.cue>=STORY_shift) ||
-        (story.count && story.queue[story.head].cue>=STORY_shift)))story_reset();
+       ((story.until && story_golem_cue(story.current.cue)) ||
+        (story.preparing && story_golem_cue(story.next.cue)) ||
+        (story.count && story_golem_cue(story.queue[story.head].cue))))story_reset();
     if(story.until && now>=story.until)story_stop_sound();
+    if(story.until && story.current.cue==STORY_summary && netTransport.role!=NET_ROLE_CLIENT && story_skip_pressed()) {
+        story_skip_summary();
+        if(!story.preview)clarity_net_event((ClarityEffect){.id=clarityNextId++,.kind=CLARITY_STORY,.type=STORY_SKIP_SUMMARY_EVENT,.attacker=-1});
+    }
     story_mix();
     if(story.preparing && atomic_load(&story.done) && (!story.until || story.discard)) {
         story_join();
         if(!story.discard) {
             story.current=story.next;
+            if(story.openingBannerPending && story.current.cue==STORY_termination) {
+                firefightWaveBannerTimer=3.5f;
+                story.openingBannerPending=false;
+            }
             if(story.frames && IsAudioDeviceReady()) {
                 Wave wave={.frameCount=(unsigned)story.frames,.sampleRate=48000,.sampleSize=32,.channels=1,.data=story.pcm};
                 story.sound=LoadSoundFromWave(wave);
@@ -268,5 +308,10 @@ static void story_draw(int width,int height) {
         DrawRectangle(x-6,y-2,w+12,size+4,Fade(BLACK,.8f));
         DrawText(line,x,y,size,RAYWHITE);
         line+=strlen(line)+1;
+    }
+    if(story.current.cue==STORY_summary && netTransport.role!=NET_ROLE_CLIENT) {
+        const char *hint="Enter / Back (Select) to skip briefing";
+        int font=width<700?12:16;
+        DrawText(hint,(width-MeasureText(hint,font))/2,y+4,font,GOLD);
     }
 }

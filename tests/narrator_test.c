@@ -155,7 +155,21 @@ static void story_script(void) {
     for(int n=1;n<=4;n++) {
         story_reset();firefightHumans=n;storyIntroPending=true;storyOpeningWave=1;
         story_frame();
-        assert(story.next.cue==STORY_experiment_1+n-1 && story.queue[story.head].cue==STORY_termination);
+        assert(story.next.cue==STORY_experiment_1+n-1 && story.count==9);
+        for(unsigned i=0;i<8;i++)assert(story.queue[(story.head+i)%128].cue==STORY_summary);
+        assert(story.queue[(story.head+8)%128].cue==STORY_termination);
+        assert(story.openingBannerPending && firefightWaveBannerTimer==0 && !ff_input_blocked(0));
+        if(n==2) {
+            double deadline=GetTime()+10;
+            while((!story.until || story.current.cue!=STORY_summary) && GetTime()<deadline) {
+                story_frame();
+                WaitTime(.001);
+            }
+            assert(story.until && story.current.cue==STORY_summary);
+        }
+        clarity_effect((ClarityEffect){.kind=CLARITY_STORY,.type=STORY_SKIP_SUMMARY_EVENT},false);
+        if(n==2)assert(!story.until && (!story.preparing || story.discard));
+        assert(story.count==1 && story.queue[story.head].cue==STORY_termination);
         story_shutdown();
     }
     story_reset();firefightWave=12;
@@ -225,11 +239,18 @@ static void round_spawn_timing(void) {
         update_firefight_logic(6);
         assert(firefightEnemiesSpawned==0);
         double timeout=GetTime()+60;
+        bool sawBriefing=false,sawBanner=false;
         while(story_busy() && GetTime()<timeout) {
             story_frame();
+            if(story.until && story.current.cue==STORY_summary) {
+                sawBriefing=true;
+                assert(!ff_input_blocked(0) && firefightEnemiesSpawned==0 && firefightWaveBannerTimer==0);
+            }
+            if(story.until && story.current.cue==STORY_termination && firefightWaveBannerTimer>0)sawBanner=true;
             if(story_busy())update_firefight_logic(.05f);
             WaitTime(.01);
         }
+        if(round==1)assert(sawBriefing && sawBanner);
         assert(!story_busy());
         update_firefight_logic(.9f);
         assert(firefightEnemiesSpawned==0);

@@ -23375,6 +23375,7 @@ int main(int argc, char **argv) {
         mouse_frame(dt);
         if(gameState==GAME_STATE_PLAYING)eq_local(dt);
         if (netTransport.role == NET_ROLE_CLIENT) {
+            if(gameMode==GAME_MODE_FIREFIGHT && firefightWaveBannerTimer>0)firefightWaveBannerTimer-=dt;
             net_client_update(dt);
             if(ctMenuOpen)ct_menu_frame();else render_gameplay_view(screens, &renderPlayers, &renderW, &renderH, false);
             break;

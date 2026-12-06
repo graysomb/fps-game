@@ -7,7 +7,7 @@
     X(symbols) X(will) X(being) X(contradiction) X(illumine) \
     X(redeemer) X(free_will) X(captain) X(particles) X(shadow) \
     X(shift) X(quadrature) X(symmetry) X(horizon) X(surreal) \
-    X(lagrangian) X(rise)
+    X(lagrangian) X(rise) X(summary)
 #define STORY_ENUM(key) STORY_##key,
 typedef enum { STORY_KEYS(STORY_ENUM) STORY_COUNT } StoryCue;
 #undef STORY_ENUM
@@ -20,6 +20,9 @@ static bool storyPickupSeen,storyIntroPending;
 static int storyOpeningWave;
 static bool story_enabled(void);
 static bool story_busy(void);
+// The summary always uses pitch level zero. Its second wire value skips it.
+enum { STORY_SKIP_SUMMARY_EVENT = STORY_summary*3+1 };
+static void story_skip_summary(void);
 static void story_reset(void);
 static void story_shutdown(void);
 static void story_frame(void);

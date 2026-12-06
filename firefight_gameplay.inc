@@ -157,7 +157,7 @@ static void start_firefight_wave(int wave_number) {
     intenseMusicWanted=firefightWave>=5;
     if(story_enabled() && netTransport.role!=NET_ROLE_CLIENT && !fpRestoring)storyOpeningWave=firefightWave;
     firefightWaveState=FIREFIGHT_STATE_ACTIVE;
-    firefightWaveBannerTimer=3.5f;
+    firefightWaveBannerTimer=storyIntroPending && story_enabled() && firefightWave==1 ? 0 : 3.5f;
     firefightWaveEnemiesTotal=0; firefightEnemiesSpawned=0;
     for(int t=0;t<FF_TYPE_COUNT;t++) {
         ffRemaining[t]=firefightPractice ? (t==0?1:0) : ff_round_count(firefightWave,1,fp_team_size(),t);
