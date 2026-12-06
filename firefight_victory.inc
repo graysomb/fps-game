@@ -4,7 +4,7 @@ enum FfEndPhase { FFEND_NONE,FFEND_BANNER,FFEND_RESULTS,FFEND_EPILOGUE };
 static struct {
     enum FfEndPhase phase;
     uint32_t generation;
-    float runSeconds,banner,time,skip,fade;
+    float runSeconds,banner,time,fade;
     int selection,humans,score,kills,wave;
     int playerKills[4],physicsKills[4],revives[4];
     Color colors[4];
@@ -20,7 +20,7 @@ static void ffend_release_movie(void){
     ffend.music=(Music){0};
     for(int i=0;i<2;i++){if(ffend.scenes[i].id)UnloadRenderTexture(ffend.scenes[i]);ffend.scenes[i]=(RenderTexture2D){0};}
     weapon_bloom_unload(&ffend.bloom);victory_town_shutdown();
-    ffend.time=ffend.skip=ffend.fade=0;ffend.leaving=false;
+    ffend.time=ffend.fade=0;ffend.leaving=false;
 }
 static void ffend_reset(void){
     ffend_release_movie();
@@ -65,7 +65,7 @@ static bool ffend_start_movie(void){
         ffend.music=LoadMusicStream(TOWN_MUSIC_PATH);
         if(IsMusicValid(ffend.music)){ffend.music.looping=false;SetMusicVolume(ffend.music,.75f);PlayMusicStream(ffend.music);}
     }
-    ffend.time=ffend.skip=ffend.fade=0;ffend.leaving=false;ffend.phase=FFEND_EPILOGUE;return true;
+    ffend.time=ffend.fade=0;ffend.leaving=false;ffend.phase=FFEND_EPILOGUE;return true;
 }
 static void ffend_render_scene(int index,TownSample sample){
     RenderTexture2D target=ffend.scenes[index];
@@ -82,10 +82,7 @@ static void ffend_draw_movie(float dt){
         UpdateMusicStream(ffend.music);
         if(IsMusicStreamPlaying(ffend.music))ffend.time=GetMusicTimePlayed(ffend.music);
     }
-    int device=couch_menu_device();
-    bool held=IsKeyDown(KEY_ESCAPE)||(device>=0&&IsGamepadButtonDown(device,GAMEPAD_BUTTON_RIGHT_FACE_RIGHT));
-    ffend.skip=held?ffend.skip+dt:0;
-    if(ffend.skip>=.65f||ffend.time>=TOWN_MUSIC_SECONDS-.4f)ffend.leaving=true;
+    if(ff_skip_pressed()||ffend.time>=TOWN_MUSIC_SECONDS-.4f)ffend.leaving=true;
     if(ffend.leaving)ffend.fade=fminf(1,ffend.fade+dt/.4f);
     if(IsMusicValid(ffend.music))SetMusicVolume(ffend.music,.75f*(1-ffend.fade));
     if(!ffend_targets()){ffend_release_movie();ffend.phase=FFEND_RESULTS;return;}
@@ -98,10 +95,9 @@ static void ffend_draw_movie(float dt){
     BeginDrawing();ClearBackground(BLACK);
     for(int i=0;i<(blend>0?2:1);i++)DrawTextureRec(ffend.scenes[i].texture,(Rectangle){0,0,w,-h},(Vector2){0},Fade(WHITE,i?blend:1));
     town_credits_draw(time,w,h);
-    const char *hint=device>=0?"Hold B to skip":"Hold Escape to skip";
+    const char *hint=ff_skip_hint(netTransport.role==NET_ROLE_OFFLINE?0:netLocalPlayerSlots[0],"epilogue");
     int fs=h<600?14:18,x=w-MeasureText(hint,fs)-24;
     DrawRectangle(x-8,18,MeasureText(hint,fs)+16,fs+12,Fade(BLACK,.55f));DrawText(hint,x,24,fs,RAYWHITE);
-    if(ffend.skip>0)DrawRectangle(x,fs+32,(int)(MeasureText(hint,fs)*fminf(ffend.skip/.65f,1)),3,GOLD);
     if(ffend.fade>0)DrawRectangle(0,0,w,h,Fade(BLACK,ffend.fade));
     EndDrawing();
     if(ffend.fade>=1){ffend_release_movie();ffend.phase=FFEND_RESULTS;ffend.selection=0;}

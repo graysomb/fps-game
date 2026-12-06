@@ -103,7 +103,7 @@ static void ff_draw_hud(int i,int w,int h) {
         lines[0]=TextFormat("%s %s",ff_upgrade_label(i,prepChoices[i]),prepReady[i]?"[READY]":"");
         lines[1]=TextFormat("Harvest %u/8    Matter %u/8    Speed %u/8",personalRanks[i][0],personalRanks[i][1],personalRanks[i][2]);
         lines[2]=TextFormat("Next: %s (%d enemies)",next->name,total);
-        lines[3]=prepMenuOpen[i]?TextFormat("%s / %s choose | %s ready | %s build",ct_hint(i,CT_PREP_LEFT),ct_hint(i,CT_PREP_RIGHT),ct_hint(i,CT_READY),ct_hint(i,CT_PREP_MENU)):TextFormat("%s: personal upgrade",ct_hint(i,CT_PREP_MENU));
+        lines[3]=prepMenuOpen[i]?TextFormat("%s / %s choose | %s ready | %s build",ct_hint(i,CT_PREP_LEFT),ct_hint(i,CT_PREP_RIGHT),ct_hint(i,CT_READY),ct_hint(i,CT_PREP_MENU)):TextFormat("%s: upgrades / ready to skip",ct_hint(i,CT_PREP_MENU));
         int rows=prepMenuOpen[i]?4:1;
         for(int n=0;n<rows;n++){const char *line=rows==1?lines[3]:lines[n];int width=MeasureText(line,fs),x=(w-width)/2;
             DrawRectangle(x-5,y+n*step-2,width+10,step,Fade(BLACK,.65f));DrawText(line,x,y+n*step,fs,n==0?GOLD:RAYWHITE);}

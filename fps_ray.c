@@ -21782,7 +21782,7 @@ static void render_gameplay_view(RenderTexture2D *screens,
             if(gameMode==GAME_MODE_FIREFIGHT && gameState==GAME_STATE_PLAYING && !creative_mode && !enemyLab) {
                 narrator_draw_caption(view_w,view_h);
             }
-            if(gameState==GAME_STATE_PLAYING)story_draw(view_w,view_h);
+            if(gameState==GAME_STATE_PLAYING)story_draw(i,view_w,view_h);
         EndTextureMode();
     }
 
@@ -23285,7 +23285,7 @@ int main(int argc, char **argv) {
             }
             case GAME_STATE_DRONE_INTRO:
                 droneTimer -= GetFrameTime();
-                if (droneTimer <= 0.0f || IsKeyPressed(KEY_ENTER) || IsKeyPressed(KEY_SPACE)) {
+                if (droneTimer <= 0.0f || (gameMode==GAME_MODE_FIREFIGHT ? ff_skip_pressed() : (IsKeyPressed(KEY_ENTER) || IsKeyPressed(KEY_SPACE)))) {
                     gameState = GAME_STATE_PLAYING;
                 }
                 
@@ -23337,7 +23337,8 @@ int main(int argc, char **argv) {
                     periodic_fullscreen(periodicIntroScene.texture,introW,introH);
                     if(gameState!=GAME_STATE_DRONE_INTRO){UnloadRenderTexture(periodicIntroScene);periodicIntroScene=(RenderTexture2D){0};}
                     DrawText("SCANNING MAP...", SCREEN_WIDTH / 2 - MeasureText("SCANNING MAP...", 30) / 2, SCREEN_HEIGHT - 100, 30, WHITE);
-                    DrawText("Press SPACE to skip", SCREEN_WIDTH / 2 - MeasureText("Press SPACE to skip", 20) / 2, SCREEN_HEIGHT - 60, 20, LIGHTGRAY);
+                    const char *skipHint=gameMode==GAME_MODE_FIREFIGHT?ff_skip_hint(0,"intro"):"Press SPACE to skip";
+                    DrawText(skipHint, SCREEN_WIDTH / 2 - MeasureText(skipHint, 20) / 2, SCREEN_HEIGHT - 60, 20, LIGHTGRAY);
                 EndDrawing();
                 break;
             case GAME_STATE_GAMEOVER:

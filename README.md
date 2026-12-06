@@ -24,7 +24,7 @@ or `narrator preview unstoppable` in the game console to audition them. For loca
 if the executable has no announcer asset directory.
 
 On a new Firefight run, the Supervisor identifies the squad and reads the experimental summary.
-Players can move during the briefing. Press Enter or controller Back/Select to skip it
+Players can move during the briefing. Press Ready / skip (default Space, controller A, or Right Shift for keyboard player 2) to skip it
 for the squad (host in LAN play). Wave 1 opens with “Beginning termination.”
 The Supervisor reacts to the first weapon pickup and speaks at round transitions through wave 11. During wave 12 the
 voice comes from the Golem. Scripted dialogue has its own subtitles. Kill-streak

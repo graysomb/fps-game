@@ -38,6 +38,12 @@ static void ct_frame(float dt){
     ctRaw.delta=GetMouseDelta();ctRaw.wheel=GetMouseWheelMove();
     for(int d=0;d<4;d++){ctRaw.available[d]=IsGamepadAvailable(d);for(int b=0;b<32;b++)ctRaw.pad[d][b]=ctRaw.available[d]&&IsGamepadButtonDown(d,b);for(int a=0;a<8;a++)ctRaw.axes[d][a]=ctRaw.available[d]?GetGamepadAxisMovement(d,a):0;}
     int context=ct_context();
+    bool presentation=gameMode==GAME_MODE_FIREFIGHT &&
+        (gameState==GAME_STATE_DRONE_INTRO || ffend.phase==FFEND_EPILOGUE ||
+         (gameState==GAME_STATE_PLAYING && netTransport.role!=NET_ROLE_CLIENT && story.until && story.current.cue==STORY_summary));
+    static bool previousPresentation;
+    bool presentationChanged=presentation!=previousPresentation;
+    previousPresentation=presentation;
     bool inputBlocked=ctMenuOpen||!IsWindowFocused()||(gameState!=GAME_STATE_PLAYING&&gameState!=GAME_STATE_CREATIVE&&!vswin_live()&&!ffloss_movable());
     bool blocked=inputBlocked||debugConsoleOpen;
     if(blocked&&!ctWasBlocked)ct_cancel_all();ctWasBlocked=blocked;
@@ -60,8 +66,10 @@ static void ct_frame(float dt){
                 if(active){ctActionDevice[s][a]=d;pulse|=binding.kind==3;}down|=active;
             }
             bool capture=(ffloss_live()&&(a<CT_FORWARD||a>CT_RIGHT))||(vswin_live()&&(a<CT_LOOK_LEFT||a>CT_LOOK_DOWN))||(console?inputBlocked:disabled)||(dead&&ctDefinitions[a].context==CT_GAME)||(ce.active&&!ce.testing&&(ce.menu||ceSeats[s].panel)&&(a==CT_PLACE||a==CT_ERASE||a==CT_SAMPLE));
-            if(capture||changed)ctArmed[s][a]=false;if(!down||pulse)ctArmed[s][a]=true;
-            if(!(ctDefinitions[a].context&context)||capture||!ctArmed[s][a])down=false;
+            bool skip=presentation&&a==CT_READY;
+            if(skip)capture=ctMenuOpen||debugConsoleOpen||!IsWindowFocused()||(pad&&(device<0||device>=4||!ctRaw.available[device]));
+            if(capture||changed||(a==CT_READY&&presentationChanged))ctArmed[s][a]=false;if(!down||pulse)ctArmed[s][a]=true;
+            if((!skip&&!(ctDefinitions[a].context&context))||capture||!ctArmed[s][a])down=false;
             CtActionState old=ctState[s][a];ctState[s][a]=(CtActionState){down,down&&(!old.down||pulse),!down&&old.down};
         }
     }

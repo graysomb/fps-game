@@ -191,7 +191,7 @@ static void story_script(void) {
     assert(!IsSoundPlaying(narrator.clips[NARRATOR_MULTI].sound) && narratorCaptionUntil>GetTime());
     for(int width=320;width<=960;width+=640) {
         RenderTexture2D view=LoadRenderTexture(width,width*9/16);
-        BeginTextureMode(view);ClearBackground(BLACK);story_draw(width,width*9/16);EndTextureMode();
+        BeginTextureMode(view);ClearBackground(BLACK);story_draw(0,width,width*9/16);EndTextureMode();
         Image image=LoadImageFromTexture(view.texture);
         int lit=0;
         for(int y=0;y<image.height;y++)for(int x=0;x<width;x++)if(GetImageColor(image,x,y).r>128) {

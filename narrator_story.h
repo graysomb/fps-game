@@ -26,7 +26,7 @@ static void story_skip_summary(void);
 static void story_reset(void);
 static void story_shutdown(void);
 static void story_frame(void);
-static void story_draw(int width,int height);
+static void story_draw(int actor,int width,int height);
 static void story_queue(StoryCue cue,int level);
 static void story_round_start(int wave,int round);
 static void story_round_end(int wave,int round);

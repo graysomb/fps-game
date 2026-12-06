@@ -1,6 +1,6 @@
 # Reclaimed Foundry victory preview
 
-The town montage is available from the results screen after completing all 12 Firefight waves. A three-second victory banner leads to results; Watch epilogue plays the trimmed song and credits full-screen. Hold B or Escape to skip back to results. Play again is controlled by the host in LAN games. Practice, endless and Enemy Lab sessions do not trigger the epilogue.
+The town montage is available from the results screen after completing all 12 Firefight waves. A three-second victory banner leads to results; Watch epilogue plays the trimmed song and credits full-screen. Press Ready / skip to return to results. Play again is controlled by the host in LAN games. Practice, endless and Enemy Lab sessions do not trigger the epilogue.
 
 ## Eight scenes
 

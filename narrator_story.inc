@@ -107,12 +107,15 @@ static void story_skip_summary(void) {
     story.count=kept;
 }
 
-static bool story_skip_pressed(void) {
-    if(ctMenuOpen || debugConsoleOpen || !IsWindowFocused())return false;
-    if(IsKeyPressed(KEY_ENTER))return true;
-    for(int d=0;d<MAX_PLAYERS;d++)
-        if(IsGamepadAvailable(d) && IsGamepadButtonPressed(d,GAMEPAD_BUTTON_MIDDLE_LEFT))return true;
+static bool ff_skip_pressed(void) {
+    int seats=netTransport.role==NET_ROLE_OFFLINE?firefightHumans:netLocalPlayerCount;
+    for(int seat=0;seat<seats;seat++)
+        if(ct_pressed(seat,CT_READY))return true;
     return false;
+}
+
+static const char *ff_skip_hint(int actor,const char *what) {
+    return TextFormat("Press %s to skip %s",ct_hint(actor,CT_READY),what);
 }
 
 static bool story_golem_cue(StoryCue cue) { return story_ambient(cue) || cue==STORY_rise; }
@@ -247,7 +250,7 @@ static void story_frame(void) {
         (story.preparing && story_golem_cue(story.next.cue)) ||
         (story.count && story_golem_cue(story.queue[story.head].cue))))story_reset();
     if(story.until && now>=story.until)story_stop_sound();
-    if(story.until && story.current.cue==STORY_summary && netTransport.role!=NET_ROLE_CLIENT && story_skip_pressed()) {
+    if(story.until && story.current.cue==STORY_summary && netTransport.role!=NET_ROLE_CLIENT && ff_skip_pressed()) {
         story_skip_summary();
         if(!story.preview)clarity_net_event((ClarityEffect){.id=clarityNextId++,.kind=CLARITY_STORY,.type=STORY_SKIP_SUMMARY_EVENT,.attacker=-1});
     }
@@ -285,7 +288,7 @@ static void story_frame(void) {
     }
 }
 
-static void story_draw(int width,int height) {
+static void story_draw(int actor,int width,int height) {
     if(!story.until)return;
     int size=width<700?14:22;
     int limit=(int)(width*.84f);
@@ -310,7 +313,7 @@ static void story_draw(int width,int height) {
         line+=strlen(line)+1;
     }
     if(story.current.cue==STORY_summary && netTransport.role!=NET_ROLE_CLIENT) {
-        const char *hint="Enter / Back (Select) to skip briefing";
+        const char *hint=ff_skip_hint(actor,"briefing");
         int font=width<700?12:16;
         DrawText(hint,(width-MeasureText(hint,font))/2,y+4,font,GOLD);
     }

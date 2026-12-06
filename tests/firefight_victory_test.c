@@ -7,6 +7,7 @@ static bool pad_available(int p){return p==pad&&pad>=0;}
 static bool pad_press(int p,int b){return pad_available(p)&&b==padPressed&&b!=0;}
 static bool pad_hold(int p,int b){return pad_available(p)&&b==padHeld&&b!=0;}
 static float pad_axis(int p,int a){(void)p;(void)a;return 0;}
+#define IsWindowFocused() true
 #define IsKeyPressed key_press
 #define IsKeyDown key_hold
 #define IsGamepadAvailable pad_available
@@ -17,7 +18,7 @@ static float pad_axis(int p,int a){(void)p;(void)a;return 0;}
 #include "../fps_ray.c"
 #undef main
 bool ffTestReviveHeld[4];
-static void frame(float dt){bool consumed=ffend_frame(dt);assert(consumed);pressed=padPressed=0;}
+static void frame(float dt){ct_frame(dt);bool consumed=ffend_frame(dt);assert(consumed);pressed=padPressed=0;}
 static void screenshot(const char *path){Image im=LoadImageFromScreen();bool saved=ExportImage(im,path);assert(saved);UnloadImage(im);}
 static void win(void){
  gameMode=GAME_MODE_FIREFIGHT;gameState=GAME_STATE_GAMEOVER;
@@ -40,13 +41,16 @@ int main(void){
  assert(voxel_count==count&&memcmp(&before,&voxels[0],sizeof(before))==0&&activePlayers==originalInputs);
  for(int i=0;i<4;i++)assert(ColorToInt(townPlayerColors[i])==ColorToInt(ffend.colors[i]));
  frame(.016f);frame(.016f);screenshot("artifacts/victory-town/in-game-epilogue.png");
- held=KEY_ESCAPE;for(int i=0;i<6;i++)frame(.2f);held=0;
+ held=KEY_SPACE;frame(.1f);held=0;for(int i=0;i<4;i++)frame(.1f);
  assert(ffend.phase==FFEND_RESULTS&&!town.ready&&!ffend.scenes[0].id&&!IsMusicValid(ffend.music));
  assert(gameState==GAME_STATE_GAMEOVER&&firefightScore==456&&ffend.playerKills[0]==10);
  ctLibrary.musicMuted=false;
- /* Controller replay, and a tap must not skip. */
+ /* Holding confirm into playback must require a release before skipping. */
+ playerInput[0]=INPUT_TYPE_GAMEPAD;localSeats[0].device=0;padHeld=GAMEPAD_BUTTON_RIGHT_FACE_DOWN;
  pad=0;padPressed=GAMEPAD_BUTTON_RIGHT_FACE_DOWN;frame(.016f);assert(ffend.phase==FFEND_EPILOGUE);
- padHeld=GAMEPAD_BUTTON_RIGHT_FACE_RIGHT;frame(.1f);padHeld=0;frame(.1f);assert(ffend.phase==FFEND_EPILOGUE&&ffend.skip==0);
+ frame(.1f);assert(!ffend.leaving);padHeld=0;frame(.1f);
+ padHeld=GAMEPAD_BUTTON_RIGHT_FACE_DOWN;frame(.1f);padHeld=0;for(int i=0;i<4;i++)frame(.1f);assert(ffend.phase==FFEND_RESULTS);
+ padPressed=GAMEPAD_BUTTON_RIGHT_FACE_DOWN;frame(.016f);assert(ffend.phase==FFEND_EPILOGUE);
  StopMusicStream(ffend.music);ffend.time=TOWN_MUSIC_SECONDS-.3f;
  for(int i=0;i<4;i++)frame(.2f);assert(ffend.phase==FFEND_RESULTS&&!town.ready);
  /* LAN clients watch locally; a new authoritative run cancels their playback. */

@@ -243,4 +243,24 @@ static void celebration_aim(void){
     memset(&vswin,0,sizeof(vswin));neutral();
     puts("Celebration winner-only keyboard look, combat blocking and smoothing preservation PASS");
 }
-int main(void){SetLoggingEnabled(false);SetTraceLogLevel(LOG_WARNING);SetConfigFlags(FLAG_WINDOW_HIDDEN);InitWindow(1280,720,"Controls tests");MakeDirectory("artifacts");MakeDirectory("artifacts/controls-test");assert(ChangeDirectory("artifacts/controls-test"));persistence();actions();console_shortcut();modes();tuning();lan();camera_fov();fov_menu();menus();celebration_aim();CloseWindow();puts("Controls regression suite PASS");return 0;}
+static void firefight_skips(void){
+    fixture();
+    gameMode=GAME_MODE_FIREFIGHT;
+    firefightHumans=4;
+    ct_profile(0)->bindings[0][CT_READY][0]=(CtBinding){1,KEY_J,0};
+    for(int scene=0;scene<5;scene++){
+        gameState=scene==0?GAME_STATE_DRONE_INTRO:scene==4?GAME_STATE_GAMEOVER:GAME_STATE_PLAYING;
+        story.until=scene==1;
+        story.current.cue=STORY_summary;
+        firefightWaveState=scene==2?FIREFIGHT_STATE_LOOT:scene==3?FIREFIGHT_STATE_INTERMISSION:FIREFIGHT_STATE_ACTIVE;
+        ffend.phase=scene==4?FFEND_EPILOGUE:FFEND_NONE;
+        neutral();ct_frame(.016f);
+        tk[KEY_SPACE]=true;ct_frame(.016f);assert(!ff_skip_pressed());
+        tk[KEY_J]=true;ct_frame(.016f);assert(ff_skip_pressed()&&ct_pressed(0,CT_READY));
+        ct_frame(.016f);assert(!ff_skip_pressed());
+        pb[3][GAMEPAD_BUTTON_RIGHT_FACE_DOWN]=true;ct_frame(.016f);assert(ff_skip_pressed()&&ct_pressed(2,CT_READY));
+    }
+    ffend.phase=FFEND_NONE;
+    puts("Firefight skip bindings across all five phases PASS");
+}
+int main(void){SetLoggingEnabled(false);SetTraceLogLevel(LOG_WARNING);SetConfigFlags(FLAG_WINDOW_HIDDEN);InitWindow(1280,720,"Controls tests");MakeDirectory("artifacts");MakeDirectory("artifacts/controls-test");assert(ChangeDirectory("artifacts/controls-test"));persistence();actions();console_shortcut();modes();tuning();lan();camera_fov();fov_menu();menus();celebration_aim();firefight_skips();CloseWindow();puts("Controls regression suite PASS");return 0;}
