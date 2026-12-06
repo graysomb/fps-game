@@ -30,39 +30,65 @@ static void clarity_menu_render(int type,float yaw,float now) {
         clarityShowcaseReady=true;
     }
     BeginTextureMode(clarityShowcase);ClearBackground((Color){12,23,32,255});
-    Camera3D cam={{4,2.8f,4},{0,1,0},{0,1,0},38,CAMERA_PERSPECTIVE};if(type<0){cam.position=(Vector3){3,2,3};cam.target.y=.7f;}
-    if(type==ENEMY_TYPE_SWARMER)cam=(Camera3D){{3.25f,1.58f,-2.18f},{0,.53f,0},{0,1,0},37,CAMERA_PERSPECTIVE};
-    if(type==ENEMY_TYPE_STANDARD)cam=(Camera3D){{2.21f,1.62f,-2.63f},{0,.79f,0},{0,1,0},37,CAMERA_PERSPECTIVE};
-    if(type==ENEMY_TYPE_FOUNDRY){cam.position=(Vector3){5,3.6f,5};cam.target.y=1.2f;cam.fovy=44;}
-    if(type==ENEMY_TYPE_LOBBER){cam.position.y=3.4f;cam.target.y=1.35f;cam.fovy=42;}
+    Camera3D cam={{2.21f,1.62f,-2.63f},{0,.79f,0},{0,1,0},37,CAMERA_PERSPECTIVE};
+    if(type<0) cam=(Camera3D){{3,2,3},{0,.7f,0},{0,1,0},38,CAMERA_PERSPECTIVE};
+    if(type==ENEMY_TYPE_SWARMER) cam=(Camera3D){{2.8f,1.34f,-2.45f},{0,.5f,0},{0,1,0},37,CAMERA_PERSPECTIVE};
+    if(type==ENEMY_TYPE_GOLIATH || type==ENEMY_TYPE_SHIELDBEARER)
+        cam=(Camera3D){{3.6f,2.6f,-4.1f},{0,1,0},{0,1,0},36,CAMERA_PERSPECTIVE};
+    if(type==ENEMY_TYPE_FOUNDRY) cam=(Camera3D){{4.5f,3.3f,-4.9f},{0,1.2f,0},{0,1,0},43,CAMERA_PERSPECTIVE};
+    if(type==ENEMY_TYPE_LOBBER || type==ENEMY_TYPE_ANCHOR)
+        cam=(Camera3D){{2.8f,2.1f,-3.2f},{0,1.15f,0},{0,1,0},39,CAMERA_PERSPECTIVE};
     BeginMode3D(cam);
     DrawCylinder((Vector3){0,-.1f,0},1.5f,1.5f,.15f,24,DARKGRAY);
     DrawCircle3D((Vector3){0,.02f,0},1.4f,(Vector3){1,0,0},90,SKYBLUE);
-    if(type<0){CharacterPose pose=character_pose((Vector3){0,BASE_EYE_HEIGHT,0},yaw,0,0,true,false,SKYBLUE,now);character_draw(pose,false);character_draw_idle_arms(pose);character_draw_visor(pose);}
-    else if(type==ENEMY_TYPE_SWARMER)swarmer_draw((Vector3){0,.05f+3.3f*SWARMER_SOLE_DEPTH,0},.05f,yaw,3.3f,now,.4f,BLANK);
-    else if(type==ENEMY_TYPE_STANDARD){
-        Vector3 anchor={0,BASE_EYE_HEIGHT+.05f,0};
-        Vector3 forward=Vector3RotateByAxisAngle((Vector3){0,0,-1},(Vector3){0,1,0},yaw*DEG2RAD);
-        Vector3 right=Vector3CrossProduct(forward,(Vector3){0,1,0});
-        WeaponPose gun=weapon_pose(WEAPON_STANDARD,anchor,forward,right,(Vector3){0,1,0},false,1,NULL,0);
-        gun=rifleman_fit_weapon(gun,anchor,right);
-        rifleman_draw((Vector3){0,.05f,0},yaw,0,now,0,&gun,BLANK,false);
-        WeaponVisual visual={0};
-        weapon_draw(gun,&visual,cam.position,now,false,WEAPON_COLOR);
-    }
-    else {rlPushMatrix();rlRotatef(yaw,0,1,0);Color color=type>=ENEMY_TYPE_SCRAPPER?enemy_color(type):GRAY;float size=type==ENEMY_TYPE_FOUNDRY?1.5f:1;clarity_menu_cube((Vector3){0,1,0},size,size,size,color);
-        Player preview={0};preview.enemyType=type;
-        draw_player_face(&preview,(Vector3){0,1,0},size,color);
-        enemy_draw_details(type,(Vector3){0,1,0},color);
-        if(type==ENEMY_TYPE_GOLIATH)for(int n=0;n<GOLIATH_MAX_ATTACHED;n++)clarity_menu_cube(v_add((Vector3){0,1,0},goliathArmorOffsets[n]),.48f,.48f,.48f,DARKGRAY);
-        EnemyEquipment layout[ENEMY_EQUIPMENT_MAX];int equipmentCount=enemy_equipment_layout(type,layout);
+    if(type<0) {
+        CharacterPose pose=character_pose((Vector3){0,BASE_EYE_HEIGHT,0},yaw,0,0,true,false,SKYBLUE,now);
+        character_draw(pose,false);
+        character_draw_idle_arms(pose);
+        character_draw_visor(pose);
+    } else if(type==ENEMY_TYPE_SWARMER) {
+        const float scale=3.3f;
+        Vector3 origin={0,.05f+scale*SWARMER_SOLE_DEPTH,0};
+        swarmer_draw_puddle(origin,.05f,yaw,scale,now,.4f);
+        swarmer_robot_draw(origin,yaw,scale,BLANK,false);
+    } else {
+        Vector3 feet={0,.05f,0};
+        Vector3 anchor=Vector3Add(feet,(Vector3){0,BASE_EYE_HEIGHT,0});
+        const WeaponPose *held=NULL;
+        WeaponPose gun;
+        if(type==ENEMY_TYPE_STANDARD) {
+            Vector3 up={0,1,0};
+            Vector3 forward=Vector3RotateByAxisAngle((Vector3){0,0,-1},up,yaw*DEG2RAD);
+            Vector3 right=Vector3CrossProduct(forward,up);
+            gun=weapon_pose(WEAPON_STANDARD,anchor,forward,right,up,false,1,NULL,0);
+            gun=rifleman_fit_weapon(gun,anchor,right);
+            held=&gun;
+        }
+        enemy_robot_draw(type,0,feet,yaw,0,now,0,held,NULL,BLANK,type==ENEMY_TYPE_FOUNDRY,false);
+        if(held) {
+            WeaponVisual visual={0};
+            weapon_draw(gun,&visual,cam.position,now,false,WEAPON_COLOR);
+        }
+
+        rlPushMatrix();
+        rlRotatef(yaw,0,1,0);
+        if(type==ENEMY_TYPE_GOLIATH) {
+            // Show the pilot and the rear portion of its armor together.
+            for(int n=0;n<GOLIATH_MAX_ATTACHED;n++) {
+                Vector3 offset=goliathArmorOffsets[n];
+                if(offset.z<=0) continue;
+                clarity_menu_cube(v_add(anchor,offset),.48f,.48f,.48f,(Color){70,80,95,255});
+            }
+        }
+        EnemyEquipment layout[ENEMY_EQUIPMENT_MAX];
+        int equipmentCount=enemy_equipment_layout(type,layout);
         if(type==ENEMY_TYPE_SHIELDBEARER){rlDrawRenderBatchActive();rlDisableDepthMask();}
-        for(int n=0;n<equipmentCount;n++)clarity_menu_cube(v_add((Vector3){0,1,0},layout[n].offset),.48f,.48f,.48f,
-            type==ENEMY_TYPE_SHIELDBEARER?Fade(SKYBLUE,.35f):type==ENEMY_TYPE_FOUNDRY && layout[n].group<4?ORANGE:color);
+        for(int n=0;n<equipmentCount;n++)
+            clarity_menu_cube(v_add(anchor,layout[n].offset),.48f,.48f,.48f,
+                type==ENEMY_TYPE_SHIELDBEARER?Fade(SKYBLUE,.35f):type==ENEMY_TYPE_FOUNDRY && layout[n].group<4?ORANGE:enemy_color(type));
         if(type==ENEMY_TYPE_SHIELDBEARER){rlDrawRenderBatchActive();rlEnableDepthMask();}
-        if(type==ENEMY_TYPE_LOBBER)for(int x=0;x<2;x++)for(int z=0;z<2;z++)clarity_menu_cube((Vector3){x*.5f-.25f,2.5f,z*.5f-.25f},.49f,.49f,.49f,GOLD);
-        if(type==ENEMY_TYPE_ANCHOR)DrawCylinder((Vector3){0,1.5f,0},.1f,.1f,1,8,SKYBLUE);
-        rlPopMatrix();}
+        rlPopMatrix();
+    }
     float scanHeight=type<0?1.4f:type==ENEMY_TYPE_SWARMER?1.15f:type==ENEMY_TYPE_STANDARD?1.5f:2.6f;
     DrawCircle3D((Vector3){0,.1f+scanHeight*(.5f+.5f*sinf(now)),0},1.25f,(Vector3){1,0,0},90,Fade(SKYBLUE,.45f));EndMode3D();EndTextureMode();
 }

@@ -22712,7 +22712,7 @@ static WeaponPose player_weapon_pose(int player_index, bool first_person) {
     WeaponKind kind = weaponFrameSampled ? weaponKindSamples[player_index] : player_weapon_kind(p);
     WeaponPose pose=weapon_pose(kind, p->pos, forward, right, up, first_person, weaponViewAspect, &melee,
                        weapon_shot_amount(&weaponVisuals[player_index], now));
-    if (!first_person && rifleman_actor(player_index)) pose=rifleman_fit_weapon(pose,p->pos,right);
+    if (!first_person && enemy_robot_actor(player_index)) pose=rifleman_fit_weapon(pose,p->pos,right);
     if(!first_person && player_uses_rat(player_index)) {
         // Fit the authored gun to the small rat. Gameplay rays and held-voxel targets
         // never use this display transform; melee keeps its actual strike endpoint.
@@ -22952,35 +22952,48 @@ static Color enemy_render_status(int slot, float now) {
     return BLANK;
 }
 
-static void draw_swarmer_world(int slot) {
-    Player *p=&players[slot];
-    float now=weaponFrameSampled ? weaponFrameTime : (float)GetTime();
-    float crawl=clampf(hypotf(p->vel.x,p->vel.z)/MOVE_SPEED,0,1);
-    Color status=enemy_render_status(slot,now);
-    Vector3 body=swarmer_body_origin(p->pos);
+static void draw_swarmer_ground(int slot, Vector3 body, float now, float movement) {
     float ground=0;
     Vector3 above={body.x,body.y-SWARMER_SOLE_DEPTH+.03f,body.z};
     VoxelHit hitGround;
     if (above.y>0 && first_voxel_hit_detailed((Ray){above,{0,-1,0}},above.y,-1,false,&hitGround) && hitGround.normal.y>.5f)
         ground=above.y-hitGround.t;
-    swarmer_draw(body,ground,p->yaw,1,now+slot*.31f,crawl,status);
-    if (!swarmerShader.id && status.a) DrawBoundingBox(combatant_bounds(slot,PLAYER_SIZE*.5f),status);
+    swarmer_draw_puddle(body,ground,players[slot].yaw,1,now,movement);
 }
 
-static void draw_rifleman_world(int slot, bool emission) {
+static void draw_enemy_robot_world(int slot, bool emission) {
     Player *p=&players[slot];
+    EnemyType type=p->enemyType;
     float now=weaponFrameSampled ? weaponFrameTime : (float)GetTime();
     float movement=clampf(hypotf(p->vel.x,p->vel.z)/MOVE_SPEED,0,1);
-    Vector3 feet=p->pos;
-    feet.y-=BASE_EYE_HEIGHT;
-    WeaponPose held;
-    WeaponPose *grip=NULL;
-    if (drawWeaponModels && !emission) {
-        held=player_weapon_pose(slot,false);
-        grip=&held;
-    }
     Color status=enemy_render_status(slot,now);
-    rifleman_draw(feet,p->yaw,p->pitch,now+slot*.37f,movement,grip,status,emission);
+    float animationTime=now+slot*.37f;
+    if (type==ENEMY_TYPE_SWARMER) {
+        Vector3 origin=swarmer_body_origin(p->pos);
+        if (!emission) draw_swarmer_ground(slot,origin,animationTime,movement);
+        swarmer_robot_draw(origin,p->yaw,1,status,emission);
+    } else {
+        Vector3 feet=p->pos;
+        feet.y-=BASE_EYE_HEIGHT;
+        WeaponPose held;
+        const WeaponPose *grip=NULL;
+        WeaponMeleePose melee;
+        const Vector3 *strike=NULL;
+        if (!emission && (drawWeaponModels || p->meleeSwingActive)) {
+            if (drawWeaponModels && player_has_gun(slot)) {
+                held=player_weapon_pose(slot,false);
+                grip=&held;
+            } else if (p->meleeSwingActive) {
+                melee=weaponFrameSampled?weaponMeleeSamples[slot]:player_weapon_melee_sample(p,now);
+                if (melee.progress>=0 && melee.progress<=1) strike=&melee.strike_endpoint;
+            }
+        }
+        bool coreOpen=type==ENEMY_TYPE_FOUNDRY && enemy_core_open(slot);
+        if (coreOpen) status=Fade(GOLD,.70f+.19f*sinf(now*6));
+        enemy_robot_draw(type,fp_carrier(slot)?fpCarrierType[slot]:0,feet,p->yaw,p->pitch,animationTime,movement,
+                         grip,strike,status,coreOpen,emission);
+        if (!emission && (type==ENEMY_TYPE_GOLIATH || type==ENEMY_TYPE_SHIELDBEARER)) draw_melee_arm_world(slot);
+    }
     if (!emission && !riflemanShader.id && status.a) DrawBoundingBox(combatant_bounds(slot,PLAYER_SIZE*.5f),status);
 }
 
@@ -23016,8 +23029,8 @@ static void draw_players(void) {
             draw_player_tether_world(i);
             continue;
         }
-        if (rifleman_actor(i)) {
-            draw_rifleman_world(i,false);
+        if (enemy_robot_actor(i)) {
+            draw_enemy_robot_world(i,false);
             if (drawWeaponModels && i!=drawViewPlayerIndex) {
                 Vector3 eye=drawViewPlayerIndex>=0 ? players[drawViewPlayerIndex].pos : p->pos;
                 draw_player_weapon(i,eye,false,WEAPON_COLOR);
@@ -23025,63 +23038,21 @@ static void draw_players(void) {
             draw_player_tether_world(i);
             continue;
         }
-        bool swarmer=p->enemyType==ENEMY_TYPE_SWARMER;
-        float body_size = p->enemyType==ENEMY_TYPE_FOUNDRY?1.5f:PLAYER_SIZE;
-        Color base = player_palette_color(i);
-        if(enemy_is_special(i)) base=enemy_color(p->enemyType);
-        if (p->enemyType == ENEMY_TYPE_GOLIATH) {
-            base = (Color){ 35, 38, 48, 255 };
-        }
-        Vector3 render_pos = p->pos;
-        if (swarmer) draw_swarmer_world(i);
-        else {
-            DrawCube(render_pos, body_size, body_size, body_size, base);
-            DrawCubeWires(render_pos, body_size, body_size, body_size, scale_color(base, 0.75f, 255));
-        }
-        if (drawWeaponModels && i != drawViewPlayerIndex && !enemy_is_special(i)) {
-            Vector3 eye = drawViewPlayerIndex >= 0 ? players[drawViewPlayerIndex].pos : p->pos;
-            draw_player_weapon(i, eye, false, WEAPON_COLOR);
-        }
-        if (swarmer) continue;
-        if (i != drawViewPlayerIndex) {
-            draw_player_face(p, render_pos, body_size, base);
-        }
-        if (p->enemyType == ENEMY_TYPE_GOLIATH) {
-            float pulse = 0.5f + 0.5f * sinf((float)GetTime() * 5.0f);
-            Color coreEnergy = (Color){ 255, 90, 30, (unsigned char)(140 + 80 * pulse) };
-            DrawCubeWires(render_pos, body_size * 0.8f, body_size * 0.8f, body_size * 0.8f, coreEnergy);
+        const float body_size=PLAYER_SIZE;
+        Color base=player_palette_color(i);
+        Vector3 render_pos=p->pos;
+        DrawCube(render_pos,body_size,body_size,body_size,base);
+        DrawCubeWires(render_pos,body_size,body_size,body_size,scale_color(base,.75f,255));
+        if (i!=drawViewPlayerIndex) {
+            if (drawWeaponModels) {
+                Vector3 eye=drawViewPlayerIndex>=0?players[drawViewPlayerIndex].pos:p->pos;
+                draw_player_weapon(i,eye,false,WEAPON_COLOR);
+            }
+            draw_player_face(p,render_pos,body_size,base);
         }
         if (!drawWeaponModels || !player_has_gun(i)) draw_melee_arm_world(i);
         draw_player_tether_world(i);
-        bool enemyShell=gameMode==GAME_MODE_FIREFIGHT && i>=MAX_PLAYERS;
-        if(enemyShell) {
-            float ratio=p->matter/player_max_matter(p);
-            if(p->enemyType==ENEMY_TYPE_FOUNDRY && enemySpecial[i].coreMax>0) {
-                EnemySpecialState *boss=&enemySpecial[i];
-                ratio=enemy_core_open(i)?boss->coreHealth/boss->coreMax:(boss->lostMask?.5f:1);
-            }
-            bool depleted=p->isExposed || ratio<=0;
-            if(p->enemyType==ENEMY_TYPE_FOUNDRY && enemySpecial[i].coreMax>0)
-                depleted=enemy_core_open(i);
-            float hit=clampf(p->matter_flash_timer/.2f,0,1);
-            Vector3 extent={body_size+.12f,body_size+.12f,body_size+.12f};
-            Vector3 shellCenter=render_pos;
-            // Extend the body shell over each chassis' distinctive silhouette.
-            if(p->enemyType==ENEMY_TYPE_SCRAPPER){extent.z+=.24f;shellCenter.z+=.12f;}
-            if(p->enemyType==ENEMY_TYPE_SAPPER || p->enemyType==ENEMY_TYPE_LOBBER){
-                extent.y+=.4f;shellCenter.y+=.2f;
-            }
-            if(p->enemyType==ENEMY_TYPE_ANCHOR){extent.y+=.65f;shellCenter.y+=.325f;}
-            rlDrawRenderBatchActive();rlDisableDepthMask();
-            if(depleted) draw_depleted_box(shellCenter,extent);
-            else {
-                Color tint=durability_color(ratio);
-                DrawCubeV(shellCenter,extent,Fade(tint,.09f));
-                DrawCubeWiresV(shellCenter,extent,Fade(tint,.32f+.45f*hit));
-            }
-            rlDrawRenderBatchActive();rlEnableDepthMask();
-        }
-        if (!enemyShell && p->matter_flash_timer > 0.0f && !p->isExposed && p->matter > 0.0f) {
+        if (p->matter_flash_timer>0 && !p->isExposed && p->matter>0) {
             float flash = clampf(p->matter_flash_timer / 0.2f, 0.0f, 1.0f);
             float pulse = 0.5f + 0.5f * sinf((float)GetTime() * 8.0f);
             unsigned char alpha = (unsigned char)clampf(80.0f + 120.0f * flash * pulse, 60.0f, 210.0f);
@@ -23091,7 +23062,7 @@ static void draw_players(void) {
             DrawCubeWires(render_pos, body_size + 0.2f, body_size + 0.2f, body_size + 0.2f,
                           Fade(shield_color, 0.8f));
         }
-        if (!enemyShell && p->isExposed) {
+        if (p->isExposed) {
             float pulse = 0.5f + 0.5f * sinf((float)GetTime() * 6.0f);
             unsigned char alpha = (unsigned char)clampf(120.0f + 80.0f * pulse, 90.0f, 220.0f);
             Color exposed_color = (Color){ 220, 60, 60, alpha };
@@ -25502,7 +25473,7 @@ static void render_gameplay_view(RenderTexture2D *screens,
                     if(players[p].drainTarget || players[p].netDrainVisualActive)draw_player_tether_world(p);
                     if (p != i && periodic_visible(players[p].pos,3)) {
                         if(player_uses_rat(p) && (players[p].respawn_timer<=0 || characterSamples[p].downed)) draw_rat_world(p,true);
-                        if(rifleman_actor(p) && players[p].respawn_timer<=0) draw_rifleman_world(p,true);
+                        if(enemy_robot_actor(p) && players[p].respawn_timer<=0) draw_enemy_robot_world(p,true);
                         draw_player_weapon(p, imageCam.position, false, WEAPON_EMISSION);
                     }
                 }
@@ -27188,9 +27159,9 @@ int main(int argc, char **argv) {
                             if(player_uses_rat(i)) {
                                 draw_rat_world(i,false);continue;
                             }
-                            if(rifleman_actor(i)) {
+                            if(enemy_robot_actor(i)) {
                                 if(p->respawn_timer<=0) {
-                                    draw_rifleman_world(i,false);
+                                    draw_enemy_robot_world(i,false);
                                     if(drawWeaponModels) draw_player_weapon(i,imageCam.position,false,WEAPON_COLOR);
                                 }
                                 continue;

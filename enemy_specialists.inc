@@ -681,30 +681,18 @@ static void enemy_update(int i,float dt) {
     if(s->windup>0 || v_length(move)<.25f){p->vel.x=p->vel.z=0;return;}
     bot_apply_move(p,&botStates[i],move,MOVE_SPEED*speed,dt);
 }
-/* Shared silhouette details, independent of simulation state and usable in menus. */
-static void enemy_draw_details(EnemyType type,Vector3 p,Color c) {
-        if(type==ENEMY_TYPE_SCRAPPER) DrawCube(v_add(p,(Vector3){0,.1f,.5f}),.8f,.8f,.4f,c);
-        if(type==ENEMY_TYPE_SAPPER) {DrawCube(v_add(p,(Vector3){0,.4f,0}),.7f,.3f,.7f,c);DrawSphere(v_add(p,(Vector3){0,.7f,0}),.15f,ORANGE);}
-        if(type==ENEMY_TYPE_BUILDER) DrawCube(v_add(p,(Vector3){0,.4f,0}),1,.2f,1,c);
-        if(type==ENEMY_TYPE_LOBBER) DrawCylinder(v_add(p,(Vector3){0,.25f,0}),.4f,.3f,1,8,c);
-}
 static void enemy_draw(void) {
     tower_draw();
     for(int i=MAX_PLAYERS;i<activePlayers;i++) if(enemy_is_special(i) && players[i].respawn_timer<=0) {
         if(!periodic_visible(players[i].pos,5))continue;
         EnemySpecialState *s=&enemySpecial[i];Vector3 p=players[i].pos;Color c=enemy_color(players[i].enemyType);
-        /* Distinct silhouettes in addition to color: pack, mast, mortar, hardhat. */
-        enemy_draw_details(players[i].enemyType,p,c);
         if(players[i].enemyType==ENEMY_TYPE_ANCHOR) {
-            DrawLine3D(p,v_add(p,(Vector3){0,1.1f,0}),c);
             for(int j=MAX_PLAYERS;j<activePlayers;j++) if(enemy_braces(i,j)) {
                 Vector3 start=v_add(p,(Vector3){0,.9f,0}),end=world_image(players[j].pos,p);DrawLine3D(start,end,c);
                 if(enemySpecial[j].healingPulse>0)DrawCube(Vector3Lerp(start,end,fmodf(clarityClock*1.5f,1)),.12f,.12f,.12f,WHITE);
             }
         }
         if(players[i].enemyType==ENEMY_TYPE_FOUNDRY) {
-            DrawCube(p,1.5f,1.5f,1.5f,enemy_core_open(i)?GOLD:DARKGRAY);
-            DrawCubeWires(p,1.53f,1.53f,1.53f,enemy_core_open(i)?YELLOW:c);
             for(int n=0;n<s->equipmentCount;n++)if(s->equipment[n].group<4)DrawCubeWires(enemy_local(i,s->equipment[n].offset),.52f,.52f,.52f,ORANGE);
         }
         if(s->windup>0) {
