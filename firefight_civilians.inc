@@ -5,6 +5,7 @@ static bool civilian_alive(int id){
 static void civilian_kill(int id){
     if(netTransport.role==NET_ROLE_CLIENT || !civilian_alive(id))return;
     civilianDeaths|=1u<<id;
+    clarity_fur(civilians[id].body.pos,-1,false);
     villageSaveDirty=netTransport.role==NET_ROLE_OFFLINE;
 }
 static BoundingBox civilian_bounds(int id,Vector3 origin){

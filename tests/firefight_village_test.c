@@ -164,6 +164,13 @@ static void cover_and_debris(void) {
     puts("Props: cover, penetration, blasts, moving debris, periodic images and map gating passed");
 }
 
+static int fur_puffs(void){
+    int count=0;
+    for(int n=0;n<CLARITY_EFFECTS;n++)if(clarityEffects[n].id && clarityEffects[n].kind==CLARITY_FUR)count++;
+    return count;
+}
+
+
 static void lan(bool host) {
     assert(net_transport_global_init());
     const uint64_t initial=UINT64_C(1)<<VILLAGE_DOOR, both=initial|(UINT64_C(1)<<(VILLAGE_INSTANCES-1));
@@ -201,11 +208,11 @@ static void lan(bool host) {
         }else if(!host && netWorldReady && villageRemoteReady){
             uint32_t acknowledge=0;
             if(!sawInitial && villageBroken==initial){
-                assert(civiliansReady && civilianDeaths==1 && civilian_alive(1));
+                assert(civiliansReady && civilianDeaths==1 && civilian_alive(1) && fur_puffs()==0);
                 sawInitial=true;firstGeneration=fpGeneration;acknowledge=1;
                 assert(villageBurst[VILLAGE_DOOR]==0);
             }
-            if(!sawBreak && villageBroken==both && villageBurst[VILLAGE_INSTANCES-1]>0){
+            if(!sawBreak && villageBroken==both && fur_puffs()==1 && villageBurst[VILLAGE_INSTANCES-1]>0){
                 assert(civilianDeaths==3 && civilian_alive(2));
                 sawBreak=true;acknowledge=2;
             }
@@ -289,6 +296,24 @@ static void enemy_melee_props(void) {
     puts("Enemy melee: proximity, attack timing, cover, authority and enemy roles passed");
 }
 
+static void player_death_puff(void){
+    fresh_run();
+    firefightHumans=2;combatantLife[1]=LIFE_ALIVE;
+    players[0].invuln_timer=0;
+    kill_player(0,-1,false,false);
+    assert(combatantLife[0]==LIFE_DOWNED && fur_puffs()==0);
+    ff_update_coop(.016f);
+    assert(fur_puffs()==0);
+    combatantLife[1]=LIFE_UNUSED;
+    ff_update_coop(.016f);
+    assert(fur_puffs()==1);
+    clarity_tick(.81f);
+    assert(fur_puffs()==0);
+    gameMode=GAME_MODE_DEATHMATCH;
+    playerInput[1]=INPUT_TYPE_BOT_EASY;players[1].respawn_timer=0;
+    kill_player(1,-1,false,false);
+    assert(fur_puffs()==1);
+}
 static void civilian_survival(void){
     fresh_run();
     storyIntroPending=true;civilian_tick(.016f);
@@ -310,6 +335,7 @@ static void civilian_survival(void){
     int kills=firefightKillsTotal,lives=firefightTeamLives;
     update_enemy_contact_damage(.016f);
     assert(!civilian_alive(0) && combatantLife[slot]==LIFE_ALIVE && players[slot].respawn_timer<=0);
+    assert(fur_puffs()==1);civilian_kill(0);assert(fur_puffs()==1);
     assert(!ai_hostile(slot,CIVILIAN_FIRST) && kills==firefightKillsTotal && lives==firefightTeamLives);
     at=civilians[1].body.pos;
     assert(map_props_ray((Ray){at,{0,0,1}},1,0,-1,false));
@@ -409,7 +435,7 @@ int main(int argc,char **argv) {
     const char *role=getenv("FPS_VILLAGE_LAN");
     if(role)lan(strcmp(role,"host")==0);
     else{
-        hits_and_restore();cover_and_debris();enemy_melee_props();civilian_survival();
+        hits_and_restore();cover_and_debris();enemy_melee_props();civilian_survival();player_death_puff();
         if(argc>1)overhead(argv[1]);
         remove(savePath);
     }

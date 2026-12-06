@@ -89,9 +89,9 @@ static void clarity_effect_sound(ClarityEffect e,bool broadcast,SfxId explosionS
     if(e.kind==4){play_sfx_at(SFX_SQUEAK,e.pos,e.attacker,2,1);if(broadcast)clarity_net_event(e);return;}
     int slot=0;for(int n=0;n<CLARITY_EFFECTS;n++){if(!clarityEffects[n].id){slot=n;break;}if(clarityEffects[n].age>clarityEffects[slot].age)slot=n;}
     clarityEffects[slot]=e;
-    if(e.kind==1){play_sfx_at(SFX_DEATH,e.pos,-1,3,e.type==ENEMY_TYPE_SWARMER?1.6f:.8f);if(e.attacker>=0 && e.attacker<MAX_COMBATANTS){killConfirm[e.attacker]=.45f;if(net_player_is_local(e.attacker) && !is_player_bot(e.attacker))play_sfx(SFX_KILL);}}
+    if(e.kind==1 || (e.kind==CLARITY_FUR && e.type)){play_sfx_at(SFX_DEATH,e.pos,-1,3,e.type==ENEMY_TYPE_SWARMER?1.6f:.8f);if(e.attacker>=0 && e.attacker<MAX_COMBATANTS){killConfirm[e.attacker]=.45f;if(net_player_is_local(e.attacker) && !is_player_bot(e.attacker))play_sfx(SFX_KILL);}}
     else if(e.kind==3) play_sfx_at(SFX_SHIELD,e.pos,-1,1,1);
-    else play_sfx_at(explosionSound,e.pos,-1,3,1);
+    else if(e.kind!=CLARITY_FUR)play_sfx_at(explosionSound,e.pos,-1,3,1);
     if(broadcast)clarity_net_event(e);
 }
 static SfxId lab_next_voice(int voice);
@@ -118,9 +118,18 @@ static void clarity_spawn(int slot) {
     if(enemyLab || netTransport.role==NET_ROLE_CLIENT)return;
     clarity_effect((ClarityEffect){.id=clarityNextId++,.kind=3,.type=players[slot].enemyType,.attacker=-1,.pos=players[slot].pos},true);
 }
+static void clarity_fur(Vector3 position,int attacker,bool playerDeath) {
+    if(netTransport.role==NET_ROLE_CLIENT)return;
+    clarity_effect((ClarityEffect){.id=clarityNextId++,.kind=CLARITY_FUR,.type=playerDeath,
+        .pos=v_add(position,(Vector3){0,-.36f,0}),.attacker=attacker},true);
+}
 static void clarity_death(int slot,int attacker) {
     swarmHintActive[slot]=false;
     if(netTransport.role==NET_ROLE_CLIENT)return;
+    if(slot<MAX_PLAYERS){
+        clarity_fur(players[slot].pos,attacker,true);
+        return;
+    }
     feedback_body(slot);
     clarity_effect((ClarityEffect){.id=clarityNextId++,.kind=1,.type=players[slot].enemyType,.attacker=attacker,.pos=players[slot].pos,.yaw=players[slot].yaw},true);
 }
@@ -288,6 +297,7 @@ static void clarity_draw(void) {
     clarity_grenades_draw(WEAPON_COLOR);
     for(int n=0;n<CLARITY_EFFECTS;n++)if(clarityEffects[n].id){ClarityEffect *e=&clarityEffects[n];float t=e->age;Color color=e->kind==2?ORANGE:e->type==ENEMY_TYPE_SWARMER?RED:LIGHTGRAY;
         if(!periodic_visible(e->pos,4))continue;
+        if(e->kind==CLARITY_FUR){feedback_fur(e);continue;}
         if(e->kind==2){feedback_blast(e);continue;}
         if(e->kind==3){
             float fade=clampf(1-t/.8f,0,1),radius=.3f+t*1.5f;

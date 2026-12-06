@@ -132,6 +132,7 @@ static void ff_update_coop(float dt) {
     }
     if(!alive && !pending && !ff_between_waves()) {
         for(int i=0;i<firefightHumans;i++) if(combatantLife[i]==LIFE_DOWNED) {
+            clarity_fur(players[i].death_pos,-1,true);
             players[i].deaths++; ff_resolve_death(i);
             pending |= combatantLife[i]==LIFE_WAITING;
         }

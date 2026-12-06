@@ -104,6 +104,32 @@ static void feedback_shutdown(void) {
     if(blastShader.id && blastShader.id!=rlGetShaderIdDefault())UnloadShader(blastShader);
     blastShader=(Shader){0};blastShaderAttempted=false;
 }
+/* Tapered clumps spread quickly, then slow and flutter as they fall. */
+static void feedback_fur(const ClarityEffect *e) {
+    static const Color fur[]={{74,67,62,255},{122,111,100,255},{160,146,132,255},{202,192,178,255}};
+    float t=e->age,spread=1-expf(-5*t);
+    float fade=clampf((.8f-t)/.35f,0,1);
+    rlDrawRenderBatchActive();rlDisableBackfaceCulling();rlDisableDepthMask();
+    for(int n=0;n<52;n++){
+        float seed=(e->id%97)*.37f+n*2.399963f;
+        float y=(n+.5f)*2/52-1,r=sqrtf(1-y*y);
+        Vector3 dir={r*cosf(seed),y,r*sinf(seed)};
+        float reach=.64f+.12f*((n*13)%7);
+        Vector3 at=v_add(e->pos,v_mul(dir,reach*(spread+.07f)));
+        at.y+=t*(1.0f-1.95f*t);
+        float twist=seed+t*(3+n%4);
+        Vector3 tip={cosf(twist)*.12f,.06f+sinf(twist)*.09f,sinf(twist)*.12f};
+        Vector3 side={-sinf(twist)*.032f,0,cosf(twist)*.032f};
+        Color col=Fade(fur[n%4],fade);
+        for(int strand=-1;strand<=1;strand++){
+            Vector3 root=v_add(at,v_mul(side,strand*.85f));
+            Vector3 end=v_add(v_add(root,v_mul(tip,1-.2f*abs(strand))),v_mul(side,strand*.8f));
+            DrawTriangle3D(v_sub(root,side),v_add(root,side),end,col);
+        }
+    }
+    rlDrawRenderBatchActive();rlEnableDepthMask();rlEnableBackfaceCulling();
+}
+
 static void feedback_blast(ClarityEffect *e) {
     if(!blastShaderAttempted) {
         blastShaderAttempted=true;
