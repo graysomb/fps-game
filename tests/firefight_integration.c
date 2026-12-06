@@ -37,13 +37,176 @@ static void capture_arena(const char *path) {
     Image mapImage=LoadImageFromTexture(mapShot.texture);ImageFlipVertical(&mapImage);
     ExportImage(mapImage,path);UnloadImage(mapImage);UnloadRenderTexture(mapShot);
 }
-int main(int argc,char **argv) {
-    if(!parse_physics_arguments(argc,argv))return 2;
-    SetLoggingEnabled(false);SetTraceLogLevel(LOG_WARNING);
-    SetConfigFlags(FLAG_WINDOW_HIDDEN);
-    InitWindow(1920,1080,"Firefight integration");
-    assert(IsWindowReady());
-    init_pbd_thread_pool();assert(initialize_physics_backend());
+
+static void lobby_input_frame(void) {
+    assert(ce_frame() || couch_frame());
+    memset(testKeys,0,sizeof(testKeys));
+    memset(testButtons,0,sizeof(testButtons));
+    memset(testAxes,0,sizeof(testAxes));
+}
+
+static void lobby_key(int key) {
+    testKeys[key]=true;
+    lobby_input_frame();
+}
+
+static void lobby_pad(int device, int button) {
+    testButtons[device][button]=true;
+    lobby_input_frame();
+}
+
+static void test_firefight_lobby_navigation(void) {
+    memset(testPads,0,sizeof(testPads));
+    gameMode=GAME_MODE_FIREFIGHT;
+    gameState=GAME_STATE_MENU;
+    firefightFoundry=true;
+    couch_firefight_options();
+    couchSelection=1;
+    lobby_key(KEY_ENTER);
+    assert(couchLobby && couchSelection==FF_LOBBY_READY && !couchReady[0]);
+
+    bool endless=firefightEndless, checkpoints=firefightCheckpoints;
+    lobby_key(KEY_RIGHT);
+    assert(firefightEndless==endless);
+    lobby_key(KEY_DOWN);
+    assert(couchSelection==FF_LOBBY_BACK);
+    lobby_key(KEY_DOWN);
+    assert(couchSelection==FF_LOBBY_MODE);
+    lobby_key(KEY_UP);
+    assert(couchSelection==FF_LOBBY_BACK);
+    lobby_key(KEY_UP);
+    assert(couchSelection==FF_LOBBY_READY);
+    lobby_key(KEY_DOWN);
+    lobby_key(KEY_DOWN);
+    lobby_key(KEY_ENTER);
+    assert(firefightEndless!=endless && gameState==GAME_STATE_MENU);
+    lobby_key(KEY_LEFT);
+    assert(firefightEndless==endless);
+
+    lobby_key(KEY_DOWN);
+    assert(couchSelection==FF_LOBBY_MAP);
+    lobby_key(KEY_ENTER);
+    assert(ce.lobby && couchLobby && !couchReady[0]);
+    lobby_key(KEY_ESCAPE);
+    assert(!ce.menu && couchLobby && couchSelection==FF_LOBBY_MAP);
+    lobby_key(KEY_DOWN);
+    lobby_key(KEY_RIGHT);
+    assert(couchSelection==FF_LOBBY_CHECKPOINTS && firefightCheckpoints!=checkpoints);
+    lobby_key(KEY_ENTER);
+    assert(firefightCheckpoints==checkpoints);
+    lobby_key(KEY_C);
+    assert(firefightCheckpoints!=checkpoints);
+    lobby_key(KEY_C);
+    assert(firefightCheckpoints==checkpoints);
+    lobby_key(KEY_TAB);
+    assert(ce.lobby && couchSelection==FF_LOBBY_MAP);
+    lobby_key(KEY_ESCAPE);
+
+    NetTransport occupied={0};
+    assert(net_transport_host(&occupied,0) && occupied.host->address.port);
+    uint16_t requestedPort=netRequestedPort;
+    netRequestedPort=occupied.host->address.port;
+    lobby_key(KEY_H);
+    assert(couchLobby && couchSelection==FF_LOBBY_HOST && netTransport.role==NET_ROLE_OFFLINE);
+    assert(couchFirefightHostError && netTransport.last_error[0]);
+    net_transport_shutdown(&occupied);
+    lobby_key(KEY_ENTER);
+    assert(!couchLobby && gameState==GAME_STATE_LOBBY && netTransport.role==NET_ROLE_HOST);
+    net_transport_shutdown(&netTransport);
+    netRequestedRole=NET_ROLE_OFFLINE;
+    netRequestedPort=requestedPort;
+
+    gameState=GAME_STATE_MENU;
+    couch_firefight_options();
+    couchSelection=1;
+    lobby_key(KEY_ENTER);
+    lobby_key(KEY_DOWN);
+    lobby_key(KEY_ENTER);
+    assert(couchFirefightMenu && !couchLobby && couchSelection==1);
+    lobby_key(KEY_ENTER);
+    lobby_key(KEY_ESCAPE);
+    assert(couchFirefightMenu && !couchLobby && couchSelection==1);
+    lobby_key(KEY_ENTER);
+    lobby_key(KEY_ENTER);
+    assert(!couchLobby && gameState==GAME_STATE_PLAYING && firefightHumans==1);
+
+    gameState=GAME_STATE_MENU;
+    couch_firefight_options();
+    couchSelection=1;
+    lobby_key(KEY_ENTER);
+    lobby_key(KEY_K);
+    assert(multiplayerActivePlayers==2 && multiplayerPlayerInput[1]==INPUT_TYPE_KEYBOARD);
+
+    testPads[1]=true;
+    lobby_key(KEY_UP);
+    assert(couchSelection==FF_LOBBY_READY && multiplayerPlayerInput[0]==INPUT_TYPE_KEYBOARD);
+    lobby_pad(1,GAMEPAD_BUTTON_RIGHT_FACE_DOWN);
+    assert(!couchReady[0] && !couchReady[1]);
+    lobby_pad(1,GAMEPAD_BUTTON_MIDDLE_RIGHT);
+    assert(multiplayerActivePlayers==3 && seat_device(2)==1);
+    testPads[3]=true;
+    lobby_pad(3,GAMEPAD_BUTTON_MIDDLE_RIGHT);
+    assert(multiplayerActivePlayers==4);
+    lobby_pad(3,GAMEPAD_BUTTON_RIGHT_FACE_RIGHT);
+    assert(multiplayerActivePlayers==3 && couchLobby);
+
+    testAxes[1][GAMEPAD_AXIS_LEFT_Y]=-0.8f;
+    lobby_input_frame();
+    assert(couchSelection==FF_LOBBY_HOST);
+    lobby_pad(1,GAMEPAD_BUTTON_LEFT_FACE_DOWN);
+    assert(couchSelection==FF_LOBBY_READY);
+    lobby_key(KEY_TAB);
+    assert(!ce.menu);
+    lobby_pad(1,GAMEPAD_BUTTON_RIGHT_FACE_UP);
+    assert(ce.lobby && couchSelection==FF_LOBBY_MAP);
+    lobby_pad(1,GAMEPAD_BUTTON_RIGHT_FACE_RIGHT);
+    assert(!ce.menu && couchLobby && couchSelection==FF_LOBBY_MAP);
+    lobby_pad(1,GAMEPAD_BUTTON_LEFT_FACE_UP);
+    lobby_pad(1,GAMEPAD_BUTTON_LEFT_FACE_UP);
+    lobby_pad(1,GAMEPAD_BUTTON_LEFT_FACE_UP);
+    assert(couchSelection==FF_LOBBY_READY);
+
+    lobby_pad(1,GAMEPAD_BUTTON_RIGHT_FACE_DOWN);
+    assert(!couchReady[0] && !couchReady[1] && couchReady[2]);
+    lobby_key(KEY_ENTER);
+    assert(couchReady[0] && !couchReady[1] && couchReady[2]);
+    testKeys[KEY_RIGHT_SHIFT]=true;
+    lobby_pad(1,GAMEPAD_BUTTON_RIGHT_FACE_LEFT);
+    assert(firefightCheckpoints!=checkpoints && gameState==GAME_STATE_MENU);
+    assert(!couchReady[0] && !couchReady[1] && !couchReady[2]);
+
+    lobby_key(KEY_ENTER);
+    lobby_pad(1,GAMEPAD_BUTTON_RIGHT_FACE_DOWN);
+    testPads[1]=testPads[3]=false;
+    lobby_key(KEY_RIGHT_SHIFT);
+    assert(couchLobby && couchMenuDevice==-1 && couchReady[0] && couchReady[1] && !couchReady[2]);
+    lobby_key(KEY_DOWN);
+    assert(couchSelection==FF_LOBBY_BACK);
+    lobby_key(KEY_UP);
+    testPads[1]=true;
+    lobby_pad(1,GAMEPAD_BUTTON_RIGHT_FACE_DOWN);
+    assert(!couchLobby && gameState==GAME_STATE_PLAYING && firefightHumans==3);
+
+    gameState=GAME_STATE_MENU;
+    couch_firefight_options();
+    couchSelection=1;
+    lobby_pad(1,GAMEPAD_BUTTON_RIGHT_FACE_DOWN);
+    lobby_pad(1,GAMEPAD_BUTTON_RIGHT_FACE_RIGHT);
+    assert(couchFirefightMenu && !couchLobby && couchSelection==1);
+
+    for (int i=0; i<4; ++i) testPads[i]=true;
+    lobby_pad(1,GAMEPAD_BUTTON_RIGHT_FACE_DOWN);
+    assert(couchLobby && couchSelection==FF_LOBBY_READY && seat_device(0)==1);
+    for (int i=0; i<4; ++i) testButtons[i][GAMEPAD_BUTTON_MIDDLE_RIGHT]=true;
+    lobby_input_frame();
+    assert(multiplayerActivePlayers==4);
+    for (int i=0; i<4; ++i) testButtons[i][GAMEPAD_BUTTON_RIGHT_FACE_DOWN]=true;
+    lobby_input_frame();
+    assert(!couchLobby && gameState==GAME_STATE_PLAYING && firefightHumans==4);
+    puts("Firefight lobby navigation, hosting, and solo, mixed, and four-controller starts passed");
+}
+
+static void test_firefight_campaign(void) {
     gameMode=GAME_MODE_FIREFIGHT;firefightFoundry=true;
     multiplayerActivePlayers=4;firefightPractice=false;
     ResetGame();gameState=GAME_STATE_PLAYING;
@@ -163,7 +326,7 @@ int main(int argc,char **argv) {
     testButtons[0][GAMEPAD_BUTTON_RIGHT_FACE_DOWN]=true;couch_frame();memset(testButtons,0,sizeof(testButtons));
     assert(couchFirefightMenu && !couchLobby && couchSelection==1);
     testButtons[0][GAMEPAD_BUTTON_RIGHT_FACE_DOWN]=true;couch_frame();memset(testButtons,0,sizeof(testButtons));
-    assert(couchLobby && multiplayerActivePlayers==1);
+    assert(couchLobby && multiplayerActivePlayers==1 && couchSelection==FF_LOBBY_READY);
     for(int i=1;i<4;i++)testButtons[i][GAMEPAD_BUTTON_MIDDLE_RIGHT]=true;
     couch_frame();memset(testButtons,0,sizeof(testButtons));assert(multiplayerActivePlayers==4);
     for(int i=0;i<4;i++)testButtons[i][GAMEPAD_BUTTON_RIGHT_FACE_DOWN]=true;
@@ -277,6 +440,19 @@ int main(int argc,char **argv) {
     enemyLabPaused=false;enemy_tick(3.1f);assert(players[0].respawn_timer==0);
     enemy_lab_exit();assert(!enemyLab && firefightFoundry);
     puts("Crosscut: 2/3/4 seats, screened spawns, destruction fallback, rematch passed");
+}
+
+int main(int argc,char **argv) {
+    bool lobbyOnly=argc==2 && strcmp(argv[1],"--lobby")==0;
+    if(!lobbyOnly && !parse_physics_arguments(argc,argv))return 2;
+    SetLoggingEnabled(false);SetTraceLogLevel(LOG_WARNING);
+    SetConfigFlags(FLAG_WINDOW_HIDDEN);
+    InitWindow(1920,1080,"Firefight integration");
+    assert(IsWindowReady());
+    init_pbd_thread_pool();assert(initialize_physics_backend());
+    if(!lobbyOnly)test_firefight_campaign();
+    test_firefight_lobby_navigation();
     shutdown_pbd_thread_pool();gpu_physics_shutdown();CloseWindow();
-    puts("Firefight integration passed");return 0;
+    if(!lobbyOnly)puts("Firefight integration passed");
+    return 0;
 }
