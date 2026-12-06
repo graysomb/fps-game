@@ -1,9 +1,15 @@
 /* Offline couch shell. LAN keeps its existing UI and four-seat protocol. */
 static bool couchLobby=false, couchAdvanced=false, couchSettings=false;
 static bool couchFirefightMenu=false;
+static bool couchFirefightHostError=false;
 static bool couchReady[MAX_PLAYERS];
 static int couchSelection=0, couchSettingSeat=0, couchSettingRow=0;
 static float couchNavDelay=0;
+
+enum {
+    FF_LOBBY_MODE, FF_LOBBY_MAP, FF_LOBBY_CHECKPOINTS,
+    FF_LOBBY_HOST, FF_LOBBY_READY, FF_LOBBY_BACK, FF_LOBBY_ROW_COUNT
+};
 
 static void couch_load_settings(void) {ct_load();}
 static bool couch_button(int seat, int button) {
@@ -48,7 +54,9 @@ static void couch_begin_lobby(bool practice) {
     enemyLab=false;
     if(gameMode==GAME_MODE_DEATHMATCH) {currentWorldType=WORLD_TYPE_CROSSCUT;useCustomMap=false;}
     firefightPractice=practice;
-    couchLobby=true; couchSelection=0;
+    couchLobby=true;
+    couchSelection=gameMode==GAME_MODE_FIREFIGHT && !practice ? FF_LOBBY_READY : 0;
+    couchFirefightHostError=false;
     multiplayerActivePlayers=1;
     int device=couch_menu_device();
     multiplayerPlayerInput[0]=device>=0?INPUT_TYPE_GAMEPAD:INPUT_TYPE_KEYBOARD;
@@ -80,6 +88,192 @@ static void couch_return_to_lobby(void) {
     gameState=GAME_STATE_MENU;memset(couchReady,0,sizeof(couchReady));
     if(fp_active())couch_firefight_options();else couchLobby=true;
 }
+
+static void couch_join_lobby_seats(void) {
+    if (firefightPractice) return;
+    for (int device=0; device<MAX_PLAYERS && multiplayerActivePlayers<MAX_PLAYERS; ++device) {
+        if (!IsGamepadAvailable(device) || !IsGamepadButtonPressed(device,GAMEPAD_BUTTON_MIDDLE_RIGHT)) continue;
+        bool used=false;
+        for (int seat=0; seat<multiplayerActivePlayers; ++seat) {
+            if (multiplayerPlayerInput[seat]==INPUT_TYPE_GAMEPAD && seat_device(seat)==device) used=true;
+        }
+        if (!used) {
+            int seat=multiplayerActivePlayers++;
+            multiplayerPlayerInput[seat]=INPUT_TYPE_GAMEPAD;
+            localSeats[seat].device=device;
+            couchReady[seat]=false;
+        }
+    }
+    if (multiplayerActivePlayers<2 && IsKeyPressed(KEY_K)) {
+        int seat=multiplayerActivePlayers++;
+        multiplayerPlayerInput[seat]=INPUT_TYPE_KEYBOARD;
+        couchReady[seat]=false;
+    }
+}
+
+static void couch_remove_lobby_seat(int seat) {
+    --multiplayerActivePlayers;
+    for (int i=seat; i<multiplayerActivePlayers; ++i) {
+        multiplayerPlayerInput[i]=multiplayerPlayerInput[i+1];
+        localSeats[i]=localSeats[i+1];
+        couchReady[i]=false;
+    }
+    couchReady[multiplayerActivePlayers]=false;
+}
+
+static void couch_lobby_text(const char *text, int x, int y, int font, int width, Color color) {
+    if (MeasureText(text,font)<=width) {
+        DrawText(text,x,y,font,color);
+        return;
+    }
+    char shortened[sizeof(cmError)];
+    size_t end=strlen(text);
+    if (end>sizeof(shortened)-3) end=sizeof(shortened)-3;
+    while (end>0) {
+        do { --end; } while (end>0 && ((unsigned char)text[end]&0xC0)==0x80);
+        memcpy(shortened,text,end);
+        memcpy(shortened+end,"...",4);
+        if (MeasureText(shortened,font)<=width) {
+            DrawText(shortened,x,y,font,color);
+            return;
+        }
+    }
+}
+
+static void couch_draw_firefight_lobby(int device, int menuSeat) {
+    int width=GetScreenWidth(), height=GetScreenHeight();
+    bool compact=height<500 || width<800;
+    int margin=compact?20:48, top=compact?64:116, rowHeight=compact?30:48;
+    int font=compact?16:24, detail=compact?14:18;
+    int rosterWidth=(width-3*margin)/3, menuWidth=width-3*margin-rosterWidth;
+    int rosterX=2*margin+menuWidth;
+    const char *map=useCustomMap && cmRuntime ? cmRuntime->name : "Foundry Holdout";
+    const char *labels[FF_LOBBY_ROW_COUNT]={
+        firefightEndless?"Mode  Endless Survival":"Mode  Twelve-wave Firefight",
+        TextFormat("Map  %s",map),
+        firefightCheckpoints?"Checkpoints  On":"Checkpoints  Off",
+        "Host LAN",
+        menuSeat<0?"Ready  Menu device has no seat":TextFormat("%s  P%d",couchReady[menuSeat]?"Unready":"Ready",menuSeat+1),
+        "Back"
+    };
+
+    BeginDrawing();
+    ClearBackground((Color){16,21,30,255});
+    DrawText("FIREFIGHT LOBBY",margin,compact?20:40,compact?24:36,RAYWHITE);
+    for (int row=0; row<FF_LOBBY_ROW_COUNT; ++row) {
+        int y=top+row*rowHeight;
+        bool selected=row==couchSelection;
+        if (selected) DrawRectangle(margin,y,menuWidth,rowHeight-4,(Color){40,77,94,255});
+        couch_lobby_text(labels[row],margin+8,y+(rowHeight-font-4)/2,font,menuWidth-16,selected?GOLD:LIGHTGRAY);
+    }
+    DrawText("Players",rosterX,top+4,font,RAYWHITE);
+    int rosterTop=top+(compact?32:48), seatHeight=compact?37:48;
+    for (int seat=0; seat<multiplayerActivePlayers; ++seat) {
+        bool pad=multiplayerPlayerInput[seat]==INPUT_TYPE_GAMEPAD;
+        bool seatConnected=!pad || IsGamepadAvailable(seat_device(seat));
+        int y=rosterTop+seat*seatHeight;
+        const char *label=pad?TextFormat("P%d  Controller %d",seat+1,seat_device(seat)+1):TextFormat("P%d  Keyboard",seat+1);
+        DrawText(label,rosterX,y,detail,LIGHTGRAY);
+        DrawText(!seatConnected?"Disconnected":couchReady[seat]?"Ready":"Not ready",
+                 rosterX,y+detail,detail,!seatConnected?ORANGE:couchReady[seat]?GOLD:LIGHTGRAY);
+    }
+    int footer=top+FF_LOBBY_ROW_COUNT*rowHeight+6;
+    const char *controls=device<0?"Keyboard: Up/Down select  |  Enter confirm  |  Esc back":
+                                 TextFormat("Controller %d: D-pad / stick select  |  A confirm  |  B back",device+1);
+    DrawText(controls,margin,footer,detail,RAYWHITE);
+    DrawText("Join: Start / K  |  Other players ready: A / Enter (P1) / Right Shift (P2)",margin,footer+detail+6,detail,LIGHTGRAY);
+    const char *error=couchSelection==FF_LOBBY_HOST && couchFirefightHostError ? (netTransport.last_error[0]?netTransport.last_error:"Unable to host LAN") :
+                      useCustomMap ? cmError : "";
+    couch_lobby_text(error,margin,footer+2*(detail+6),detail,width-2*margin,ORANGE);
+    EndDrawing();
+}
+
+static bool couch_firefight_lobby_frame(bool confirm, bool back) {
+    int device=couch_menu_device();
+    couchSelection=(couchSelection+couch_axis(false)+FF_LOBBY_ROW_COUNT)%FF_LOBBY_ROW_COUNT;
+    if (back || (confirm && couchSelection==FF_LOBBY_BACK)) {
+        memset(couchReady,0,sizeof(couchReady));
+        couch_firefight_options();
+        couchSelection=1;
+        return true;
+    }
+
+    couch_join_lobby_seats();
+    int menuSeat=-1;
+    bool removedSeat=false;
+    for (int seat=0; seat<multiplayerActivePlayers; ++seat) {
+        bool pad=multiplayerPlayerInput[seat]==INPUT_TYPE_GAMEPAD;
+        bool ownsMenu=pad ? seat_device(seat)==device : device<0;
+        bool leave=pad ? !ownsMenu && couch_button(seat,GAMEPAD_BUTTON_RIGHT_FACE_RIGHT) : IsKeyPressed(KEY_BACKSPACE);
+        if (seat>0 && leave && !removedSeat) {
+            couch_remove_lobby_seat(seat);
+            --seat;
+            removedSeat=true;
+            continue;
+        }
+        if (ownsMenu && menuSeat<0) menuSeat=seat;
+        if (pad && !IsGamepadAvailable(seat_device(seat))) couchReady[seat]=false;
+    }
+
+    int action=confirm ? couchSelection : FF_LOBBY_ROW_COUNT;
+    if (!confirm) {
+        if (device<0 ? IsKeyPressed(KEY_TAB) : couch_menu_button(GAMEPAD_BUTTON_RIGHT_FACE_UP)) action=FF_LOBBY_MAP;
+        else if (device<0 ? IsKeyPressed(KEY_C) : couch_menu_button(GAMEPAD_BUTTON_RIGHT_FACE_LEFT)) action=FF_LOBBY_CHECKPOINTS;
+        else if (device<0 && IsKeyPressed(KEY_H)) action=FF_LOBBY_HOST;
+        else if ((couchSelection==FF_LOBBY_MODE || couchSelection==FF_LOBBY_CHECKPOINTS) && couch_axis(true)) action=couchSelection;
+    }
+
+    switch (action) {
+        case FF_LOBBY_MODE:
+            firefightEndless=!firefightEndless;
+            firefightFoundry=true;
+            memset(couchReady,0,sizeof(couchReady));
+            break;
+        case FF_LOBBY_CHECKPOINTS:
+            firefightCheckpoints=!firefightCheckpoints;
+            memset(couchReady,0,sizeof(couchReady));
+            break;
+        case FF_LOBBY_MAP:
+            couchSelection=FF_LOBBY_MAP;
+            memset(couchReady,0,sizeof(couchReady));
+            ce_library(true);
+            return true;
+        case FF_LOBBY_HOST:
+            couchSelection=FF_LOBBY_HOST;
+            netTransport.last_error[0]=0;
+            couchFirefightHostError=!net_transport_host(&netTransport,netRequestedPort);
+            if (!couchFirefightHostError) {
+                netRequestedRole=NET_ROLE_HOST;
+                netRequestedCreative=false;
+                netRequestedLocalPlayers=multiplayerActivePlayers;
+                net_set_host_local_players(multiplayerActivePlayers);
+                netLobbyStarted=false;
+                couchLobby=false;
+                gameState=GAME_STATE_LOBBY;
+                return true;
+            }
+            break;
+        default: {
+            bool allReady=!removedSeat;
+            for (int seat=0; seat<multiplayerActivePlayers; ++seat) {
+                bool pad=multiplayerPlayerInput[seat]==INPUT_TYPE_GAMEPAD;
+                bool ready=seat==menuSeat && action==FF_LOBBY_READY;
+                if (pad && seat!=menuSeat) ready=couch_button(seat,GAMEPAD_BUTTON_RIGHT_FACE_DOWN);
+                if (!pad && (seat>0 || seat!=menuSeat)) ready|=IsKeyPressed(seat==0?KEY_ENTER:KEY_RIGHT_SHIFT);
+                if (ready) couchReady[seat]=!couchReady[seat];
+                allReady &= couchReady[seat];
+            }
+            if (allReady) {
+                couch_launch();
+                if (!couchLobby) return true;
+            }
+            break;
+        }
+    }
+    couch_draw_firefight_lobby(device,menuSeat);
+    return true;
+}
+
 static void ff_draw_hud(int i,int w,int h) {
     if(enemyLab) {enemy_lab_hud(w,h);return;}
     if(fpSaveEnabled && fpSaveError)DrawText("Firefight save failed - check save-folder access/free space",12,h-42,14,ORANGE);
@@ -260,18 +454,14 @@ static bool couch_frame(void) {
         return true;
     }
     if(couchLobby) {
-        for(int d=0;d<4;d++) if(IsGamepadAvailable(d)&&IsGamepadButtonPressed(d,GAMEPAD_BUTTON_MIDDLE_RIGHT)) {
-            bool used=false;for(int i=0;i<multiplayerActivePlayers;i++) if(multiplayerPlayerInput[i]==INPUT_TYPE_GAMEPAD&&seat_device(i)==d) used=true;
-            if(!used && multiplayerActivePlayers<4 && !firefightPractice) {int i=multiplayerActivePlayers++;multiplayerPlayerInput[i]=INPUT_TYPE_GAMEPAD;localSeats[i].device=d;couchReady[i]=false;}
-        }
-        if(IsKeyPressed(KEY_K) && multiplayerActivePlayers<2 && !firefightPractice) {int i=multiplayerActivePlayers++;multiplayerPlayerInput[i]=INPUT_TYPE_KEYBOARD;couchReady[i]=false;}
+        if(gameMode==GAME_MODE_FIREFIGHT && !firefightPractice)return couch_firefight_lobby_frame(confirm,back);
+        couch_join_lobby_seats();
         int count=firefightPractice?1:multiplayerActivePlayers;
         bool all=true;
         for(int i=0;i<count;i++) {
             if(couch_button(i,GAMEPAD_BUTTON_RIGHT_FACE_DOWN)||(multiplayerPlayerInput[i]==INPUT_TYPE_KEYBOARD&&IsKeyPressed(i==0?KEY_ENTER:KEY_RIGHT_SHIFT))) couchReady[i]=!couchReady[i];
             if(i>0&&(couch_button(i,GAMEPAD_BUTTON_RIGHT_FACE_RIGHT)||(multiplayerPlayerInput[i]==INPUT_TYPE_KEYBOARD&&IsKeyPressed(KEY_BACKSPACE)))) {
-                for(int j=i;j<count-1;j++) {multiplayerPlayerInput[j]=multiplayerPlayerInput[j+1];localSeats[j]=localSeats[j+1];couchReady[j]=false;}
-                multiplayerActivePlayers--;all=false;break;
+                couch_remove_lobby_seat(i);all=false;break;
             }
             all &= couchReady[i];
         }
@@ -283,24 +473,14 @@ static bool couch_frame(void) {
         if(gameMode==GAME_MODE_DEATHMATCH && (IsKeyPressed(KEY_TAB)||couch_menu_button(GAMEPAD_BUTTON_RIGHT_FACE_UP))) {
             ce_library(true);memset(couchReady,0,sizeof(couchReady));all=false;
         }
-        if(change && gameMode==GAME_MODE_FIREFIGHT && !firefightPractice) {
-            firefightEndless=!firefightEndless;firefightFoundry=true;memset(couchReady,0,sizeof(couchReady));all=false;
-        }
-        if(gameMode==GAME_MODE_FIREFIGHT && !firefightPractice && (IsKeyPressed(KEY_C)||couch_menu_button(GAMEPAD_BUTTON_RIGHT_FACE_LEFT))){firefightCheckpoints=!firefightCheckpoints;memset(couchReady,0,sizeof(couchReady));all=false;}
-        if(gameMode==GAME_MODE_FIREFIGHT && !firefightPractice && (IsKeyPressed(KEY_TAB)||couch_menu_button(GAMEPAD_BUTTON_RIGHT_FACE_UP))){ce_library(true);memset(couchReady,0,sizeof(couchReady));all=false;}
-        if(gameMode==GAME_MODE_FIREFIGHT && !firefightPractice && IsKeyPressed(KEY_H)){
-            netRequestedRole=NET_ROLE_HOST;netRequestedCreative=false;netRequestedLocalPlayers=count;
-            if(net_transport_host(&netTransport,netRequestedPort)){net_set_host_local_players(count);netLobbyStarted=false;couchLobby=false;gameState=GAME_STATE_LOBBY;return true;}
-        }
         BeginDrawing();couch_title(firefightPractice?"LEARN COMBAT":gameMode==GAME_MODE_FIREFIGHT?"FIREFIGHT LOBBY":"LOCAL VERSUS LOBBY");
-        couch_row(0,firefightPractice?"Harvest > expose > melee > throw":gameMode==GAME_MODE_FIREFIGHT?(firefightEndless?"Endless Survival (left/right changes mode)":"Twelve-wave Firefight (left/right changes mode)"):"Classic deathmatch",false);
+        couch_row(0,firefightPractice?"Harvest > expose > melee > throw":"Classic deathmatch",false);
         if(gameMode==GAME_MODE_FIREFIGHT)couch_row(1,useCustomMap&&cmRuntime?TextFormat("Arena: %s",cmRuntime->name):"Arena: Foundry Holdout",false);
         else {
             const char *names[]={"Greek Temple","Megalith","Sun-Henge","Forerunner","Citadel","Test Arena","Blood Arena","Procedural","Crosscut"};
             couch_row(1,useCustomMap?TextFormat("Map: %s",cmRuntime?cmRuntime->name:"Choose map"):TextFormat("Arena: %s | Left/right: change",names[currentWorldType]),false);
         }
-        if(gameMode==GAME_MODE_FIREFIGHT && !firefightPractice)couch_row(2,TextFormat("Checkpoints: %s | X / C: toggle",firefightCheckpoints?"ON (retry current wave)":"OFF"),false);
-        for(int i=0;i<count;i++) couch_row(i+2+(gameMode==GAME_MODE_FIREFIGHT&&!firefightPractice),TextFormat("P%d: %s %d | %s",i+1,multiplayerPlayerInput[i]==INPUT_TYPE_GAMEPAD?"Controller":"Keyboard",multiplayerPlayerInput[i]==INPUT_TYPE_GAMEPAD?seat_device(i)+1:i+1,couchReady[i]?"READY":"Not ready"),couchReady[i]);
+        for(int i=0;i<count;i++) couch_row(i+2,TextFormat("P%d: %s %d | %s",i+1,multiplayerPlayerInput[i]==INPUT_TYPE_GAMEPAD?"Controller":"Keyboard",multiplayerPlayerInput[i]==INPUT_TYPE_GAMEPAD?seat_device(i)+1:i+1,couchReady[i]?"READY":"Not ready"),couchReady[i]);
         DrawText("Start: join | Bottom face / Enter / RShift: ready | K: add keyboard P2",48,465,18,LIGHTGRAY);
         if(useCustomMap&&cmError[0])DrawText(cmError,48,525,16,ORANGE);
         DrawText(gameMode==GAME_MODE_DEATHMATCH?"Back: leave | Top face / Tab: use custom map":"Back: leave | Y / Tab: map library | H: host LAN",48,492,18,LIGHTGRAY);EndDrawing();
