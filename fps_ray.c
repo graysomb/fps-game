@@ -19099,7 +19099,7 @@ static void draw_enemy_robot_world(int slot, bool emission) {
     float animationTime=now+slot*.37f;
     if (type==ENEMY_TYPE_SWARMER) {
         Vector3 origin=swarmer_body_origin(p->pos);
-        if (!emission) draw_swarmer_ground(slot,origin,animationTime,movement);
+        if (!emission && p->onGround) draw_swarmer_ground(slot,origin,animationTime,movement);
         swarmer_robot_draw(origin,p->yaw,1,status,emission);
     } else {
         Vector3 feet=p->pos;
