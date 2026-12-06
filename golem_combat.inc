@@ -10,8 +10,8 @@ static struct {
     float time,elapsed,shield,health,lastHit,suppressed,flash,broken,cooldown[3],routeTimer,travel;
     Vector3 position,waypoint,aim,lastLimb[2];
     float yaw,progress;
-    bool hit[MAX_COMBATANTS+MAX_PLAYERS],launched,terrainHit;
-    struct {uint64_t id[32];int count;float age;Vector3 previous[32];bool hit[MAX_COMBATANTS+MAX_PLAYERS];} fist;
+    bool hit[AI_TARGET_COUNT],launched,terrainHit;
+    struct {uint64_t id[32];int count;float age;Vector3 previous[32];bool hit[AI_TARGET_COUNT];} fist;
 } goFight;
 #include "golem_arsenal.inc"
 static void go_combat_reset(void){
@@ -72,6 +72,7 @@ static void go_combat_damage(float amount,bool shieldOnly){go_combat_damage_from
 /* Physical cuboids are not unit grid cells. Test their oriented faces, and
  * exclude the reactor's visual cells: the actor proxy owns reactor damage. */
 static bool go_target_valid(int target){
+    if(target_is_civilian(target))return civilian_alive(target-CIVILIAN_FIRST);
     if(target_is_hologram(target))return holograms[target-MAX_COMBATANTS].life>0;
     return target>=0&&target<MAX_PLAYERS&&target<activePlayers&&!is_player_bot(target)&&players[target].respawn_timer<=0&&combatantLife[target]==LIFE_ALIVE;
 }
@@ -242,7 +243,7 @@ static void go_combat_prepare(float dt){
     if(goFight.state==GC_KNEEL){go_arsenal_drop();goFight.state=GC_RECOVER;goFight.elapsed=0;}
     if(!go_target_valid(goFight.target)){
         goFight.target=-1;float nearest=FLT_MAX;
-        for(int k=0;k<MAX_PLAYERS*2;k++){int t=k<MAX_PLAYERS?k:MAX_COMBATANTS+k-MAX_PLAYERS;if(!go_target_valid(t))continue;
+        for(int k=0;k<MAX_PLAYERS*2+CIVILIAN_COUNT;k++){int t=k<MAX_PLAYERS?k:MAX_COMBATANTS+k-MAX_PLAYERS;if(!go_target_valid(t))continue;
             float distance=Vector3DistanceSqr(goFight.position,ai_target_body(t)->pos);if(distance<nearest){goFight.target=t;nearest=distance;}}
     }
     if(goFight.target<0){go_arsenal_drop();goArsenal.rocketWindup=0;goFight.state=GC_IDLE;goFight.progress=0;go_combat_sync();return;}
@@ -311,6 +312,7 @@ static void go_combat_launch(Vector3 origin,Vector3 *target,Vector3 *velocity){
     *velocity=go_ballistic_velocity(delta,flight);
 }
 static void go_hit_target(int target,float damage,Vector3 origin){
+    if(target_is_civilian(target)){civilian_kill(target-CIVILIAN_FIRST);return;}
     if(target_is_hologram(target)){hologram_damage(target,damage);return;}
     Player *p=&players[target];if(p->invuln_timer>0||(enemyLab&&enemyLabGod))return;
     bool known=damageOriginKnown;Vector3 old=damageOrigin;damageOriginKnown=true;damageOrigin=origin;
@@ -319,9 +321,9 @@ static void go_hit_target(int target,float damage,Vector3 origin){
     Vector3 push=v_norm(v_sub(p->pos,origin));push.y=fmaxf(.25f,push.y);p->vel=v_add(p->vel,v_mul(v_norm(push),6));p->meleeKnockbackActive=true;
 }
 static void go_sweep_hits(Vector3 a,Vector3 b,float radius,float damage,bool *hit){
-    for(int k=0;k<MAX_PLAYERS*2;k++){
+    for(int k=0;k<MAX_PLAYERS*2+CIVILIAN_COUNT;k++){
         int t=k<MAX_PLAYERS?k:MAX_COMBATANTS+k-MAX_PLAYERS;if(hit[t]||!go_target_valid(t))continue;
-        BoundingBox body=target_is_hologram(t)?combatant_bounds_at(t-MAX_COMBATANTS,ai_target_body(t)->pos,PLAYER_SIZE*.5f):combatant_bounds(t,PLAYER_SIZE*.5f);
+        BoundingBox body=target_is_civilian(t)?civilian_bounds(t-CIVILIAN_FIRST,a):target_is_hologram(t)?combatant_bounds_at(t-MAX_COMBATANTS,ai_target_body(t)->pos,PLAYER_SIZE*.5f):combatant_bounds(t,PLAYER_SIZE*.5f);
         body=expand_bounds(body,radius);
         if(segment_intersects_aabb(a,b,body.min,body.max)){hit[t]=true;go_hit_target(t,damage,a);}
     }

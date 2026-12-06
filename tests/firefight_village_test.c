@@ -170,7 +170,7 @@ static void lan(bool host) {
     if(host){
         assert(net_transport_host(&netTransport,27987));
         net_set_host_local_players(1);
-        fresh_run();netLobbyStarted=true;
+        fresh_run();netLobbyStarted=true;civilian_tick(.016f);civilian_kill(0);
         assert(map_props_ray(prop_shot(VILLAGE_DOOR),.08f,0,-1,false));
     }else{
         netRequestedLocalPlayers=1;
@@ -183,8 +183,10 @@ static void lan(bool host) {
     while(GetTime()-begin<20){
         net_transport_pump(&netTransport,net_on_receive,net_on_connect,NULL);
         if(host && netTransport.peers[1].welcomed){
-            if(!didRetry && netLastProcessedInput[1]>=1 && villageBroken==initial)
+            if(!didRetry && netLastProcessedInput[1]>=1 && villageBroken==initial){
                 assert(map_props_ray(prop_shot(VILLAGE_INSTANCES-1),.08f,0,-1,false));
+                civilian_kill(1);
+            }
             if(netLastProcessedInput[1]>=2 && !didRetry){
                 fp_restore();didRetry=true;retriedAt=GetTime();
                 assert(villageBroken==both);
@@ -199,10 +201,12 @@ static void lan(bool host) {
         }else if(!host && netWorldReady && villageRemoteReady){
             uint32_t acknowledge=0;
             if(!sawInitial && villageBroken==initial){
+                assert(civiliansReady && civilianDeaths==1 && civilian_alive(1));
                 sawInitial=true;firstGeneration=fpGeneration;acknowledge=1;
                 assert(villageBurst[VILLAGE_DOOR]==0);
             }
             if(!sawBreak && villageBroken==both && villageBurst[VILLAGE_INSTANCES-1]>0){
+                assert(civilianDeaths==3 && civilian_alive(2));
                 sawBreak=true;acknowledge=2;
             }
             if(!sawRetry && villageBroken==both && fpGeneration>firstGeneration){
@@ -212,6 +216,7 @@ static void lan(bool host) {
             }
             if(sawRetry && villageBroken==initial && camp.active){
                 assert(firefightWaveState==FIREFIGHT_STATE_INTERMISSION && villageBurst[VILLAGE_STEW_INSTANCE]==0);
+                assert(civilianDeaths==3 && civilian_alive(2));
                 sawRestock=true;break;
             }
             if(acknowledge){
@@ -282,6 +287,39 @@ static void enemy_melee_props(void) {
     update_enemy_contact_damage(.016f);
     assert(villageBroken&broken);
     puts("Enemy melee: proximity, attack timing, cover, authority and enemy roles passed");
+}
+
+static void civilian_survival(void){
+    fresh_run();
+    storyIntroPending=true;civilian_tick(.016f);
+    assert(civiliansReady && !civilianDeaths);
+    Vector3 home=civilians[0].body.pos;
+    civilian_tick(.05f);
+    assert(civilians[0].body.pos.x==home.x && civilians[0].body.pos.z==home.z);
+    storyIntroPending=false;story.openingBannerPending=false;
+    for(int i=0;i<12;i++)civilian_tick(.016f);
+    assert(Vector3Distance(home,civilians[0].body.pos)>.15f);
+    int slot=MAX_PLAYERS;activePlayers=slot+1;
+    init_firefight_bot_entity(slot,ENEMY_TYPE_SWARMER,INPUT_TYPE_BOT_EASY);
+    Vector3 at=civilians[0].body.pos;
+    players[0].pos=(Vector3){0,BASE_EYE_HEIGHT,0};
+    players[slot].pos=v_add(at,(Vector3){0,0,2});
+    players[slot].yaw=0;players[slot].pitch=0;ai_tick(slot,.05f);
+    assert(aiCombat[slot].target==CIVILIAN_FIRST);
+    players[slot].pos=at;
+    int kills=firefightKillsTotal,lives=firefightTeamLives;
+    update_enemy_contact_damage(.016f);
+    assert(!civilian_alive(0) && combatantLife[slot]==LIFE_ALIVE && players[slot].respawn_timer<=0);
+    assert(!ai_hostile(slot,CIVILIAN_FIRST) && kills==firefightKillsTotal && lives==firefightTeamLives);
+    at=civilians[1].body.pos;
+    assert(map_props_ray((Ray){at,{0,0,1}},1,0,-1,false));
+    assert(!civilian_alive(1));
+    start_firefight_wave(2);assert(fp_retry());fp_restore();civilian_tick(.016f);
+    assert(civilianDeaths==3);
+    village_flush_save();assert(fp_save_continue());civilian_tick(.016f);
+    assert(civilianDeaths==3 && civilian_alive(2));
+    fresh_run();civilian_tick(.016f);assert(!civilianDeaths);
+    puts("Civilian mice: flight, enemy sight, one-hit kills, swarmer survival and permanent deaths passed");
 }
 
 static void map_pin(int x,int y,int number,Color color) {
@@ -371,7 +409,7 @@ int main(int argc,char **argv) {
     const char *role=getenv("FPS_VILLAGE_LAN");
     if(role)lan(strcmp(role,"host")==0);
     else{
-        hits_and_restore();cover_and_debris();enemy_melee_props();
+        hits_and_restore();cover_and_debris();enemy_melee_props();civilian_survival();
         if(argc>1)overhead(argv[1]);
         remove(savePath);
     }

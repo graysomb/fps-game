@@ -1125,6 +1125,7 @@ typedef struct {
 } BotState;
 static BotState botStates[MAX_COMBATANTS];
 #include "ai_combat.h"
+#include "firefight_civilians.h"
 #include "hologram.h"
 #include "duck_gameplay.h"
 #include "firefight_village.h"
@@ -15024,7 +15025,7 @@ static bool goliath_has_armor(int player_idx) {
 }
 
 static void goliath_launch_voxel(int bot_idx, int target_idx) {
-    if (bot_idx < 0 || bot_idx >= activePlayers || target_idx < 0 || target_idx >= MAX_COMBATANTS+MAX_PLAYERS) return;
+    if (bot_idx < 0 || bot_idx >= activePlayers || target_idx < 0 || target_idx >= AI_TARGET_COUNT) return;
     GoliathState *gs = &goliathStates[bot_idx];
     if (gs->count <= GOLIATH_MIN_ARMOR_TO_THROW) return;
 
@@ -19155,6 +19156,7 @@ static void draw_players(void) {
     if(trapLabCase)trap_lab_draw();
     ducks_draw();
     village_draw();
+    civilian_draw();
     if(creativeModeActive)ce_world(drawViewPlayerIndex);
 }
 
@@ -19629,16 +19631,17 @@ static bool is_view_occluded_by_voxels(Vector3 eye_pos, Vector3 target_pos) {
 // 2. Check dot product of AI view to direction to player (view cone)
 // 3. Ray trace to measure if view is occluded
 static bool check_ai_awareness_of_player(int botIdx, int targetIdx, float *out_dist) {
-    if (botIdx < 0 || botIdx >= activePlayers || targetIdx < 0 || (targetIdx >= activePlayers && !target_is_hologram(targetIdx))) {
+    if (botIdx < 0 || botIdx >= activePlayers || targetIdx < 0 || (targetIdx >= activePlayers && !target_is_hologram(targetIdx) && !target_is_civilian(targetIdx))) {
         return false;
     }
+    if (target_is_civilian(targetIdx) && !civilian_alive(targetIdx-CIVILIAN_FIRST))return false;
     if (botIdx == targetIdx) {
         return false;
     }
     if (ai_target_body(targetIdx)->respawn_timer > 0.0f || (target_is_hologram(targetIdx) && holograms[targetIdx-MAX_COMBATANTS].life<=0)) {
         return false;
     }
-    if (gameMode == GAME_MODE_FIREFIGHT && (target_is_hologram(targetIdx)?false:is_player_bot(targetIdx)) == is_player_bot(botIdx)) {
+    if (gameMode == GAME_MODE_FIREFIGHT && (targetIdx>=MAX_COMBATANTS?false:is_player_bot(targetIdx)) == is_player_bot(botIdx)) {
         return false;
     }
 
@@ -19957,6 +19960,7 @@ static void bot_apply_move(Player *bot, BotState *bs, Vector3 desired_dir, float
 #include "combat_ui.inc"
 #include "equipment.inc"
 #include "narrator_story.inc"
+#include "firefight_civilians.inc"
 #include "shield_regeneration.inc"
 #include "builder_towers.inc"
 #include "firefight_progression.inc"
@@ -22257,6 +22261,13 @@ static void update_enemy_contact_damage(float dt) {
                     break;
                 }
             }
+            if(bot->contactDamageTimer<=0 && i>=MAX_PLAYERS)
+                for(int n=0;n<CIVILIAN_COUNT;n++)if(civilian_alive(n) &&
+                    CheckCollisionBoxSphere(civilian_bounds(n,bot->pos),bot->pos,contactRadius) &&
+                    !is_view_occluded_by_voxels(bot->pos,civilians[n].body.pos)){
+                    civilian_kill(n);bot->contactDamageTimer=bot->enemyType==ENEMY_TYPE_SWARMER?.5f:.8f;
+                    play_sfx_at(SFX_IMPACT,bot->pos,i,1,1);break;
+                }
         }
     village_enemy_melee();
 
@@ -23379,6 +23390,7 @@ int main(int argc, char **argv) {
         eq_tick(dt);
         hologram_tick(dt);
         ducks_tick(dt);
+        civilian_tick(dt);
         village_tick(dt);
         debug_console_update();
         if(!ctMenuOpen&&netTransport.role==NET_ROLE_OFFLINE&&IsKeyPressed(KEY_PAUSE)){gameState=GAME_STATE_PAUSED;mouse_sync();break;}

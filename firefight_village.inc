@@ -13,6 +13,7 @@ static BoundingBox village_bounds(int id, Vector3 position, float pad) {
 }
 
 static void village_reset(void) {
+    civilianDeaths=0;civiliansReady=false;
     villageBroken=0;
     memset(villageSwingTarget,0,sizeof(villageSwingTarget));
     villageSaveDirty=villageRemoteReady=false;

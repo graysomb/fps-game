@@ -14,7 +14,10 @@ typedef struct {
 static Hologram holograms[MAX_PLAYERS];
 static uint32_t hologramGeneration,hologramReceiveTick;
 static bool target_is_hologram(int target){return target>=MAX_COMBATANTS && target<MAX_COMBATANTS+MAX_PLAYERS;}
-static Player *ai_target_body(int target){return target_is_hologram(target)?&holograms[target-MAX_COMBATANTS].body:&players[target];}
+static Player *ai_target_body(int target){
+    if(target_is_civilian(target))return &civilians[target-CIVILIAN_FIRST].body;
+    return target_is_hologram(target)?&holograms[target-MAX_COMBATANTS].body:&players[target];
+}
 static bool hologram_deploy(int owner);
 static void hologram_tick(float dt);
 static void hologram_draw(bool emission);

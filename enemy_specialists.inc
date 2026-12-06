@@ -478,6 +478,8 @@ static void enemy_begin_stomp(int i) {
 static void enemy_stomp(int i) {
     hologram_blast(players[i].pos,3,20);
     village_stomp(i);
+    for(int n=0;n<CIVILIAN_COUNT;n++)if(civilian_alive(n) && v_length(world_delta(civilians[n].body.pos,players[i].pos))<=3 &&
+        !is_view_occluded_by_voxels(players[i].pos,civilians[n].body.pos))civilian_kill(n);
     for(int j=0;j<firefightHumans;j++)if(players[j].respawn_timer<=0 && v_length(world_delta(players[j].pos,players[i].pos))<=3) {
         apply_matter_damage(j,i,20);
         Vector3 away=world_delta(players[j].pos,players[i].pos);away.y=.6f;
@@ -708,7 +710,7 @@ static void enemy_update(int i,float dt) {
     }
     bool meleeLine=distance<(t==ENEMY_TYPE_SHIELDBEARER?2.2f:1.4f) && (t==ENEMY_TYPE_SHIELDBEARER?!rifle_view_blocked(i,ai_target_body(s->target)->pos):enemy_clear_line(p->pos,ai_target_body(s->target)->pos));
     if(distance<(t==ENEMY_TYPE_SHIELDBEARER?2.2f:1.4f) && meleeLine && s->melee<=0 && s->windup<=0 && t!=ENEMY_TYPE_FOUNDRY) {
-        if(target_is_hologram(s->target))hologram_damage(s->target,10);else if(players[s->target].isExposed)kill_player(s->target,i,true,false);else apply_matter_damage(s->target,i,10);s->melee=1.5f;
+        if(target_is_civilian(s->target))civilian_kill(s->target-CIVILIAN_FIRST);else if(target_is_hologram(s->target))hologram_damage(s->target,10);else if(players[s->target].isExposed)kill_player(s->target,i,true,false);else apply_matter_damage(s->target,i,10);s->melee=1.5f;
     }
     move.y=0;
     if(s->windup>0 || v_length(move)<.25f){p->vel.x=p->vel.z=0;return;}

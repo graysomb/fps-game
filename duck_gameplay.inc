@@ -59,12 +59,20 @@ static bool map_props_ray(Ray ray,float distance,float radius,int ignore,bool pe
     if(netTransport.role==NET_ROLE_CLIENT || distance<=0)return false;
     bool ducks=ducksInitialized && ducks_enabled();
     bool village=villageBroken!=VILLAGE_ALL && village_enabled() && gameState==GAME_STATE_PLAYING;
-    if(!ducks && !village)return false;
+    if(!ducks && !village && !(civiliansReady && fp_active()))return false;
     Vector3 end=v_add(ray.position,v_mul(ray.direction,distance));
     BoundingBox sweep={Vector3Min(end,ray.position),Vector3Max(end,ray.position)};
     bool any=false;
     float period=worldFloorHalfSize*2;
     int images=worldPeriodic && distance>period*.5f?(int)ceilf(distance/period):0;
+    if(civiliansReady && fp_active())for(int n=0;n<CIVILIAN_COUNT;n++)if(civilian_alive(n)){
+        BoundingBox nearest=expand_bounds(civilian_bounds(n,ray.position),radius);
+        for(int x=-images;x<=images && civilian_alive(n);x++)for(int z=-images;z<=images;z++){
+            Vector3 offset={x*period,0,z*period};
+            BoundingBox box={v_add(nearest.min,offset),v_add(nearest.max,offset)};
+            if(map_prop_box_hit(ray,distance,sweep,box,ignore,penetrate)){civilian_kill(n);any=true;break;}
+        }
+    }
     if(ducks)for(int n=0;n<MAP_DUCKS;n++)if(mapDucks[n].alive) {
         Vector3 nearest=world_image(mapDucks[n].pos,ray.position);
         for(int x=-images;x<=images && mapDucks[n].alive;x++)for(int z=-images;z<=images && mapDucks[n].alive;z++) {
@@ -136,6 +144,8 @@ static bool map_prop_blast_reaches(Vector3 pos,float radius,Vector3 target,const
 
 static void map_props_blast_with_cover(Vector3 pos,float radius,const RocketBlastCover *cover) {
     if(netTransport.role==NET_ROLE_CLIENT)return;
+    for(int n=0;n<CIVILIAN_COUNT;n++)if(civilian_alive(n) &&
+        map_prop_blast_reaches(pos,radius,civilians[n].body.pos,cover))civilian_kill(n);
     if(ducksInitialized && ducks_enabled())for(int n=0;n<MAP_DUCKS;n++)if(mapDucks[n].alive) {
         Vector3 target=v_add(mapDucks[n].pos,(Vector3){0,.3f,0});
         if(map_prop_blast_reaches(pos,radius,target,cover))duck_pop(n);

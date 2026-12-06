@@ -45,7 +45,7 @@ static void fp_pairs_tick(float dt){
   // player. Don't retain a visible real player indefinitely.
   if(seen && !target_is_hologram(s.target)){
    float nearest=.7f*fminf(v_length(world_delta(s.known,players[i].pos)),v_length(world_delta(s.known,players[j].pos)));
-   for(int h=0;h<MAX_PLAYERS;h++){
+   for(int h=0;h<MAX_PLAYERS+CIVILIAN_COUNT;h++){
     int target=MAX_COMBATANTS+h;
     if(!fp_pair_sees(i,target)&&!fp_pair_sees(j,target))continue;
     Vector3 at=ai_target_body(target)->pos;
@@ -55,7 +55,7 @@ static void fp_pairs_tick(float dt){
   }
   if(s.target<0 || (!seen && s.memory<=0)){
    s.target=-1;float nearest=FLT_MAX;
-   for(int t=0;t<MAX_COMBATANTS+MAX_PLAYERS;t++)if(fp_pair_sees(i,t)||fp_pair_sees(j,t)){
+   for(int t=0;t<AI_TARGET_COUNT;t++)if(fp_pair_sees(i,t)||fp_pair_sees(j,t)){
     float d=fminf(v_length(world_delta(ai_target_body(t)->pos,players[i].pos)),v_length(world_delta(ai_target_body(t)->pos,players[j].pos)));
     if(d<nearest){nearest=d;s.target=t;}
    }

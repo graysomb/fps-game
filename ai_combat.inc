@@ -24,6 +24,7 @@ static void ai_reset(int i) {
     }
 }
 static bool ai_hostile(int i,int j) {
+    if(target_is_civilian(j))return i>=MAX_PLAYERS && i<activePlayers && civilian_alive(j-CIVILIAN_FIRST);
     if(target_is_hologram(j))return i>=0 && i<activePlayers && holograms[j-MAX_COMBATANTS].life>0 &&
         (gameMode!=GAME_MODE_FIREFIGHT || combatantTeam[i]!=combatantTeam[j-MAX_COMBATANTS]);
     return i>=0 && i<activePlayers && j>=0 && j<activePlayers && i!=j && players[j].respawn_timer<=0 &&
@@ -102,14 +103,14 @@ static void ai_tick(int i,float dt) {
     int nearest=find_nearest_aware_enemy(i,NULL,&seenHuman);
     if(gameMode==GAME_MODE_FIREFIGHT && i>=MAX_PLAYERS)ai_sighting_audio(i,seenHuman,dt);
     float nearestDistance=nearest<0?FLT_MAX:v_length(world_delta(ai_target_body(nearest)->pos,players[i].pos));
-    for(int h=0;h<MAX_PLAYERS;h++) {
+    for(int h=0;h<MAX_PLAYERS+CIVILIAN_COUNT;h++) {
         int ref=MAX_COMBATANTS+h;float distance;
         if(ai_hostile(i,ref) && check_ai_awareness_of_player(i,ref,&distance) && distance<nearestDistance){nearest=ref;nearestDistance=distance;}
     }
     bool mapAware=players[i].enemyType==ENEMY_TYPE_LOBBER;
     if(mapAware){
         nearest=-1;nearestDistance=FLT_MAX;
-        for(int target=0;target<MAX_COMBATANTS+MAX_PLAYERS;target++)if(ai_hostile(i,target)){
+        for(int target=0;target<AI_TARGET_COUNT;target++)if(ai_hostile(i,target)){
             float d=v_length(world_delta(ai_target_body(target)->pos,players[i].pos));
             if(d<nearestDistance){nearest=target;nearestDistance=d;}
         }
