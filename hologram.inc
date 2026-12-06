@@ -108,9 +108,9 @@ static void hologram_tick(float dt) {
                 float travel=fminf(h->travelRemaining,MOVE_SPEED*step);
                 h->body.vel.x=h->direction.x*travel/step;h->body.vel.z=h->direction.z*travel/step;
                 h->body.vel.y-=GRAVITY*step;
-                bool blocked=human_body_sweep(&h->body,n,0,h->body.vel.x*step);
-                blocked|=human_body_sweep(&h->body,n,2,h->body.vel.z*step);
-                human_body_sweep(&h->body,n,1,h->body.vel.y*step);
+                bool blocked=grounded_body_sweep(&h->body,n,0,h->body.vel.x*step);
+                blocked|=grounded_body_sweep(&h->body,n,2,h->body.vel.z*step);
+                grounded_body_sweep(&h->body,n,1,h->body.vel.y*step);
                 h->travelRemaining=fmaxf(0,h->travelRemaining-travel);
                 if(blocked || h->travelRemaining<=.0001f){
                     h->travelRemaining=0;h->direction=(Vector3){0};

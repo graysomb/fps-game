@@ -957,6 +957,28 @@ static bool player_uses_rat(int i) {
 
 #include "golem_combat.h"
 
+#define SWARMER_SOLE_DEPTH .095f
+static const BoundingBox swarmerLocalBounds={{-.143f,-SWARMER_SOLE_DEPTH,-.254f},{.143f,.222f,.322f}};
+
+/* Keep the shared movement anchor one unit above the floor, like the rat's eye. */
+static Vector3 swarmer_body_origin(Vector3 anchor) {
+    anchor.y=anchor.y-BASE_EYE_HEIGHT+SWARMER_SOLE_DEPTH;
+    return anchor;
+}
+
+static bool combatant_is_swarmer(int slot) {
+    return slot>=0 && slot<MAX_COMBATANTS && players[slot].enemyType==ENEMY_TYPE_SWARMER;
+}
+
+static Vector3 combatant_target_position(int slot) {
+    Vector3 point=players[slot].pos;
+    if (combatant_is_swarmer(slot)) {
+        point=swarmer_body_origin(point);
+        point.y+=(swarmerLocalBounds.min.y+swarmerLocalBounds.max.y)*.5f;
+    }
+    return point;
+}
+
 /* The gameplay position remains the eye/camera anchor for human players. */
 static BoundingBox combatant_bounds_at(int slot,Vector3 pos,float legacy_half) {
     if(go_combat_actor(slot))legacy_half=.30f;
@@ -964,8 +986,31 @@ static BoundingBox combatant_bounds_at(int slot,Vector3 pos,float legacy_half) {
     if(player_uses_rat(slot)) return (BoundingBox){
         {pos.x-CHARACTER_HALF_WIDTH,pos.y-BASE_EYE_HEIGHT,pos.z-CHARACTER_HALF_WIDTH},
         {pos.x+CHARACTER_HALF_WIDTH,pos.y+CHARACTER_BODY_TOP,pos.z+CHARACTER_HALF_WIDTH}};
+    if(combatant_is_swarmer(slot)) {
+        Vector3 origin=swarmer_body_origin(pos);
+        float yaw=players[slot].yaw*DEG2RAD, s=sinf(yaw), c=cosf(yaw);
+        float halfWidth=swarmerLocalBounds.max.x;
+        float halfLength=(swarmerLocalBounds.max.z-swarmerLocalBounds.min.z)*.5f;
+        float middle=(swarmerLocalBounds.max.z+swarmerLocalBounds.min.z)*.5f;
+        float x=origin.x+s*middle, z=origin.z+c*middle;
+        float extentX=fabsf(c)*halfWidth+fabsf(s)*halfLength;
+        float extentZ=fabsf(s)*halfWidth+fabsf(c)*halfLength;
+        return (BoundingBox){
+            {x-extentX,origin.y+swarmerLocalBounds.min.y,z-extentZ},
+            {x+extentX,origin.y+swarmerLocalBounds.max.y,z+extentZ}};
+    }
     return (BoundingBox){{pos.x-legacy_half,pos.y-legacy_half,pos.z-legacy_half},
                          {pos.x+legacy_half,pos.y+legacy_half,pos.z+legacy_half}};
+}
+
+static BoundingBox movement_bounds_at(int slot,Vector3 pos,float legacy_half) {
+    if (player_uses_rat(slot) || !combatant_is_swarmer(slot)) return combatant_bounds_at(slot,pos,legacy_half);
+    // Use a stable footprint for steering and spawn clearance as the armor turns.
+    Vector3 origin=swarmer_body_origin(pos);
+    float half=swarmerLocalBounds.max.x;
+    return (BoundingBox){
+        {origin.x-half,origin.y+swarmerLocalBounds.min.y,origin.z-half},
+        {origin.x+half,origin.y+swarmerLocalBounds.max.y,origin.z+half}};
 }
 static BoundingBox combatant_bounds(int slot,float legacy_half) {
     return combatant_bounds_at(slot,players[slot].pos,legacy_half);
@@ -11708,16 +11753,16 @@ static void update_projectiles(float dt)
                 continue;
             }
             Player *pl = &players[j];
+            if (pl->respawn_timer > 0.0f) continue;
             float bullet_radius = VOXEL_SIZE * 0.5f;
-            float body_size = (pl->enemyType == ENEMY_TYPE_SWARMER) ? (PLAYER_SIZE*.5f) : PLAYER_SIZE;
-            float hit_extent=body_size*.5f+bullet_radius;
-            BoundingBox hitbox=expand_bounds(combatant_bounds_at(j,world_image(pl->pos,start),body_size*.5f),bullet_radius);
+            float hit_extent=PLAYER_SIZE*.5f+bullet_radius;
+            BoundingBox hitbox=expand_bounds(combatant_bounds_at(j,world_image(pl->pos,start),PLAYER_SIZE*.5f),bullet_radius);
             Vector3 box_min=hitbox.min,box_max=hitbox.max;
             if (segment_intersects_aabb(start, end, box_min, box_max)) {
                 Ray block_ray = { start, v_norm(v->vel) };
                 VoxelHit blocker;
                 float player_t = v_length(world_delta(pl->pos, start)) - hit_extent;
-                if(player_uses_rat(j)) {
+                if(player_uses_rat(j) || combatant_is_swarmer(j)) {
                     RayCollision contact=GetRayCollisionBox((Ray){start,v_norm(v_sub(end,start))},hitbox);
                     if(contact.hit)player_t=contact.distance;
                 }
@@ -18433,7 +18478,7 @@ static float spawn_clear_half(int player_index) {
 }
 
 static bool spawn_aabb_blocked_for(Vector3 pos, float half,int slot) {
-    BoundingBox bounds=combatant_bounds_at(slot,pos,half);
+    BoundingBox bounds=movement_bounds_at(slot,pos,half);
     const float eps = 1e-4f;
     int minx = (int)floorf((bounds.min.x) / VOXEL_SIZE);
     int maxx = (int)floorf((bounds.max.x - eps) / VOXEL_SIZE);
@@ -19159,8 +19204,9 @@ static bool find_aim_assist_target(int idx, Vector3 *out_dir, float *out_angle) 
         if (gameMode == GAME_MODE_FIREFIGHT && is_player_bot(j) == is_player_bot(idx)) {
             continue;
         }
-        float aim_height = 0.35f - (PLAYER_SIZE * 0.5f);
-        Vector3 target_pos = v_add(target->pos, (Vector3){ 0.0f, aim_height, 0.0f });
+        Vector3 visible_pos = combatant_target_position(j);
+        Vector3 target_pos = visible_pos;
+        if (!combatant_is_swarmer(j)) target_pos.y += 0.35f - PLAYER_SIZE * 0.5f;
         Vector3 to_target = world_delta(target_pos, p->pos);
         float dist = v_length(to_target);
         if (dist <= 0.001f || dist > max_dist) {
@@ -19171,7 +19217,7 @@ static bool find_aim_assist_target(int idx, Vector3 *out_dir, float *out_angle) 
         if (dot < cos_max) {
             continue;
         }
-        if (is_view_occluded_by_voxels(p->pos, target->pos)) {
+        if (is_view_occluded_by_voxels(p->pos, visible_pos)) {
             continue;
         }
         float angle = acosf(clampf(dot, -1.0f, 1.0f));
@@ -19485,14 +19531,14 @@ static bool melee_hit_players(int attacker_idx, Vector3 start, Vector3 end, Vect
         float hit_radius = PLAYER_RADIUS * 1.05f;
         float dist_sq = point_segment_distance_sq(world_image(players[j].pos,attacker_pos), start, end);
         float body_dist_sq = point_segment_distance_sq(world_image(players[j].pos,attacker_pos), attacker_pos, body_end);
-        if ((player_uses_rat(j) || (dist_sq > hit_radius * hit_radius &&
+        if ((player_uses_rat(j) || combatant_is_swarmer(j) || (dist_sq > hit_radius * hit_radius &&
             body_dist_sq > hit_radius * hit_radius)) &&
             !segment_intersects_aabb(start, end, box_min, box_max) &&
             !segment_intersects_aabb(attacker_pos, body_end, box_min, box_max)) {
             continue;
         }
         /* Cover intercepts the swing. The voxel pass can still strike the blocker. */
-        Vector3 toVictim=world_delta(players[j].pos,attacker_pos);float victimDistance=v_length(toVictim);
+        Vector3 toVictim=world_delta(combatant_target_position(j),attacker_pos);float victimDistance=v_length(toVictim);
         int blocker=first_voxel_hit((Ray){attacker_pos,v_norm(toVictim)},fmaxf(0,victimDistance-.3f),-1);
         if(blocker>=0) continue;
         Vector3 knock_dir = world_delta(players[j].pos, attacker_pos);
@@ -22590,9 +22636,9 @@ static bool player_tether_visual_target(int player_index, Vector3 *out_target) {
         *out_target = p->netTetherVisualTarget;
         *out_target=world_image(*out_target,p->pos);return true;
     }
-    if(p->actorGrappleTarget>0 && p->actorGrappleTarget<=activePlayers){*out_target=world_image(players[p->actorGrappleTarget-1].pos,p->pos);return true;}
+    if(p->actorGrappleTarget>0 && p->actorGrappleTarget<=activePlayers){*out_target=world_image(combatant_target_position(p->actorGrappleTarget-1),p->pos);return true;}
     if(goCombatEnabled&&player_index<MAX_PLAYERS&&goDrainPart[player_index]>=0){*out_target=go_part_center(goDrainPart[player_index]);return true;}
-    if(p->drainTarget>0 && p->drainTarget<=activePlayers){*out_target=world_image(players[p->drainTarget-1].pos,p->pos);return true;}
+    if(p->drainTarget>0 && p->drainTarget<=activePlayers){*out_target=world_image(combatant_target_position(p->drainTarget-1),p->pos);return true;}
     if (!p->tetherHolding || !resolve_tether_voxel(p)) return false;
     if (p->tetherVoxel < 0 || p->tetherVoxel >= voxel_count) return false;
     if (p->goldTetherHolding) {
@@ -22889,6 +22935,30 @@ static void draw_rat_visors(int viewPlayer,Vector3 eye) {
     }
     for(int i=0;i<count;i++) character_draw_visor(characterSamples[order[i]]);
 }
+#include "swarmer_renderer.inc"
+
+static void draw_swarmer_world(int slot) {
+    Player *p=&players[slot];
+    float now=weaponFrameSampled ? weaponFrameTime : (float)GetTime();
+    float crawl=clampf(hypotf(p->vel.x,p->vel.z)/MOVE_SPEED,0,1);
+    float hit=clampf(p->matter_flash_timer/.2f,0,1);
+    Color status=BLANK;
+    if (p->invuln_timer>0) status=Fade(GOLD,.76f+.14f*sinf(now*6));
+    else if (p->isExposed || p->matter<=0) status=Fade(depleted_shield_color(),.82f+.18f*sinf(now*6));
+    else if (p->dynamicShotActive) status=Fade(GOLD,.68f);
+    else if ((gameMode==GAME_MODE_FIREFIGHT && slot>=MAX_PLAYERS) || hit>0) {
+        status=Fade(durability_color(p->matter/player_max_matter(p)),.26f+.64f*hit);
+    }
+    Vector3 body=swarmer_body_origin(p->pos);
+    float ground=0;
+    Vector3 above={body.x,body.y-SWARMER_SOLE_DEPTH+.03f,body.z};
+    VoxelHit hitGround;
+    if (above.y>0 && first_voxel_hit_detailed((Ray){above,{0,-1,0}},above.y,-1,false,&hitGround) && hitGround.normal.y>.5f)
+        ground=above.y-hitGround.t;
+    swarmer_draw(body,ground,p->yaw,1,now+slot*.31f,crawl,status);
+    if (!swarmerShader.id && status.a) DrawBoundingBox(combatant_bounds(slot,PLAYER_SIZE*.5f),status);
+}
+
 static void draw_players(void) {
     enemy_draw();
     for (int i = 0; i < activePlayers; i++) {
@@ -22921,26 +22991,24 @@ static void draw_players(void) {
             draw_player_tether_world(i);
             continue;
         }
-        float body_size = p->enemyType==ENEMY_TYPE_FOUNDRY?1.5f:(p->enemyType == ENEMY_TYPE_SWARMER) ? (PLAYER_SIZE * 0.5f) : PLAYER_SIZE;
+        bool swarmer=p->enemyType==ENEMY_TYPE_SWARMER;
+        float body_size = p->enemyType==ENEMY_TYPE_FOUNDRY?1.5f:PLAYER_SIZE;
         Color base = player_palette_color(i);
         if(enemy_is_special(i)) base=enemy_color(p->enemyType);
-        if (p->enemyType == ENEMY_TYPE_SWARMER) {
-            base = (Color){ 235, 70, 45, 255 };
-            DrawCube(v_add(p->pos,(Vector3){0,.25f,0}),.55f,.08f,.55f,YELLOW);
-        } else if (p->enemyType == ENEMY_TYPE_GOLIATH) {
+        if (p->enemyType == ENEMY_TYPE_GOLIATH) {
             base = (Color){ 35, 38, 48, 255 };
         }
-        Color base_dark = scale_color(base, 0.75f, 255);
         Vector3 render_pos = p->pos;
-        if (p->enemyType == ENEMY_TYPE_SWARMER) {
-            render_pos.y += sinf((float)GetTime() * 22.0f) * 0.03f;
+        if (swarmer) draw_swarmer_world(i);
+        else {
+            DrawCube(render_pos, body_size, body_size, body_size, base);
+            DrawCubeWires(render_pos, body_size, body_size, body_size, scale_color(base, 0.75f, 255));
         }
-        DrawCube(render_pos, body_size, body_size, body_size, base);
-        DrawCubeWires(render_pos, body_size, body_size, body_size, base_dark);
         if (drawWeaponModels && i != drawViewPlayerIndex && !enemy_is_special(i)) {
             Vector3 eye = drawViewPlayerIndex >= 0 ? players[drawViewPlayerIndex].pos : p->pos;
             draw_player_weapon(i, eye, false, WEAPON_COLOR);
         }
+        if (swarmer) continue;
         if (i != drawViewPlayerIndex) {
             draw_player_face(p, render_pos, body_size, base);
         }
@@ -22949,10 +23017,8 @@ static void draw_players(void) {
             Color coreEnergy = (Color){ 255, 90, 30, (unsigned char)(140 + 80 * pulse) };
             DrawCubeWires(render_pos, body_size * 0.8f, body_size * 0.8f, body_size * 0.8f, coreEnergy);
         }
-        if (p->enemyType != ENEMY_TYPE_SWARMER) {
-            if (!drawWeaponModels || !player_has_gun(i)) draw_melee_arm_world(i);
-            draw_player_tether_world(i);
-        }
+        if (!drawWeaponModels || !player_has_gun(i)) draw_melee_arm_world(i);
+        draw_player_tether_world(i);
         bool enemyShell=gameMode==GAME_MODE_FIREFIGHT && i>=MAX_PLAYERS;
         if(enemyShell) {
             float ratio=p->matter/player_max_matter(p);
@@ -23103,7 +23169,7 @@ static float player_collision_half(const Player *p) {
 }
 
 static bool player_aabb_hits_world_ex(Vector3 pos, float half, int player_idx) {
-    BoundingBox bounds=combatant_bounds_at(player_idx,pos,half);
+    BoundingBox bounds=movement_bounds_at(player_idx,pos,half);
     const float eps = 1e-4f;
     int minx = (int)floorf((bounds.min.x) / VOXEL_SIZE);
     int maxx = (int)floorf((bounds.max.x - eps) / VOXEL_SIZE);
@@ -23131,9 +23197,9 @@ static bool player_aabb_hits_world(Vector3 pos, float half) {
 }
 
 /* Sweep one axis against collision grid cells. No stair assistance or tunneling. */
-static bool human_body_sweep(Player *p,int slot,int axis,float delta) {
+static bool grounded_body_sweep(Player *p,int slot,int axis,float delta) {
     if(fabsf(delta)<1e-8f) return false;
-    BoundingBox b=combatant_bounds_at(slot,p->pos,.25f),swept=b;
+    BoundingBox b=movement_bounds_at(slot,p->pos,.25f),swept=b;
     float *lo=&swept.min.x,*hi=&swept.max.x;
     if(delta<0)lo[axis]+=delta;else hi[axis]+=delta;
     int mins[3],maxs[3];
@@ -23157,22 +23223,22 @@ static bool human_body_sweep(Player *p,int slot,int axis,float delta) {
     if(hit)(&p->vel.x)[axis]=0;
     return hit;
 }
-static void integrate_human_body(int slot,float dt,bool query_world) {
+static void integrate_grounded_body(int slot,float dt,bool query_world,float edgeMargin) {
     Player *p=&players[slot];
     if(!p->onGround || p->vel.y>0)p->vel.y-=GRAVITY*dt;
     bool collided=false;
     if(query_world) {
-        collided|=human_body_sweep(p,slot,0,p->vel.x*dt);
-        collided|=human_body_sweep(p,slot,1,p->vel.y*dt);
-        collided|=human_body_sweep(p,slot,2,p->vel.z*dt);
+        collided|=grounded_body_sweep(p,slot,0,p->vel.x*dt);
+        collided|=grounded_body_sweep(p,slot,1,p->vel.y*dt);
+        collided|=grounded_body_sweep(p,slot,2,p->vel.z*dt);
     } else p->pos=v_add(p->pos,v_mul(p->vel,dt));
     if(p->pos.y<BASE_EYE_HEIGHT){p->pos.y=BASE_EYE_HEIGHT;p->vel.y=0;collided=true;}
     Vector3 probe=p->pos;probe.y-=.002f;
     p->onGround=p->vel.y<=0 && (p->pos.y<=BASE_EYE_HEIGHT+.0001f ||
         (query_world && player_aabb_hits_world_ex(probe,.25f,slot)));
     if(p->onGround){p->vel.y=0;p->grappleAirborne=false;}
-    float x=worldPeriodic?p->pos.x:clampf(p->pos.x,-FLOOR_SIZE+CHARACTER_HALF_WIDTH,FLOOR_SIZE-CHARACTER_HALF_WIDTH);
-    float z=worldPeriodic?p->pos.z:clampf(p->pos.z,-FLOOR_SIZE+CHARACTER_HALF_WIDTH,FLOOR_SIZE-CHARACTER_HALF_WIDTH);
+    float x=worldPeriodic?p->pos.x:clampf(p->pos.x,-FLOOR_SIZE+edgeMargin,FLOOR_SIZE-edgeMargin);
+    float z=worldPeriodic?p->pos.z:clampf(p->pos.z,-FLOOR_SIZE+edgeMargin,FLOOR_SIZE-edgeMargin);
     collided|=x!=p->pos.x || z!=p->pos.z;p->pos.x=x;p->pos.z=z;
     p->pos=world_wrap(p->pos);
     if(collided)p->meleeKnockbackActive=false;
@@ -23196,7 +23262,13 @@ static void net_integrate_player(Player *p, float dt, bool query_world) {
     ex_actor_pull(player_idx,dt);
     tether_grapple_pull(player_idx,dt);
     actor_grapple_pull(player_idx,dt);
-    if(player_uses_rat(player_idx)) {float previousZ=p->pos.z;integrate_human_body(player_idx,dt,query_world);if(trapLabCase==LAB_PIT || trapLabCase==LAB_LOGS)trap_lab_ramp(p,previousZ);return;}
+    bool rat=player_uses_rat(player_idx);
+    if(rat || combatant_is_swarmer(player_idx)) {
+        float previousZ=p->pos.z;
+        integrate_grounded_body(player_idx,dt,query_world,rat?CHARACTER_HALF_WIDTH:PLAYER_RADIUS);
+        if(rat && (trapLabCase==LAB_PIT || trapLabCase==LAB_LOGS))trap_lab_ramp(p,previousZ);
+        return;
+    }
     bool collided = false;
     if (query_world && player_idx >= 0) {
         Vector3 try_x = { p->pos.x + p->vel.x * dt, p->pos.y, p->pos.z };
@@ -24366,11 +24438,11 @@ static void net_write_player_state(NetWriter *writer, int slot) {
         visual.flags|=NET_PLAYER_VISUAL_TETHER|NET_PLAYER_VISUAL_DRAIN;
         int targetSlot=p->drainTarget-1;
         if(targetSlot>=0 && players[targetSlot].matter<=(players[targetSlot].enemyType==ENEMY_TYPE_FOUNDRY?1:0))visual.flags|=NET_PLAYER_VISUAL_DRAIN_IDLE;
-        Vector3 target=players[p->drainTarget-1].pos;
+        Vector3 target=combatant_target_position(targetSlot);
         visual.tether_x=target.x;visual.tether_y=target.y;visual.tether_z=target.z;
     }
     if(p->actorGrappleTarget>0 && p->actorGrappleTarget<=activePlayers){
-        Vector3 point=players[p->actorGrappleTarget-1].pos;
+        Vector3 point=combatant_target_position(p->actorGrappleTarget-1);
         visual.flags|=NET_PLAYER_VISUAL_TETHER;visual.actor_target=p->actorGrappleTarget;
         visual.tether_x=point.x;visual.tether_y=point.y;visual.tether_z=point.z;
     }
