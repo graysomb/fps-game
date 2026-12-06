@@ -471,8 +471,13 @@ static bool enemy_lob_hit(int voxel,int victim) {
     }
     return false;
 }
+static void enemy_begin_stomp(int i) {
+    EnemySpecialState *s=&enemySpecial[i];
+    s->state=5;s->windup=1.25f;s->stompCooldown=6;enemy_cue(i);
+}
 static void enemy_stomp(int i) {
     hologram_blast(players[i].pos,3,20);
+    village_stomp(i);
     for(int j=0;j<firefightHumans;j++)if(players[j].respawn_timer<=0 && v_length(world_delta(players[j].pos,players[i].pos))<=3) {
         apply_matter_damage(j,i,20);
         Vector3 away=world_delta(players[j].pos,players[i].pos);away.y=.6f;
@@ -582,7 +587,7 @@ static void enemy_update(int i,float dt) {
             }
         }
     }
-    if(s->target<0){
+    if(s->target<0 && s->state!=5){
         s->windup=0;s->state=0;s->reason="patrolling";
         BotState *b=&botStates[i];b->pathTimer-=dt;
         if(b->pathTimer<=0 || aiCombat[i].stuck>.6f){
@@ -599,7 +604,7 @@ static void enemy_update(int i,float dt) {
     }
     Vector3 to=world_delta(aiCombat[i].known,p->pos);float distance=v_length(to);
     float yaw=atan2f(-to.x,-to.z)*RAD2DEG,turn=t==ENEMY_TYPE_SHIELDBEARER?120:180;
-    p->yaw+=clampf(angle_diff_deg(p->yaw,yaw),-turn*dt,turn*dt);
+    if(s->target>=0)p->yaw+=clampf(angle_diff_deg(p->yaw,yaw),-turn*dt,turn*dt);
     if(s->windup>0) {
         s->windup-=dt;p->vel.x=p->vel.z=0;s->work=2;s->reason="wind-up";
         if(s->windup<=0) {
@@ -675,7 +680,7 @@ static void enemy_update(int i,float dt) {
             }
         }
         if(covered && (p->tetherHolding || s->cooldown>0))move=coverMove;
-        if(t==ENEMY_TYPE_FOUNDRY && distance<3 && s->stompCooldown<=0 && s->windup<=0) {s->state=5;s->windup=1.25f;s->stompCooldown=6;enemy_cue(i);}
+        if(t==ENEMY_TYPE_FOUNDRY && distance<3 && s->stompCooldown<=0 && s->windup<=0) enemy_begin_stomp(i);
     }
     if(t==ENEMY_TYPE_ANCHOR) {
         speed=.65f;if(!s->equipmentCount && s->disabled<=0 && !p->isExposed)enemy_plate(i,(Vector3){0,.9f,.65f},0);

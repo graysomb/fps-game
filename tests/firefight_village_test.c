@@ -227,6 +227,54 @@ static void lan(bool host) {
     puts(host?"Village LAN host passed":"Village LAN client: late join, live break and retry passed");
 }
 
+static void enemy_melee_props(void) {
+    fresh_run();
+    int slot=MAX_PLAYERS;
+    activePlayers=slot+1;
+    Vector3 planter=village_position(VILLAGE_PLANTER);
+    uint64_t broken=UINT64_C(1)<<VILLAGE_PLANTER;
+    const EnemyType types[]={ENEMY_TYPE_STANDARD,ENEMY_TYPE_SWARMER,ENEMY_TYPE_GOLIATH,
+        ENEMY_TYPE_SCRAPPER,ENEMY_TYPE_SHIELDBEARER,ENEMY_TYPE_ANCHOR,ENEMY_TYPE_LOBBER,
+        ENEMY_TYPE_SAPPER,ENEMY_TYPE_BUILDER,ENEMY_TYPE_FOUNDRY};
+    for(size_t n=0;n<sizeof(types)/sizeof(*types);n++){
+        village_reset();
+        init_firefight_bot_entity(slot,types[n],INPUT_TYPE_BOT_MEDIUM);
+        Player *p=&players[slot];
+        p->pos=v_add(planter,(Vector3){0,.7f,.65f});
+        update_enemy_contact_damage(.016f);
+        if(types[n]==ENEMY_TYPE_STANDARD){
+            assert(p->meleeSwingActive && !villageBroken);
+            p->meleeSwingStartTime=(float)GetTime()-MELEE_REACH_PEAK_NORM*MELEE_ANIM_DURATION_SECONDS;
+            update_melee_swings();
+        }
+        if(types[n]==ENEMY_TYPE_FOUNDRY){
+            assert(!villageBroken && enemySpecial[slot].windup>0);
+            enemy_update(slot,1.3f);
+            assert(villageBroken&broken);
+            continue;
+        }
+        bool capable=types[n]!=ENEMY_TYPE_SAPPER && types[n]!=ENEMY_TYPE_BUILDER;
+        assert(villageBroken==(capable?broken:0));
+        update_enemy_contact_damage(.016f);
+        assert(villageBroken==(capable?broken:0));
+    }
+    village_reset();
+    init_firefight_bot_entity(slot,ENEMY_TYPE_SHIELDBEARER,INPUT_TYPE_BOT_MEDIUM);
+    players[slot].pos=v_add(planter,(Vector3){0,.7f,-1.6f});
+    villageBroken=VILLAGE_ALL^broken;
+    add_static_box_at_grid(30,33,0,4,16,16,GRAY);init_static_hash();
+    update_enemy_contact_damage(.016f);
+    assert(!(villageBroken&broken));
+    clear_world_voxels();init_static_hash();
+    netTransport.role=NET_ROLE_CLIENT;
+    update_enemy_contact_damage(.016f);
+    assert(!(villageBroken&broken));
+    netTransport.role=NET_ROLE_OFFLINE;
+    update_enemy_contact_damage(.016f);
+    assert(villageBroken&broken);
+    puts("Enemy melee: proximity, attack timing, cover, authority and enemy roles passed");
+}
+
 static void map_pin(int x,int y,int number,Color color) {
     DrawCircle(x,y,17,(Color){15,21,27,255});
     DrawCircle(x,y,14,color);
@@ -313,7 +361,7 @@ int main(int argc,char **argv) {
     const char *role=getenv("FPS_VILLAGE_LAN");
     if(role)lan(strcmp(role,"host")==0);
     else{
-        hits_and_restore();cover_and_debris();
+        hits_and_restore();cover_and_debris();enemy_melee_props();
         if(argc>1)overhead(argv[1]);
         remove(savePath);
     }

@@ -15860,6 +15860,7 @@ static void perform_melee(int idx) {
         meleeLungeTarget[idx]=melee_lunge_target(idx);
         meleeLungeProgress[idx]=0;
     }
+    villageSwingTarget[idx]=0;
     p->swordSwing=false;
     p->last_melee_time = now;
     p->meleeSwingActive = true;
@@ -15872,6 +15873,7 @@ static bool perform_sword(int idx){
     Player *p=&players[idx];float now=(float)GetTime();
     if(p->respawn_timer>0 || p->meleeSwingActive || now-p->last_melee_time<eqSwordCycle)return false;
     if(!eq_sword(idx))return false;
+    villageSwingTarget[idx]=0;
     aim_cancel(idx);p->swordSwing=true;p->last_melee_time=now;p->meleeSwingActive=true;
     p->meleeSwingHitApplied=false;p->meleeSwingStartTime=now;return true;
 }
@@ -15908,7 +15910,7 @@ static void update_melee_swings(void) {
         Vector3 dir = melee_swing_direction(p, reach_frac);
         Vector3 start = melee_swing_origin(p, reach_frac);
         Vector3 end = v_add(start, v_mul(dir, reach));
-        if (melee_clear_overlapping_voxels(p)) {
+        if (village_finish_swing(i) || melee_clear_overlapping_voxels(p)) {
             p->meleeSwingHitApplied = true;
             continue;
         }
@@ -22256,6 +22258,7 @@ static void update_enemy_contact_damage(float dt) {
                 }
             }
         }
+    village_enemy_melee();
 
 }
 

@@ -125,3 +125,8 @@ static bool villageSaveDirty, villageRemoteReady;
 static void village_draw(void);
 static void village_visuals_shutdown(void);
 static void village_flush_save(void);
+
+/* Nonzero only during a standard enemy's swing at a particular prop. */
+static int villageSwingTarget[MAX_COMBATANTS];
+static bool village_finish_swing(int slot);
+static void village_stomp(int slot);
