@@ -4,21 +4,37 @@
 <dict>
 	<key>files</key>
 	<dict>
+		<key>Resources/assets/audio/announcer/CHIMERA-LICENSE.txt</key>
+		<data>
+		YZd6UkdGajRbFYIyRmhSfshfwhU=
+		</data>
+		<key>Resources/assets/audio/announcer/CMUDICT-LICENSE.txt</key>
+		<data>
+		osZGWH+bSo+E5s66zYwvNFUc6BQ=
+		</data>
+		<key>Resources/assets/audio/announcer/cmudict.txt.gz</key>
+		<data>
+		xI85NXKunee4UthmqAI0Av/e2tc=
+		</data>
+		<key>Resources/assets/audio/announcer/en.txt</key>
+		<data>
+		TLFA9778Rdw/Jrp//qZooGVReDg=
+		</data>
 		<key>Resources/assets/audio/pretty-good.mp3</key>
 		<data>
 		zw6VY8knbDT2o1ko6l8LcYo6eRc=
 		</data>
+		<key>Resources/assets/music/firefight_intense.ogg</key>
+		<data>
+		hB5yV3cY4b+0FzdTqaINUw9hleM=
+		</data>
+		<key>Resources/assets/spillway/horizon.jpg</key>
+		<data>
+		YIb5yXilmaJj/b01bcvuplcSjdI=
+		</data>
 		<key>Resources/assets/victory/foundry-shell.bin</key>
 		<data>
 		Lz3v4KeTxC4OZe2qgCCLZWs2zTY=
-		</data>
-		<key>Resources/controls.cfg</key>
-		<data>
-		mHbd23+GLJ6yu6Fnp27pv/87Yno=
-		</data>
-		<key>Resources/couch_settings.cfg</key>
-		<data>
-		KZo9m8O1EwugIYO+5DFO0BX/UW8=
 		</data>
 		<key>Resources/game_song.mp3</key>
 		<data>
@@ -39,6 +55,22 @@
 		<key>Resources/shaders/camp.vert</key>
 		<data>
 		2tBSs/TjyRE5ypfbG8xKlnPRMiM=
+		</data>
+		<key>Resources/shaders/champagne_blur.frag</key>
+		<data>
+		PNUBH9cfyEzRydVDYh5fNjX6CPI=
+		</data>
+		<key>Resources/shaders/champagne_depth.frag</key>
+		<data>
+		Hep7FatlK6xG2wXa8uf15wx4Npw=
+		</data>
+		<key>Resources/shaders/champagne_depth.vert</key>
+		<data>
+		jvkHtPlIv+EIQf5uNWNRDlw9z/U=
+		</data>
+		<key>Resources/shaders/champagne_surface.frag</key>
+		<data>
+		DD3E4Jvw6Dq5yLRLZJ/DJ29LSDk=
 		</data>
 		<key>Resources/shaders/character.frag</key>
 		<data>
@@ -71,6 +103,10 @@
 		<key>Resources/shaders/equipment_beam.frag</key>
 		<data>
 		92/z0EJwVDZa0iwG67onamO8aik=
+		</data>
+		<key>Resources/shaders/firefight_erase.frag</key>
+		<data>
+		BzCKz803UJm2T5OxhGZ9EHH6jts=
 		</data>
 		<key>Resources/shaders/fluid_hull.frag</key>
 		<data>
@@ -236,6 +272,14 @@
 		<data>
 		ayte48AIZZl1Xc9bCSYpXEGw0YY=
 		</data>
+		<key>Resources/shaders/spillway_sky.frag</key>
+		<data>
+		l+aouVn3ektjgWPfYmbHu24ipbs=
+		</data>
+		<key>Resources/shaders/spillway_water.frag</key>
+		<data>
+		XnvO+60y2/HloUAFk8VDCdvAozM=
+		</data>
 		<key>Resources/shaders/sword_slash.frag</key>
 		<data>
 		Jx9Y0bm9fUiH4O0klZbWm2nFbAM=
@@ -335,6 +379,42 @@
 	</dict>
 	<key>files2</key>
 	<dict>
+		<key>MacOS/assets/audio/announcer/CHIMERA-LICENSE.txt</key>
+		<dict>
+			<key>cdhash</key>
+			<data>
+			7cAlgIrDNZIR8tuOTSmYItkyxNk=
+			</data>
+			<key>requirement</key>
+			<string>cdhash H"edc025808ac3359211f2db8e4d299822d932c4d9"</string>
+		</dict>
+		<key>MacOS/assets/audio/announcer/CMUDICT-LICENSE.txt</key>
+		<dict>
+			<key>cdhash</key>
+			<data>
+			ViJukALgCZ6HX67/rCW18O3nmLc=
+			</data>
+			<key>requirement</key>
+			<string>cdhash H"56226e9002e0099e875faeffac25b5f0ede798b7"</string>
+		</dict>
+		<key>MacOS/assets/audio/announcer/cmudict.txt.gz</key>
+		<dict>
+			<key>cdhash</key>
+			<data>
+			hP7A/0IBKoySZY9zVheLMDMXaeY=
+			</data>
+			<key>requirement</key>
+			<string>cdhash H"84fec0ff42012a8c92658f7356178b30331769e6"</string>
+		</dict>
+		<key>MacOS/assets/audio/announcer/en.txt</key>
+		<dict>
+			<key>cdhash</key>
+			<data>
+			qfhacOI35EquZXWO9WZvPEPm/HE=
+			</data>
+			<key>requirement</key>
+			<string>cdhash H"a9f85a70e237e44aae65758ef5666f3c43e6fc71"</string>
+		</dict>
 		<key>MacOS/assets/audio/pretty-good.mp3</key>
 		<dict>
 			<key>cdhash</key>
@@ -343,6 +423,24 @@
 			</data>
 			<key>requirement</key>
 			<string>cdhash H"3d1fb107ecf3ad032173e9b2e58aeab8e55665ed"</string>
+		</dict>
+		<key>MacOS/assets/music/firefight_intense.ogg</key>
+		<dict>
+			<key>cdhash</key>
+			<data>
+			z73sO7vaMZYfzVDk6F+miYaFLZU=
+			</data>
+			<key>requirement</key>
+			<string>cdhash H"cfbdec3bbbda31961fcd50e4e85fa68986852d95"</string>
+		</dict>
+		<key>MacOS/assets/spillway/horizon.jpg</key>
+		<dict>
+			<key>cdhash</key>
+			<data>
+			OLgXpAlef46u/1sahkj45OJTdns=
+			</data>
+			<key>requirement</key>
+			<string>cdhash H"38b817a4095e7f8eaeff5b1a8648f8e4e253767b"</string>
 		</dict>
 		<key>MacOS/assets/victory/foundry-shell.bin</key>
 		<dict>
@@ -357,19 +455,19 @@
 		<dict>
 			<key>cdhash</key>
 			<data>
-			gXNJkrzRtdT9zJRac4ZQRRLi1KA=
+			r/EvZAir9wJYrGIq/ROMBmQeYXk=
 			</data>
 			<key>requirement</key>
-			<string>cdhash H"81734992bcd1b5d4fdcc945a7386504512e2d4a0"</string>
+			<string>cdhash H"aff12f6408abf70258ac622afd138c06641e6179"</string>
 		</dict>
 		<key>MacOS/fps_ray_gpu</key>
 		<dict>
 			<key>cdhash</key>
 			<data>
-			4nyDdoV8506oY2BS44kyWKEASyE=
+			EzSIPXtRncB+dyPWiuxrcclAgU0=
 			</data>
 			<key>requirement</key>
-			<string>cdhash H"e27c8376857ce74ea8636052e3893258a1004b21"</string>
+			<string>cdhash H"1334883d7b519dc07e7723d68aec6b71c940814d"</string>
 		</dict>
 		<key>MacOS/game_song.mp3</key>
 		<dict>
@@ -380,6 +478,43 @@
 			<key>requirement</key>
 			<string>cdhash H"3eb47df1cd2004222fde07a687fbeed6cb1a1259"</string>
 		</dict>
+		<key>MacOS/libfps_narrator.dylib</key>
+		<dict>
+			<key>cdhash</key>
+			<data>
+			fMFfNj1ID8UB/isUFBVmNwQ9qeI=
+			</data>
+			<key>requirement</key>
+			<string>cdhash H"7cc15f363d480fc501fe2b1414156637043da9e2"</string>
+		</dict>
+		<key>Resources/assets/audio/announcer/CHIMERA-LICENSE.txt</key>
+		<dict>
+			<key>hash2</key>
+			<data>
+			C41uBknnsgaKgwDK+5697YDZoP6Z5pm5ZTi6CoxSNrE=
+			</data>
+		</dict>
+		<key>Resources/assets/audio/announcer/CMUDICT-LICENSE.txt</key>
+		<dict>
+			<key>hash2</key>
+			<data>
+			vUzo5EFwpfn0gTEMqFxR3jxPhRpl5nm0DmA7FDvTVCo=
+			</data>
+		</dict>
+		<key>Resources/assets/audio/announcer/cmudict.txt.gz</key>
+		<dict>
+			<key>hash2</key>
+			<data>
+			M2KToQqTw7oYNIMwiiLquOK2peGskSYt0NPUuF2ihbU=
+			</data>
+		</dict>
+		<key>Resources/assets/audio/announcer/en.txt</key>
+		<dict>
+			<key>hash2</key>
+			<data>
+			3Oy5RDG4DxgL8+NqtB77BY3kS7TG0Gm41UVS2WIqHOA=
+			</data>
+		</dict>
 		<key>Resources/assets/audio/pretty-good.mp3</key>
 		<dict>
 			<key>hash2</key>
@@ -387,25 +522,25 @@
 			IcQ2DvBlZOpiFdMcw3vFmzWJ7R4QmzAcTfx+JwHCM8Q=
 			</data>
 		</dict>
+		<key>Resources/assets/music/firefight_intense.ogg</key>
+		<dict>
+			<key>hash2</key>
+			<data>
+			fMzJlc3+9snMEbUDgr2vkTIulQcbJ7rckr1FYSQEGA8=
+			</data>
+		</dict>
+		<key>Resources/assets/spillway/horizon.jpg</key>
+		<dict>
+			<key>hash2</key>
+			<data>
+			zdVXqlmzt/NY5A65ZfbKra17J62BD3Y7ieCIE1Ht9z8=
+			</data>
+		</dict>
 		<key>Resources/assets/victory/foundry-shell.bin</key>
 		<dict>
 			<key>hash2</key>
 			<data>
 			q/v+2/SSgKcgUbx+jaDpRIK794ri8xPEpanC5Gfqtrs=
-			</data>
-		</dict>
-		<key>Resources/controls.cfg</key>
-		<dict>
-			<key>hash2</key>
-			<data>
-			DmKlzG5ftfzEg4/EfbugH/3Ln/o4yeHBF/Q8QehxjK0=
-			</data>
-		</dict>
-		<key>Resources/couch_settings.cfg</key>
-		<dict>
-			<key>hash2</key>
-			<data>
-			Fm+q76kK7Avooc5gKTRBbkoWYqWFgMH7dJE4pVIh/KU=
 			</data>
 		</dict>
 		<key>Resources/game_song.mp3</key>
@@ -434,6 +569,34 @@
 			<key>hash2</key>
 			<data>
 			X+sgr8Cb8v/5h5XVQt2ax7sV8cfIn7gVHxHWlD7tcd4=
+			</data>
+		</dict>
+		<key>Resources/shaders/champagne_blur.frag</key>
+		<dict>
+			<key>hash2</key>
+			<data>
+			9K0zjzNPj6x8iOFXwzefpTEJpi0eI3CeokHreAvdkzA=
+			</data>
+		</dict>
+		<key>Resources/shaders/champagne_depth.frag</key>
+		<dict>
+			<key>hash2</key>
+			<data>
+			XnCiSIUiMJWZpuqwz2SU57VbhjVkEVr0dwnInn2jPfQ=
+			</data>
+		</dict>
+		<key>Resources/shaders/champagne_depth.vert</key>
+		<dict>
+			<key>hash2</key>
+			<data>
+			i9IAbZHE0HxYjYW2cWGotqcVSUcYFc2up8+cXAjaCuM=
+			</data>
+		</dict>
+		<key>Resources/shaders/champagne_surface.frag</key>
+		<dict>
+			<key>hash2</key>
+			<data>
+			jDIxLsWAy4RCXl2HELLHndZe4wgFZEyqTdpBZi81D1o=
 			</data>
 		</dict>
 		<key>Resources/shaders/character.frag</key>
@@ -490,6 +653,13 @@
 			<key>hash2</key>
 			<data>
 			7OSSTxq9dxYSdSg1CZ+iKiFLpDrrW9zPlNq5VBCSqO0=
+			</data>
+		</dict>
+		<key>Resources/shaders/firefight_erase.frag</key>
+		<dict>
+			<key>hash2</key>
+			<data>
+			zUAMhBxZM9MRyXmWlqh52JyuORr+18ob4gPuG0Q6R7w=
 			</data>
 		</dict>
 		<key>Resources/shaders/fluid_hull.frag</key>
@@ -777,6 +947,20 @@
 			<key>hash2</key>
 			<data>
 			a8+NlhY+AWSaJnAJ5QZO4UuG902ErQG40rNZgWJC59g=
+			</data>
+		</dict>
+		<key>Resources/shaders/spillway_sky.frag</key>
+		<dict>
+			<key>hash2</key>
+			<data>
+			ijJhjQrnaISxY3BL0d+2s9hPzKJkspZdQh6ZbteaoSs=
+			</data>
+		</dict>
+		<key>Resources/shaders/spillway_water.frag</key>
+		<dict>
+			<key>hash2</key>
+			<data>
+			WZhjCH+WKcVVIVWH95GRCuaeYH++XvTdi6d7G/WEWGk=
 			</data>
 		</dict>
 		<key>Resources/shaders/sword_slash.frag</key>
