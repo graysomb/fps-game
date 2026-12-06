@@ -254,8 +254,13 @@ static void enemy_lab_capture(int type) {
     DrawPlane((Vector3){0,0,8},(Vector2){30,30},(Color){65,70,76,255});
     for(int v=0;v<voxel_count;v++) if(!clarity_shield_voxel(v)) DrawCube(voxels[v].pos,.5f,.5f,.5f,voxels[v].color);
     for(int i=4;i<activePlayers;i++) if(players[i].respawn_timer<=0) {
-        DrawCube(players[i].pos,.5f,.5f,.5f,enemy_color(players[i].enemyType));
-        DrawCubeWires(players[i].pos,.5f,.5f,.5f,WHITE);
+        if (enemy_robot_actor(i)) {
+            draw_enemy_robot_world(i,false);
+            if (drawWeaponModels) draw_player_weapon(i,cam.position,false,WEAPON_COLOR);
+        } else {
+            DrawCube(players[i].pos,.5f,.5f,.5f,enemy_color(players[i].enemyType));
+            DrawCubeWires(players[i].pos,.5f,.5f,.5f,WHITE);
+        }
     }
     enemy_draw();clarity_draw();EndMode3D();DrawText(enemy_names[type],24,24,28,RAYWHITE);
     DrawText(enemy_description(type),24,660,18,GOLD);EndTextureMode();

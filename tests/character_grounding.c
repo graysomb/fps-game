@@ -9,6 +9,36 @@ static void reset_human(Vector3 pos) {
 }
 static void cell(int x,int y,int z) {assert(add_static_voxel_at_grid(x,y,z,GRAY,0)>=0);}
 
+static void expect_inside_goliath_armor(Model model, Matrix transform) {
+    float inner=goliathArmorOffsets[0].x-VOXEL_SIZE*.5f;
+    BoundingBox cavity={{-inner,BASE_EYE_HEIGHT-inner,-inner},{inner,BASE_EYE_HEIGHT+inner,inner}};
+    Mesh mesh=model.meshes[0];
+    for (int n=0; n<mesh.vertexCount; ++n) {
+        const float *v=mesh.vertices+3*n;
+        Vector3 vertex=Vector3Transform((Vector3){v[0],v[1],v[2]},transform);
+        assert(CheckCollisionBoxes((BoundingBox){vertex,vertex},cavity));
+    }
+}
+
+static void test_goliath_pilot_inside_armor(void) {
+    rifleman_renderer_init();
+    for (int yaw=0; yaw<360; yaw+=15) {
+        Matrix ground=MatrixRotateY(yaw*DEG2RAD);
+        for (int peak=-1; peak<=1; peak+=2) {
+            Matrix chair=enemy_hover_chair_transform(ENEMY_TYPE_GOLIATH,ground,peak*PI/6);
+            Matrix pilot=enemy_hover_pilot_transform(chair);
+            expect_inside_goliath_armor(enemyRobotKits[ENEMY_TYPE_GOLIATH],chair);
+            expect_inside_goliath_armor(riflemanParts[RIFLE_HEAD],pilot);
+            expect_inside_goliath_armor(riflemanParts[RIFLE_TORSO],pilot);
+            for (int side=-1; side<=1; side+=2) {
+                Matrix leg=MatrixMultiply(MatrixRotateX(-40*DEG2RAD),MatrixTranslate(side*.154f,-.018f,-.13f));
+                expect_inside_goliath_armor(riflemanParts[RIFLE_LEG],MatrixMultiply(leg,pilot));
+            }
+        }
+    }
+    rifleman_renderer_shutdown();
+}
+
 static void test_swarmer_grounding(void) {
     clear_world_voxels();
     reset_human((Vector3){.25f,BASE_EYE_HEIGHT,-2.5f});
@@ -26,22 +56,27 @@ static void test_swarmer_grounding(void) {
     *slug=(Player){.pos={.25f,BASE_EYE_HEIGHT,0},.onGround=true,.enemyType=ENEMY_TYPE_SWARMER,
                    .matter=100,.matterMax=100,.tetherVoxel=-1};
 
-    swarmer_renderer_init();
-    Mesh model=swarmerModel.meshes[0];
+    rifleman_renderer_init();
+    const int parts[]={RIFLE_TORSO,RIFLE_SWARMER_HEAD};
     for (int yaw=0; yaw<360; yaw+=45) {
         slug->yaw=(float)yaw;
         BoundingBox body=combatant_bounds(slot,.25f);
         expect_near(body.min.y,0);
         body=expand_bounds(body,1e-5f);
-        Matrix rotation=MatrixRotateY(slug->yaw*DEG2RAD);
-        Vector3 origin=swarmer_body_origin(slug->pos);
-        for (int n=0; n<model.vertexCount; ++n) {
-            float *v=model.vertices+3*n;
-            Vector3 at=Vector3Add(origin,Vector3Transform((Vector3){v[0],v[1],v[2]},rotation));
-            assert(CheckCollisionBoxes((BoundingBox){at,at},body));
+        Matrix transform=swarmer_robot_transform(swarmer_body_origin(slug->pos),slug->yaw,1);
+        float sole=INFINITY;
+        for (int part=0; part<2; ++part) {
+            Mesh model=riflemanParts[parts[part]].meshes[0];
+            for (int n=0; n<model.vertexCount; ++n) {
+                const float *v=model.vertices+3*n;
+                Vector3 at=Vector3Transform((Vector3){v[0],v[1],v[2]},transform);
+                sole=fminf(sole,at.y);
+                assert(CheckCollisionBoxes((BoundingBox){at,at},body));
+            }
         }
+        expect_near(sole,body.min.y);
     }
-    swarmer_renderer_shutdown();
+    rifleman_renderer_shutdown();
     slug->yaw=0;
 
     cell(0,0,0);
@@ -169,5 +204,6 @@ int main(int argc,char **argv) {
     assert(afterX>beforeX+.01f); // lower torso contact, below the old eye-centered box
     if(physics_backend_is_gpu(physicsBackend.requested))assert(physicsBackend.active==physicsBackend.requested);
     test_swarmer_grounding();
+    test_goliath_pilot_inside_armor();
     shutdown_pbd_thread_pool();gpu_physics_shutdown();CloseWindow();puts("Grounding checks passed");return 0;
 }
