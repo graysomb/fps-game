@@ -31,7 +31,7 @@ static void actor_grapple_pull(int mover,float dt){
         }
         bool heavy=grapple_heavy(target);
         if(mover!=(heavy?i:target))continue;
-        Vector3 delta=world_delta(players[target].pos,owner->pos);
+        Vector3 delta=world_delta(combatant_target_position(target),owner->pos);
         float distance=v_length(delta);
         if(distance<.01f)continue;
         Vector3 dir=v_mul(delta,1/distance);VoxelHit obstruction;

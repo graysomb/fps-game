@@ -8,6 +8,93 @@ static void reset_human(Vector3 pos) {
     playerInput[0]=INPUT_TYPE_KEYBOARD;activePlayers=1;netTransport.role=NET_ROLE_OFFLINE;
 }
 static void cell(int x,int y,int z) {assert(add_static_voxel_at_grid(x,y,z,GRAY,0)>=0);}
+
+static void test_swarmer_grounding(void) {
+    clear_world_voxels();
+    reset_human((Vector3){.25f,BASE_EYE_HEIGHT,-2.5f});
+    gameMode=GAME_MODE_FIREFIGHT;
+    gameState=GAME_STATE_PLAYING;
+    firefightHumans=1;
+    int slot=MAX_PLAYERS;
+    activePlayers=slot+1;
+    for (int i=1; i<slot; ++i) players[i].respawn_timer=9999;
+    combatantLife[0]=combatantLife[slot]=LIFE_ALIVE;
+    combatantTeam[0]=0;
+    combatantTeam[slot]=1;
+    playerInput[slot]=INPUT_TYPE_BOT_EASY;
+    Player *slug=&players[slot];
+    *slug=(Player){.pos={.25f,BASE_EYE_HEIGHT,0},.onGround=true,.enemyType=ENEMY_TYPE_SWARMER,
+                   .matter=100,.matterMax=100,.tetherVoxel=-1};
+
+    swarmer_renderer_init();
+    Mesh model=swarmerModel.meshes[0];
+    for (int yaw=0; yaw<360; yaw+=45) {
+        slug->yaw=(float)yaw;
+        BoundingBox body=combatant_bounds(slot,.25f);
+        expect_near(body.min.y,0);
+        body=expand_bounds(body,1e-5f);
+        Matrix rotation=MatrixRotateY(slug->yaw*DEG2RAD);
+        Vector3 origin=swarmer_body_origin(slug->pos);
+        for (int n=0; n<model.vertexCount; ++n) {
+            float *v=model.vertices+3*n;
+            Vector3 at=Vector3Add(origin,Vector3Transform((Vector3){v[0],v[1],v[2]},rotation));
+            assert(CheckCollisionBoxes((BoundingBox){at,at},body));
+        }
+    }
+    swarmer_renderer_shutdown();
+    slug->yaw=0;
+
+    cell(0,0,0);
+    rebuild_static_hash_if_dirty();
+    slug->pos.z=.25f;
+    slug->pos.y=BASE_EYE_HEIGHT+2;
+    slug->vel.y=-35;
+    slug->onGround=false;
+    net_integrate_player(slug,.1f,true);
+    assert(slug->onGround);
+    expect_near(combatant_bounds(slot,.25f).min.y,VOXEL_SIZE);
+    clear_world_voxels();
+    rebuild_static_hash_if_dirty();
+    for (int i=0; i<60; ++i) net_integrate_player(slug,1.f/60,true);
+    assert(slug->onGround);
+    expect_near(combatant_bounds(slot,.25f).min.y,0);
+
+    Vector3 target=combatant_target_position(slot);
+    Vector3 highShot={target.x,BASE_EYE_HEIGHT,-2.5f};
+    Vector3 lowShot={target.x,target.y,-2.5f};
+    Vector3 forward={0,0,1};
+    assert(spawn_default_projectile(0,highShot,forward,false));
+    update_projectiles(.075f);
+    expect_near(slug->matter,100);
+    clear_world_voxels();
+    cell(0,0,-2);
+    rebuild_static_hash_if_dirty();
+    assert(spawn_default_projectile(0,lowShot,forward,false));
+    update_projectiles(.075f);
+    expect_near(slug->matter,100);
+    clear_world_voxels();
+    assert(spawn_default_projectile(0,lowShot,forward,false));
+    update_projectiles(.075f);
+    assert(slug->matter<100);
+
+    players[0].yaw=180;
+    assert(!melee_hit_players(0,highShot,(Vector3){target.x,highShot.y,1},forward));
+    players[0].pos.z=-1;
+    Vector3 toward=Vector3Normalize(Vector3Subtract(target,players[0].pos));
+    dir_to_yaw_pitch(toward,&players[0].yaw,&players[0].pitch);
+    Vector3 assist;
+    assert(find_aim_assist_target(0,&assist,NULL) && Vector3DotProduct(assist,toward)>.99f);
+    assert(melee_hit_players(0,players[0].pos,target,toward));
+
+    slug->pos=(Vector3){.25f,BASE_EYE_HEIGHT,0};
+    slug->isExposed=false;
+    slug->matter=100;
+    players[0].pos=(Vector3){.25f,BASE_EYE_HEIGHT,-.5f};
+    firefightWaveEnemiesRemaining=firefightEnemiesSpawned=firefightWaveEnemiesTotal=2;
+    update_enemy_contact_damage(1.f/60);
+    assert(players[0].matter<100 && slug->respawn_timer>0);
+}
+
 int main(int argc,char **argv) {
     assert(parse_physics_arguments(argc,argv));SetLoggingEnabled(false);SetTraceLogLevel(LOG_WARNING);
     SetConfigFlags(FLAG_WINDOW_HIDDEN);InitWindow(640,480,"Grounding checks");assert(IsWindowReady());
@@ -81,5 +168,6 @@ int main(int argc,char **argv) {
     float afterX=0;for(int i=0;i<sim_particle_count;i++)afterX+=sim_particles[i]->pos.x;
     assert(afterX>beforeX+.01f); // lower torso contact, below the old eye-centered box
     if(physics_backend_is_gpu(physicsBackend.requested))assert(physicsBackend.active==physicsBackend.requested);
+    test_swarmer_grounding();
     shutdown_pbd_thread_pool();gpu_physics_shutdown();CloseWindow();puts("Grounding checks passed");return 0;
 }
