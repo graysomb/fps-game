@@ -45,41 +45,86 @@ static void duck_pop(int n) {
     if(netTransport.role==NET_ROLE_CLIENT || !mapDucks[n].alive)return;
     MapDuck *d=&mapDucks[n];d->alive=false;d->respawn=DUCK_RESPAWN_SECONDS;d->puff=d->pos;++d->bursts;
 }
-static bool ducks_ray(Ray ray,float distance,float radius,int ignore,bool penetrate) {
-    if(netTransport.role==NET_ROLE_CLIENT || !ducksInitialized || !ducks_enabled() || distance<=0)return false;
-    bool any=false;float period=worldFloorHalfSize*2;
+static bool map_prop_box_hit(Ray ray,float distance,BoundingBox sweep,BoundingBox box,int ignore,bool penetrate) {
+    if(!CheckCollisionBoxes(sweep,box))return false;
+    if(CheckCollisionBoxSphere(box,ray.position,0))return true;
+    RayCollision hit=GetRayCollisionBox(ray,box);
+    if(!hit.hit || hit.distance<0 || hit.distance>distance)return false;
+    VoxelHit wall;
+    return penetrate || hit.distance<=.001f ||
+        !first_voxel_hit_detailed(ray,hit.distance,ignore,false,&wall) || wall.t>=hit.distance-.001f;
+}
+
+static bool map_props_ray(Ray ray,float distance,float radius,int ignore,bool penetrate) {
+    if(netTransport.role==NET_ROLE_CLIENT || distance<=0)return false;
+    bool ducks=ducksInitialized && ducks_enabled();
+    bool village=villageBroken!=VILLAGE_ALL && village_enabled() && gameState==GAME_STATE_PLAYING;
+    if(!ducks && !village)return false;
+    Vector3 end=v_add(ray.position,v_mul(ray.direction,distance));
+    BoundingBox sweep={Vector3Min(end,ray.position),Vector3Max(end,ray.position)};
+    bool any=false;
+    float period=worldFloorHalfSize*2;
     int images=worldPeriodic && distance>period*.5f?(int)ceilf(distance/period):0;
-    for(int n=0;n<MAP_DUCKS;n++)if(mapDucks[n].alive) {
+    if(ducks)for(int n=0;n<MAP_DUCKS;n++)if(mapDucks[n].alive) {
         Vector3 nearest=world_image(mapDucks[n].pos,ray.position);
         for(int x=-images;x<=images && mapDucks[n].alive;x++)for(int z=-images;z<=images && mapDucks[n].alive;z++) {
             Vector3 at=v_add(nearest,(Vector3){x*period,0,z*period});
-            BoundingBox box=duck_bounds(at,radius);
-            Vector3 end=v_add(ray.position,v_mul(ray.direction,distance));
-            BoundingBox sweep={{fminf(end.x,ray.position.x),fminf(end.y,ray.position.y),fminf(end.z,ray.position.z)},
-                               {fmaxf(end.x,ray.position.x),fmaxf(end.y,ray.position.y),fmaxf(end.z,ray.position.z)}};
-            if(!CheckCollisionBoxes(sweep,box))continue;
-            bool inside=CheckCollisionBoxSphere(box,ray.position,0);
-            RayCollision hit=GetRayCollisionBox(ray,box);float reach=inside?0:hit.distance;
-            if(!inside && (!hit.hit || reach<0 || reach>distance))continue;
-            VoxelHit wall;
-            if(!penetrate && reach>.001f && first_voxel_hit_detailed(ray,reach,ignore,false,&wall) && wall.t<reach-.001f)continue;
-            duck_pop(n);any=true;
+            if(map_prop_box_hit(ray,distance,sweep,duck_bounds(at,radius),ignore,penetrate)){
+                duck_pop(n);any=true;
+            }
         }
+    }
+    if(village)for(int n=0;n<VILLAGE_COUNT;n++)if(!(villageBroken&(1u<<n))) {
+        Vector3 nearest=world_image(villageProps[n].position,ray.position);
+        bool hit=false;
+        for(int x=-images;x<=images && !hit;x++)for(int z=-images;z<=images && !hit;z++) {
+            Vector3 at=v_add(nearest,(Vector3){x*period,0,z*period});
+            BoundingBox box=village_bounds(n,at,radius);
+            if(n==VILLAGE_AWNING || n==VILLAGE_LANTERN_STRING || n==VILLAGE_CLOTHESLINE){
+                if(!CheckCollisionBoxes(sweep,box))continue;
+                bool awning=n==VILLAGE_AWNING;
+                bool lanterns=n==VILLAGE_LANTERN_STRING;
+                box.min.y=at.y+(awning?1.83f:lanterns?1.19f:1.25f)-radius;
+                hit=map_prop_box_hit(ray,distance,sweep,box,ignore,penetrate);
+                float postX=awning?1.05f:lanterns?1.8f:1.55f;
+                for(int i=0;i<(awning?4:2) && !hit;i++){
+                    Vector3 post=v_add(at,(Vector3){i&1?postX:-postX,0,awning?(i&2?.54f:-.54f):0});
+                    float half=.062f+radius;
+                    BoundingBox pole={v_add(post,(Vector3){-half,-radius,-half}),
+                                      v_add(post,(Vector3){half,villageProps[n].size.y+radius,half})};
+                    hit=map_prop_box_hit(ray,distance,sweep,pole,ignore,penetrate);
+                }
+            }else hit=map_prop_box_hit(ray,distance,sweep,box,ignore,penetrate);
+        }
+        if(hit){village_break(n);any=true;}
     }
     return any;
 }
-static void ducks_segment(Vector3 start,Vector3 end,float radius,int ignore) {
+
+static void map_props_segment(Vector3 start,Vector3 end,float radius,int ignore) {
     Vector3 delta=world_delta(end,start);float length=v_length(delta);
-    if(length>1e-6f)ducks_ray((Ray){start,v_mul(delta,1/length)},length,radius,ignore,false);
+    if(length>1e-6f)map_props_ray((Ray){start,v_mul(delta,1/length)},length,radius,ignore,false);
 }
-static void ducks_blast_with_cover(Vector3 pos,float radius,const RocketBlastCover *cover) {
-    if(netTransport.role==NET_ROLE_CLIENT || !ducksInitialized || !ducks_enabled())return;
-    for(int n=0;n<MAP_DUCKS;n++)if(mapDucks[n].alive) {
-        Vector3 delta=world_delta(v_add(mapDucks[n].pos,(Vector3){0,.3f,0}),pos);float distance=v_length(delta);VoxelHit hit;
-        if(distance<radius && !rocket_cover_blocks(cover,v_add(mapDucks[n].pos,(Vector3){0,.3f,0}),0,-1) && (distance<.01f || !first_voxel_hit_detailed((Ray){pos,v_norm(delta)},fmaxf(0,distance-.2f),-1,false,&hit)))duck_pop(n);
+
+static bool map_prop_blast_reaches(Vector3 pos,float radius,Vector3 target,const RocketBlastCover *cover) {
+    Vector3 delta=world_delta(target,pos);float distance=v_length(delta);VoxelHit hit;
+    return distance<radius && !rocket_cover_blocks(cover,target,0,-1) &&
+        (distance<.01f || !first_voxel_hit_detailed((Ray){pos,v_norm(delta)},fmaxf(0,distance-.2f),-1,false,&hit));
+}
+
+static void map_props_blast_with_cover(Vector3 pos,float radius,const RocketBlastCover *cover) {
+    if(netTransport.role==NET_ROLE_CLIENT)return;
+    if(ducksInitialized && ducks_enabled())for(int n=0;n<MAP_DUCKS;n++)if(mapDucks[n].alive) {
+        Vector3 target=v_add(mapDucks[n].pos,(Vector3){0,.3f,0});
+        if(map_prop_blast_reaches(pos,radius,target,cover))duck_pop(n);
+    }
+    if(village_enabled() && gameState==GAME_STATE_PLAYING)for(int n=0;n<VILLAGE_COUNT;n++)if(!(villageBroken&(1u<<n))) {
+        const VillageProp *prop=&villageProps[n];
+        Vector3 target=v_add(prop->position,(Vector3){0,prop->size.y*.5f,0});
+        if(map_prop_blast_reaches(pos,radius,target,cover))village_break(n);
     }
 }
-static void ducks_blast(Vector3 pos,float radius){ducks_blast_with_cover(pos,radius,NULL);}
+static void map_props_blast(Vector3 pos,float radius){map_props_blast_with_cover(pos,radius,NULL);}
 static void ducks_tick(float dt) {
     if(!ducks_enabled() || gameState!=GAME_STATE_PLAYING || dt<=0)return;
     duckClock+=dt;

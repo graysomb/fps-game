@@ -1127,6 +1127,7 @@ static BotState botStates[MAX_COMBATANTS];
 #include "ai_combat.h"
 #include "hologram.h"
 #include "duck_gameplay.h"
+#include "firefight_village.h"
 static bool randomSpawnEnabled = true;
 static const Vector3 playerSpawnPositions[MAX_PLAYERS] = {
     { 0.0f,  BASE_EYE_HEIGHT, -14.0f },
@@ -10650,7 +10651,7 @@ static void update_projectiles(float dt)
         Vector3 start = v->pos;
         Vector3 end = v_add(start, displacement);
         hologram_projectile(i,start,end,(float)player_bullet_damage(v->owner));
-        ducks_segment(start,end,VOXEL_SIZE*.5f,i);
+        map_props_segment(start,end,VOXEL_SIZE*.5f,i);
         ai_near_miss(i,start,end);
 
         bool handled = false;
@@ -11026,7 +11027,7 @@ static void handle_pbd_projectile_hits(void)
         Voxel *v = &voxels[i];
         if(v->labImpactPending)lab_check_voxel_landing(i);
         if(v->simulate && !v->sleeping && !voxel_is_fluid(v))
-            ducks_segment(v_sub(v->pos,v_mul(v->vel,PBD_MAX_STEP_DT)),v->pos,v->rest_edge*.6f,i);
+            map_props_segment(v_sub(v->pos,v_mul(v->vel,PBD_MAX_STEP_DT)),v->pos,v->rest_edge*.6f,i);
         if(v->foundryTrapHeavy){++i;continue;}
         /* Mounted body cells collide through the particle solver. They are not
          * disposable projectiles when a player walks into the golem. */
@@ -15579,7 +15580,7 @@ static Vector3 melee_swing_direction(const Player *p, float reach_frac) {
 static bool melee_hit_players(int attacker_idx, Vector3 start, Vector3 end, Vector3 dir) {
     (void)dir;
     hologram_melee(attacker_idx,start,end);
-    ducks_segment(start,end,.25f,-1);
+    map_props_segment(start,end,.25f,-1);
     Vector3 attacker_pos = players[attacker_idx].pos;
     Vector3 forward = player_forward(&players[attacker_idx]);
     Vector3 body_end = v_add(attacker_pos, v_mul(forward, MELEE_RANGE));
@@ -16292,7 +16293,7 @@ static void start_tether(int idx) {
     aim_cancel(idx);
     Player *p=&players[idx];VoxelHit hit;
     if(p->respawn_timer>0 || p->tetherHolding || p->drainTarget)return;
-    ducks_ray((Ray){p->pos,player_forward(p)},p->goldTetherCharged?GOLD_TETHER_RANGE:TETHER_RANGE,.03f,-1,false);
+    map_props_ray((Ray){p->pos,player_forward(p)},p->goldTetherCharged?GOLD_TETHER_RANGE:TETHER_RANGE,.03f,-1,false);
     Ray ray={p->pos,player_forward(p)};
     float reach=(p->goldTetherCharged && ((is_player_bot(idx)&&!fp_carrier(idx)) || p->matter>=eqGoldGrabCost))?GOLD_TETHER_RANGE:TETHER_RANGE;
     bool wall=first_voxel_hit_detailed(ray,reach,-1,false,&hit);
@@ -18644,6 +18645,7 @@ static void draw_world_surfaces(void) {
 static void shutdown_world_visuals(void) {
     camp_shutdown();
     duck_renderer_shutdown();
+    village_visuals_shutdown();
     aim_shutdown();
     periodic_visuals_shutdown();
     voxel_ca_shutdown();
@@ -19150,6 +19152,7 @@ static void draw_players(void) {
     foundry_traps_draw();
     if(trapLabCase)trap_lab_draw();
     ducks_draw();
+    village_draw();
     if(creativeModeActive)ce_world(drawViewPlayerIndex);
 }
 
@@ -19947,6 +19950,7 @@ static void bot_apply_move(Player *bot, BotState *bs, Vector3 desired_dir, float
 #include "combat_clarity.inc"
 #include "combat_clarity_net.inc"
 #include "hologram.inc"
+#include "firefight_village.inc"
 #include "duck_gameplay.inc"
 #include "combat_ui.inc"
 #include "equipment.inc"
@@ -22176,6 +22180,7 @@ static bool run_ai_awareness_smoke_test(void) {
 #include "couch_ui.inc"
 #include "creative_editor.inc"
 #include "victory_town.inc"
+#include "firefight_village_visuals.inc"
 #include "victory_town_credits.inc"
 #include "firefight_victory.inc"
 #include "firefight_defeat.inc"
@@ -23371,6 +23376,7 @@ int main(int argc, char **argv) {
         eq_tick(dt);
         hologram_tick(dt);
         ducks_tick(dt);
+        village_tick(dt);
         debug_console_update();
         if(!ctMenuOpen&&netTransport.role==NET_ROLE_OFFLINE&&IsKeyPressed(KEY_PAUSE)){gameState=GAME_STATE_PAUSED;mouse_sync();break;}
         mouse_frame(dt);
@@ -23609,7 +23615,6 @@ int main(int argc, char **argv) {
         // countFrame = 0;
         // }
 
-
         if(ctMenuOpen)ct_menu_frame();else render_gameplay_view(screens, &renderPlayers, &renderW, &renderH, false);
         break;
             }
@@ -23723,6 +23728,7 @@ int main(int argc, char **argv) {
                 break;
 
         }
+        village_flush_save();
     }
     vswin_reset();
     ffend_reset();

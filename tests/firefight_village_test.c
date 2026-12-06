@@ -1,0 +1,297 @@
+#define FIREFIGHT_TESTING
+#define main fps_application_main
+#include "../fps_ray.c"
+#undef main
+
+bool ffTestReviveHeld[4];
+static const char *savePath="artifacts/firefight-village-test.sav";
+
+static void fresh_run(void) {
+    gameMode=GAME_MODE_FIREFIGHT;
+    gameState=GAME_STATE_MENU;
+    firefightPractice=enemyLab=equipmentLab=useCustomMap=false;
+    firefightFoundry=firefightCheckpoints=true;
+    firefightEndless=false;
+    currentWorldType=WORLD_TYPE_CROSSCUT;
+    multiplayerActivePlayers=1;
+    fp_start_new_game();
+    gameState=GAME_STATE_PLAYING;
+    assert(village_enabled() && villageBroken==0);
+}
+
+static Ray prop_shot(int id) {
+    const VillageProp *prop=&villageProps[id];
+    float side=prop->position.z<0?-1:1;
+    Vector3 from=v_add(prop->position,(Vector3){0,prop->size.y*.92f,side*2.8f});
+    return (Ray){from,{0,0,-side}};
+}
+
+static void check_placement(void) {
+    ducks_tick(.016f);
+    for(int id=0;id<VILLAGE_COUNT;id++){
+        const VillageProp *prop=&villageProps[id];
+        BoundingBox box=village_bounds(id,prop->position,0);
+        for(int x=(int)floorf(box.min.x/VOXEL_SIZE);x<=(int)floorf(box.max.x/VOXEL_SIZE);x++)
+        for(int z=(int)floorf(box.min.z/VOXEL_SIZE);z<=(int)floorf(box.max.z/VOXEL_SIZE);z++)
+        for(int y=0;y<=(int)floorf(box.max.y/VOXEL_SIZE);y++)assert(table_get(x,y,z)<0);
+        for(int earlier=0;earlier<id;earlier++)
+            assert(!CheckCollisionBoxes(box,village_bounds(earlier,villageProps[earlier].position,.15f)));
+        for(int bounded=0;bounded<=1;bounded++)for(int d=0;d<MAP_DUCKS;d++){
+            float edge=worldFloorHalfSize-(bounded?DUCK_ROUTE_RADIUS+2:1);
+            Vector3 home=crosscut_rotate((Vector3){edge,0,worldFloorHalfSize*.4f},d);
+            for(int step=0;step<64;step++){
+                float angle=2*PI*step/64;
+                Vector3 at=v_add(home,(Vector3){DUCK_ROUTE_RADIUS*cosf(angle),0,DUCK_ROUTE_RADIUS*sinf(angle)});
+                assert(!CheckCollisionBoxes(box,duck_bounds(world_image(at,prop->position),0)));
+            }
+        }
+        for(int player=0;player<firefightHumans;player++)
+            assert(!CheckCollisionBoxes(box,combatant_bounds_at(player,players[player].pos,.5f)));
+        for(int n=0;n<MAX_PICKUPS;n++)
+            if(pickups[n].active)assert(v_length(world_delta(prop->position,pickups[n].pos))>2);
+    }
+}
+
+static void hits_and_restore(void) {
+    fresh_run();
+    check_placement();
+    unsigned voxelsBefore=voxel_count;
+    int score=firefightScore;
+    Ray beneath=prop_shot(VILLAGE_CLOTHESLINE);
+    beneath.position.y=.9f;
+    assert(!map_props_ray(beneath,3.3f,0,-1,false));
+    players[0].pos=v_add(villageProps[VILLAGE_PLANTER].position,(Vector3){0,1,0});
+    ducks_tick(.016f);village_tick(.016f);
+    assert(villageBroken==0);
+    for(int id=0;id<VILLAGE_COUNT;id++){
+        Ray ray=prop_shot(id);
+        float standOff=villageProps[id].size.z*.5f+.32f;
+        ray.position.z=villageProps[id].position.z-ray.direction.z*standOff;
+        assert(map_props_ray(ray,standOff+.05f,0,-1,false));
+        assert(villageBroken==((1u<<(id+1))-1u));
+        assert(!map_props_ray(ray,standOff+.05f,0,-1,false));
+    }
+    assert(voxel_count==voxelsBefore && firefightScore==score);
+    village_tick(120);
+    assert(villageBroken==VILLAGE_ALL && villageBurst[VILLAGE_DOOR]==0);
+    start_firefight_wave(2);
+    assert(villageBroken==VILLAGE_ALL);
+    assert(fp_retry());fp_restore();
+    assert(villageBroken==VILLAGE_ALL);
+    fresh_run();
+    assert(map_props_ray(prop_shot(VILLAGE_DOOR),3.3f,0,-1,false));
+    assert(map_props_ray(prop_shot(VILLAGE_SPOONS),3.3f,0,-1,false));
+    village_flush_save();
+    village_reset();
+    assert(fp_save_continue() && villageBroken==((1u<<VILLAGE_DOOR)|(1u<<VILLAGE_SPOONS)));
+    assert(villageBurst[VILLAGE_DOOR]==0);
+
+    /* Older builds had no prop state. Restore a valid v3 header from the empty item save. */
+    FpSavedRun saved;FfItem *items;
+    assert(fp_save_read(&saved,&items));free(items);
+    saved.version=3;saved.size=offsetof(FpSavedRun,villageBroken);saved.count=0;
+    uint32_t hash=fp_save_hash(2166136261u,&saved,saved.size);
+    FILE *legacy=fopen(savePath,"wb");
+    assert(legacy && fwrite("FPSFFSV1",1,8,legacy)==8 && fwrite(&hash,4,1,legacy)==1);
+    assert(fwrite(&saved,saved.size,1,legacy)==1 && fclose(legacy)==0);
+    assert(fp_save_continue() && villageBroken==0);
+    assert(firefightFoundry && !firefightEndless);
+    puts("Props: clear placements, one-hit removal, no touch damage, run/retry/save persistence, v3 migration passed");
+}
+
+static void cover_and_debris(void) {
+    fresh_run();clear_world_voxels();init_static_hash();
+    Ray shot=prop_shot(VILLAGE_DOOR);
+    Vector3 pos=v_add(shot.position,(Vector3){0,-1.1f,0});
+    add_static_box_at_grid(-63,-58,0,5,-55,-55,GRAY);init_static_hash();
+    assert(!map_props_ray(shot,3.3f,0,-1,false));
+    map_props_blast(pos,3.8f);
+    assert(villageBroken==0);
+    assert(map_props_ray(shot,3.3f,0,-1,true));
+    village_reset();
+    clear_world_voxels();init_static_hash();
+    map_props_blast(pos,3.8f);
+    assert(villageBroken==(1u<<VILLAGE_DOOR));
+    village_reset();
+    map_props_segment(shot.position,v_add(shot.position,v_mul(shot.direction,3.2f)),.08f,-1);
+    assert(villageBroken==(1u<<VILLAGE_DOOR));
+    village_reset();
+    shot.position.z+=2*worldFloorHalfSize;
+    assert(map_props_ray(shot,3.3f,0,-1,false));
+    assert(villageBroken==(1u<<VILLAGE_DOOR));
+
+    village_reset();
+    netTransport.role=NET_ROLE_CLIENT;
+    assert(!map_props_ray(shot,3.3f,0,-1,false) && villageBroken==0);
+    netTransport.role=NET_ROLE_OFFLINE;
+    useCustomMap=true;
+    assert(!map_props_ray(shot,3.3f,0,-1,false) && villageBroken==0);
+    useCustomMap=false;
+    firefightEndless=true;
+    assert(map_props_ray(shot,3.3f,0,-1,false));
+    puts("Props: cover, penetration, blasts, moving debris, periodic images and map gating passed");
+}
+
+static void lan(bool host) {
+    assert(net_transport_global_init());
+    const unsigned initial=1u<<VILLAGE_DOOR, both=initial|(1u<<VILLAGE_SPOONS);
+    if(host){
+        assert(net_transport_host(&netTransport,27987));
+        net_set_host_local_players(1);
+        fresh_run();netLobbyStarted=true;
+        assert(map_props_ray(prop_shot(VILLAGE_DOOR),3.3f,0,-1,false));
+    }else{
+        netRequestedLocalPlayers=1;
+        net_prepare_client_local_players(1);
+        assert(net_transport_connect(&netTransport,"127.0.0.1",27987));
+    }
+    double begin=GetTime(),retriedAt=-1;
+    bool sawInitial=false,sawBreak=false,sawRetry=false,didRetry=false;
+    uint32_t firstGeneration=0;
+    while(GetTime()-begin<20){
+        net_transport_pump(&netTransport,net_on_receive,net_on_connect,NULL);
+        if(host && netTransport.peers[1].welcomed){
+            if(netLastProcessedInput[1]>=1 && villageBroken==initial)
+                assert(map_props_ray(prop_shot(VILLAGE_SPOONS),3.3f,0,-1,false));
+            if(netLastProcessedInput[1]>=2 && !didRetry){
+                fp_restore();didRetry=true;retriedAt=GetTime();
+                assert(villageBroken==both);
+            }
+            net_host_tick();
+            if(didRetry && GetTime()-retriedAt>2)break;
+        }else if(!host && netWorldReady && villageRemoteReady){
+            uint32_t acknowledge=0;
+            if(!sawInitial && villageBroken==initial){
+                sawInitial=true;firstGeneration=fpGeneration;acknowledge=1;
+                assert(villageBurst[VILLAGE_DOOR]==0);
+            }
+            if(!sawBreak && villageBroken==both && villageBurst[VILLAGE_SPOONS]>0){
+                sawBreak=true;acknowledge=2;
+            }
+            if(villageBroken==both && fpGeneration>firstGeneration){
+                sawRetry=true;
+                assert(villageBurst[VILLAGE_SPOONS]==0);
+                break;
+            }
+            if(acknowledge){
+                uint8_t packet[128];NetWriter writer;
+                net_writer_init(&writer,packet,sizeof(packet));
+                net_write_header(&writer,NET_MSG_INPUT,0,netTransport.session_id,0);
+                net_write_u8(&writer,netLocalPlayerSlots[0]);
+                net_write_input(&writer,&(NetInputCommand){.sequence=acknowledge});
+                net_transport_send(&netTransport,0,FPS_NET_CHANNEL_INPUT,packet,writer.length,true);
+            }
+        }
+        WaitTime(.01);
+    }
+    if(host)assert(didRetry);
+    else{
+        if(!sawInitial || !sawBreak || !sawRetry)
+            fprintf(stderr,"Village LAN state: initial=%d live=%d retry=%d world=%d props=%d mask=%u generation=%u/%u\n",
+                    sawInitial,sawBreak,sawRetry,netWorldReady,villageRemoteReady,villageBroken,fpGeneration,firstGeneration);
+        assert(sawInitial && sawBreak && sawRetry);
+    }
+    net_transport_shutdown(&netTransport);net_transport_global_shutdown();
+    puts(host?"Village LAN host passed":"Village LAN client: late join, live break and retry passed");
+}
+
+static void map_pin(int x,int y,int number,Color color) {
+    DrawCircle(x,y,17,(Color){15,21,27,255});
+    DrawCircle(x,y,14,color);
+    const char *text=TextFormat("%d",number);
+    DrawText(text,x-MeasureText(text,18)/2,y-9,18,(Color){15,21,27,255});
+}
+
+static void overhead(const char *path) {
+    fresh_run();
+    check_placement();
+    const int size=950,left=44,top=124,width=1746,height=1126;
+    const Color ink={17,24,31,255},panel={23,33,42,255},paper={225,230,220,255};
+    const Color gold={240,183,108,255},quiet={156,175,181,255},border={57,73,82,255};
+    Camera3D camera={{0,72,0},{0,0,0},{0,0,-1},84,CAMERA_ORTHOGRAPHIC};
+    RenderTexture2D map=LoadRenderTexture(size,size), page=LoadRenderTexture(width,height);
+    assert(map.id && page.id);
+    worldPeriodic=false; /* Render the canonical tile once without gameplay draw-distance culling. */
+    SetTextureFilter(map.texture,TEXTURE_FILTER_BILINEAR);
+    BeginTextureMode(map);ClearBackground((Color){31,43,46,255});BeginMode3D(camera);
+    DrawPlane((Vector3){0,-.025f,0},(Vector2){80,80},(Color){51,67,68,255});
+    DrawVoxels(camera);village_draw();
+    EndMode3D();EndTextureMode();
+    bool boundsMatch=true;
+    for(int id=0;id<VILLAGE_COUNT;id++){
+        assert(villageModels[id].meshes[0].triangleCount>0);
+        BoundingBox rendered=GetMeshBoundingBox(villageModels[id].meshes[0]);
+        BoundingBox target=village_bounds(id,(Vector3){0},.035f);
+        if(rendered.min.x<target.min.x || rendered.min.z<target.min.z ||
+           rendered.max.x>target.max.x || rendered.max.z>target.max.z || rendered.max.y>target.max.y){
+            fprintf(stderr,"Model exceeds hit bounds: %s (%g %g %g) to (%g %g %g)\n",
+                    villageProps[id].name,rendered.min.x,rendered.min.y,rendered.min.z,
+                    rendered.max.x,rendered.max.y,rendered.max.z);
+            boundsMatch=false;
+        }
+    }
+    assert(boundsMatch);
+
+    BeginTextureMode(page);ClearBackground(ink);
+    DrawText("FIREFIGHT",left,25,19,gold);
+    DrawText("Foundry Holdout",left,52,44,paper);
+    const int sidebar=left+size+24, columnWidth=350;
+    DrawText("MOUSE VILLAGE PROPS",sidebar,66,25,paper);
+    DrawTextureRec(map.texture,(Rectangle){0,0,size,-size},(Vector2){left,top},WHITE);
+    DrawRectangleLines(left,top,size,size,border);
+    DrawRectangle(sidebar,top,2*columnWidth+8,size,panel);
+    DrawText("FRESH RUN / 30 DESTRUCTIBLE PROPS",sidebar+28,top+28,17,quiet);
+    DrawLine(sidebar+28,top+64,width-47,top+64,border);
+
+    Vector2 pins[VILLAGE_COUNT];
+    for(int n=0;n<VILLAGE_COUNT;n++){
+        pins[n]=GetWorldToScreenEx(villageProps[n].position,camera,size,size);
+        assert(pins[n].x>20 && pins[n].x<size-20 && pins[n].y>20 && pins[n].y<size-20);
+    }
+    for(int n=0;n<VILLAGE_COUNT;n++){
+        Vector2 pin=pins[n];
+        map_pin(left+(int)pin.x,top+(int)pin.y,n+1,gold);
+        int col=n/15,row=n%15,x=sidebar+46+col*columnWidth,y=top+100+row*49;
+        map_pin(x,y,n+1,gold);
+        DrawText(villageProps[n].name,x+27,y-10,20,paper);
+    }
+    int cx=left+size/2,cy=top+size/2;
+    const char *landmark="CENTRAL HOLDOUT";
+    int labelWidth=MeasureText(landmark,18);
+    DrawRectangle(cx-labelWidth/2-12,cy-15,labelWidth+24,30,ink);
+    DrawText(landmark,cx-labelWidth/2,cy-9,18,paper);
+    int nx=left+size/2,ny=top+60;
+    DrawRectangle(nx-30,top+17,60,73,ink);
+    DrawText("N",nx-6,top+24,18,paper);
+    DrawTriangle((Vector2){nx,ny-14},(Vector2){nx-9,ny+2},(Vector2){nx+9,ny+2},gold);
+    DrawRectangle(nx-2,ny,4,20,gold);
+    DrawLine(sidebar+28,top+837,width-47,top+837,border);
+    DrawText("One hit breaks a prop.",sidebar+28,top+864,19,paper);
+    DrawText("Props return on a new run.",sidebar+28,top+894,18,quiet);
+    EndTextureMode();
+    Image image=LoadImageFromTexture(page.texture);
+    ImageFlipVertical(&image);assert(ExportImage(image,path));UnloadImage(image);
+    UnloadRenderTexture(page);UnloadRenderTexture(map);
+}
+
+int main(int argc,char **argv) {
+    SetTraceLogLevel(LOG_WARNING);
+    SetConfigFlags(FLAG_WINDOW_HIDDEN);InitWindow(960,960,"Foundry village verification");
+    assert(MakeDirectory("artifacts")==0);
+#ifdef _WIN32
+    assert(_putenv_s("FPS_FIREFIGHT_SAVE",savePath)==0);
+#else
+    assert(setenv("FPS_FIREFIGHT_SAVE",savePath,1)==0);
+#endif
+    init_pbd_thread_pool();assert(initialize_physics_backend());
+    const char *role=getenv("FPS_VILLAGE_LAN");
+    if(role)lan(strcmp(role,"host")==0);
+    else{
+        hits_and_restore();cover_and_debris();
+        if(argc>1)overhead(argv[1]);
+        remove(savePath);
+    }
+    fp_shutdown();clear_world_voxels();shutdown_world_visuals();
+    shutdown_pbd_thread_pool();gpu_physics_shutdown();CloseWindow();
+    return 0;
+}

@@ -27,6 +27,7 @@ static void fp_new_run(void){
  memset(fpCarrierType,0,sizeof(fpCarrierType));memset(fpCarrierClock,0,sizeof(fpCarrierClock));memset(fpCarrierPanel,0,sizeof(fpCarrierPanel));
  fpPendingCount=0;fpRestartTimer=0;fpSupplyTimer=0;fpBannerRead=fpBannerWrite=0;fpBannerTimer=0;
  if(fpRestoring)return;
+ village_reset();
  fpSaveEnabled=false;
  fpCount=0;fpNextId=1;fpUnlocked=0;fpRepeatCursor=0;++fpRevision;++fpGeneration;
  free(fpCheckpoint.items);fpCheckpoint=(FfCheckpoint){0};

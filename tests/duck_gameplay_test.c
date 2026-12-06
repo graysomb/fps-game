@@ -46,22 +46,22 @@ static Ray shot(void){return (Ray){{0,.3f,3},{0,0,-1}};}
 static void revive_duck(void){mapDucks[0].alive=true;mapDucks[0].respawn=0;}
 static void hits(void) {
     empty_fixture();int count=voxel_count,score=firefightScore;
-    assert(ducks_ray(shot(),5,0,-1,false));assert(!mapDucks[0].alive && mapDucks[0].respawn==90 && mapDucks[0].bursts==1);
-    assert(!ducks_ray(shot(),5,0,-1,false));assert(mapDucks[0].bursts==1);
+    assert(map_props_ray(shot(),5,0,-1,false));assert(!mapDucks[0].alive && mapDucks[0].respawn==90 && mapDucks[0].bursts==1);
+    assert(!map_props_ray(shot(),5,0,-1,false));assert(mapDucks[0].bursts==1);
     ducks_tick(89.9f);assert(!mapDucks[0].alive);ducks_tick(.11f);assert(mapDucks[0].alive);
     assert(voxel_count==count && firefightScore==score);
     gameState=GAME_STATE_PAUSED;duck_pop(0);ducks_tick(100);assert(mapDucks[0].respawn==90);gameState=GAME_STATE_PLAYING;
     // Cover blocks all ordinary contacts and splash; rail beams deliberately penetrate.
     revive_duck();add_static_box_at_grid(-2,2,0,3,2,2,GRAY);init_static_hash();
-    assert(!ducks_ray(shot(),5,0,-1,false));ducks_blast((Vector3){0,.3f,2},4);assert(mapDucks[0].alive);
-    assert(ducks_ray(shot(),5,0,-1,true));
-    clear_world_voxels();init_static_hash();revive_duck();ducks_blast((Vector3){0,.3f,2},4);assert(!mapDucks[0].alive);
-    revive_duck();ducks_segment((Vector3){0,.3f,3},(Vector3){0,.3f,-3},.3f,-1);assert(!mapDucks[0].alive);
+    assert(!map_props_ray(shot(),5,0,-1,false));map_props_blast((Vector3){0,.3f,2},4);assert(mapDucks[0].alive);
+    assert(map_props_ray(shot(),5,0,-1,true));
+    clear_world_voxels();init_static_hash();revive_duck();map_props_blast((Vector3){0,.3f,2},4);assert(!mapDucks[0].alive);
+    revive_duck();map_props_segment((Vector3){0,.3f,3},(Vector3){0,.3f,-3},.3f,-1);assert(!mapDucks[0].alive);
     revive_duck();players[0].pos=(Vector3){0,1,0};ducks_tick(.01f);assert(!mapDucks[0].alive);
     ducks_tick(91);assert(!mapDucks[0].alive);players[0].pos=(Vector3){0,1,4};ducks_tick(1.1f);assert(mapDucks[0].alive);
     // Wrapped traces and blasts see exactly one copy.
     worldPeriodic=true;worldFloorHalfSize=32;mapDucks[0].pos=(Vector3){-31,0,0};revive_duck();
-    assert(ducks_ray((Ray){{31,.3f,0},{1,0,0}},4,0,-1,false));
+    assert(map_props_ray((Ray){{31,.3f,0},{1,0,0}},4,0,-1,false));
     puts("Duck hits: rays, swept debris, blast occlusion, contact, pause, safe 90-second respawn, periodic seam passed");
 }
 static void weapons(void) {
@@ -90,7 +90,7 @@ static void network(void) {
     MapDuck expected[4];memcpy(expected,mapDucks,sizeof(expected));ducks_reset();netTransport.role=NET_ROLE_CLIENT;
     NetReader r;net_reader_init(&r,data,w.length);assert(ducks_receive(NET_MSG_DUCKS,&r,100));
     assert(ducksInitialized && !mapDucks[0].alive && mapDucks[0].respawn==90 && mapDucks[0].bursts==1 && duckClock==12.5f);
-    assert(!ducks_ray(shot(),5,0,-1,false));ducks_tick(91);assert(!mapDucks[0].alive);
+    assert(!map_props_ray(shot(),5,0,-1,false));ducks_tick(91);assert(!mapDucks[0].alive);
     net_reader_init(&r,data,w.length);ducks_receive(NET_MSG_DUCKS,&r,99);assert(mapDucks[0].respawn==0);
     net_reader_init(&r,data,w.length-1);ducks_receive(NET_MSG_DUCKS,&r,101);assert(duckReceiveTick==100);
     netTransport.role=NET_ROLE_OFFLINE;memcpy(mapDucks,expected,sizeof(expected));

@@ -22,6 +22,7 @@ static bool fp_retry(void){
 static void fp_restore(void){
  if(!fpCheckpoint.valid || !fp_reserve(fpCheckpoint.count))return;
  fpRestoring=true;ResetGame();gameState=GAME_STATE_PLAYING;
+ memset(villageBurst,0,sizeof(villageBurst));
  fpCount=fpCheckpoint.count;if(fpCount)memcpy(fpItems,fpCheckpoint.items,fpCount*sizeof(*fpItems));
  fpNextId=fpCheckpoint.nextId;fpUnlocked=fpCheckpoint.unlocked;fpRepeatCursor=fpCheckpoint.repeatCursor;
  firefightScore=fpCheckpoint.score;firefightKillsTotal=fpCheckpoint.kills;firefightTeamLives=fpCheckpoint.lives;
