@@ -367,7 +367,7 @@ static void village_visuals_shutdown(void) {
 }
 
 static void village_draw_burst(int id) {
-    const VillageProp *prop=&villageProps[id];
+    const VillageProp *prop=&villageProps[villagePlacements[id].kind];
     float age=VILLAGE_BURST_SECONDS-villageBurst[id];
     for(int i=0;i<18;i++){
         float angle=i*2.39996f+id*.63f;
@@ -388,11 +388,10 @@ static void village_draw_burst(int id) {
 static void village_draw(void) {
     if(!village_enabled() || (netTransport.role==NET_ROLE_CLIENT && !villageRemoteReady))return;
     village_visuals_init();
-    for(int id=0;id<VILLAGE_COUNT;id++){
-        const VillageProp *prop=&villageProps[id];
+    for(int id=0;id<VILLAGE_INSTANCES;id++){
         if(!periodic_visible(village_position(id),3))continue;
-        if(!(villageBroken&(1u<<id)))
-            DrawModelEx(villageModels[id],village_position(id),(Vector3){0,1,0},prop->yaw,(Vector3){1,1,1},WHITE);
+        if(!(villageBroken&(UINT64_C(1)<<id)))
+            DrawModelEx(villageModels[villagePlacements[id].kind],village_position(id),(Vector3){0,1,0},villagePlacements[id].yaw,(Vector3){1,1,1},WHITE);
         else if(villageBurst[id]>0)village_draw_burst(id);
     }
 }

@@ -74,19 +74,21 @@ static bool map_props_ray(Ray ray,float distance,float radius,int ignore,bool pe
             }
         }
     }
-    if(village)for(int n=0;n<VILLAGE_COUNT;n++)if(!(villageBroken&(1u<<n))) {
+    if(village)for(int n=0;n<VILLAGE_INSTANCES;n++)if(!(villageBroken&(UINT64_C(1)<<n))) {
+        int kind=villagePlacements[n].kind;
         Vector3 nearest=world_image(village_position(n),ray.position);
         bool hit=false;
         for(int x=-images;x<=images && !hit;x++)for(int z=-images;z<=images && !hit;z++) {
             Vector3 at=v_add(nearest,(Vector3){x*period,0,z*period});
             BoundingBox box=village_bounds(n,at,radius);
-            if(n==VILLAGE_CHAIR || n==VILLAGE_WORKBENCH){
+            if(kind==VILLAGE_CHAIR || kind==VILLAGE_WORKBENCH){
                 BoundingBox base=box,back=box;
-                base.max.y=at.y+(n==VILLAGE_CHAIR?.64f:.80f)+radius;
-                back.min.z=at.z+.24f-radius;
+                base.max.y=at.y+(kind==VILLAGE_CHAIR?.64f:.80f)+radius;
+                if(villagePlacements[n].yaw==180)back.max.z=at.z-.24f+radius;
+                else back.min.z=at.z+.24f-radius;
                 hit=map_prop_box_hit(ray,distance,sweep,base,ignore,penetrate) ||
                     map_prop_box_hit(ray,distance,sweep,back,ignore,penetrate);
-            }else if(n==VILLAGE_BREAD_STALL){
+            }else if(kind==VILLAGE_BREAD_STALL){
                 if(!CheckCollisionBoxes(sweep,box))continue;
                 BoundingBox roof=box;roof.min.y=at.y+2.28f-radius;
                 BoundingBox counter=box;counter.max.y=at.y+.98f+radius;
@@ -98,10 +100,10 @@ static bool map_props_ray(Ray ray,float distance,float radius,int ignore,bool pe
                     BoundingBox post={v_add(foot,(Vector3){-half,-radius,-half}),v_add(foot,(Vector3){half,2.3f+radius,half})};
                     hit=map_prop_box_hit(ray,distance,sweep,post,ignore,penetrate);
                 }
-            }else if(n==VILLAGE_AWNING || n==VILLAGE_LANTERN_STRING || n==VILLAGE_CLOTHESLINE){
+            }else if(kind==VILLAGE_AWNING || kind==VILLAGE_LANTERN_STRING || kind==VILLAGE_CLOTHESLINE){
                 if(!CheckCollisionBoxes(sweep,box))continue;
-                bool awning=n==VILLAGE_AWNING;
-                bool lanterns=n==VILLAGE_LANTERN_STRING;
+                bool awning=kind==VILLAGE_AWNING;
+                bool lanterns=kind==VILLAGE_LANTERN_STRING;
                 box.min.y=at.y+(awning?1.83f:lanterns?1.19f:1.25f)-radius;
                 hit=map_prop_box_hit(ray,distance,sweep,box,ignore,penetrate);
                 float postX=awning?1.05f:lanterns?1.8f:1.55f;
@@ -109,7 +111,7 @@ static bool map_props_ray(Ray ray,float distance,float radius,int ignore,bool pe
                     Vector3 post=v_add(at,(Vector3){i&1?postX:-postX,0,awning?(i&2?.54f:-.54f):0});
                     float half=.062f+radius;
                     BoundingBox pole={v_add(post,(Vector3){-half,-radius,-half}),
-                                      v_add(post,(Vector3){half,villageProps[n].size.y+radius,half})};
+                                      v_add(post,(Vector3){half,villageProps[villagePlacements[n].kind].size.y+radius,half})};
                     hit=map_prop_box_hit(ray,distance,sweep,pole,ignore,penetrate);
                 }
             }else hit=map_prop_box_hit(ray,distance,sweep,box,ignore,penetrate);
@@ -136,8 +138,8 @@ static void map_props_blast_with_cover(Vector3 pos,float radius,const RocketBlas
         Vector3 target=v_add(mapDucks[n].pos,(Vector3){0,.3f,0});
         if(map_prop_blast_reaches(pos,radius,target,cover))duck_pop(n);
     }
-    if(village_enabled() && gameState==GAME_STATE_PLAYING)for(int n=0;n<VILLAGE_COUNT;n++)if(!(villageBroken&(1u<<n))) {
-        const VillageProp *prop=&villageProps[n];
+    if(village_enabled() && gameState==GAME_STATE_PLAYING)for(int n=0;n<VILLAGE_INSTANCES;n++)if(!(villageBroken&(UINT64_C(1)<<n))) {
+        const VillageProp *prop=&villageProps[villagePlacements[n].kind];
         Vector3 target=v_add(village_position(n),(Vector3){0,prop->size.y*.5f,0});
         if(map_prop_blast_reaches(pos,radius,target,cover))village_break(n);
     }

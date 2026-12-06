@@ -1,5 +1,5 @@
 /* Versioned, pointer-free wave saves. Never serialize Player/Equipment runtime state. */
-#define FP_SAVE_VERSION 4u
+#define FP_SAVE_VERSION 5u
 #define FP_SAVE_MAX_ITEMS 100000u
 #define FP_SAVE_MAX_WAVE 100000
 /* Fixed-width fields keep CPU/GPU builds compatible. Bump the version on schema changes. */
@@ -15,7 +15,7 @@ typedef struct {
     int32_t templeStage,megalithStage,megalithType,hyperStage,forerunnerStage,forerunnerType,sanctumSteps,sanctumTopology;
     FpSavedPlayer player[MAX_PLAYERS];
     uint32_t ranks[MAX_PLAYERS][3];
-    uint32_t narratorPickup, villageBroken;
+    uint32_t narratorPickup, villageBroken, villageBrokenHigh;
 } FpSavedRun;
 typedef struct {uint32_t id;int32_t type,owner,slot;float x,y,z;} FpSavedItem;
 static int fpSaveWave=-1,fpSaveHumans;
@@ -46,9 +46,10 @@ static uint32_t fp_save_hash(uint32_t hash,const void *data,size_t size) {
     for(size_t n=0;n<size;n++)hash=(hash^bytes[n])*16777619u;
     return hash;
 }
+static uint64_t saved_village_mask(const FpSavedRun *s){return ((uint64_t)s->villageBrokenHigh<<32)|s->villageBroken;}
 static bool fp_save_valid(const FpSavedRun *s) {
-    if(s->narratorPickup>1 || (s->villageBroken&~VILLAGE_ALL) ||
-       (s->villageBroken && (!s->foundry || s->customMap)) || s->version!=FP_SAVE_VERSION || s->size!=sizeof(*s) || s->count>FP_SAVE_MAX_ITEMS ||
+    if(s->narratorPickup>1 || (saved_village_mask(s)&~VILLAGE_ALL) ||
+       (saved_village_mask(s) && (!s->foundry || s->customMap)) || s->version!=FP_SAVE_VERSION || s->size!=sizeof(*s) || s->count>FP_SAVE_MAX_ITEMS ||
        s->wave<1 || s->wave>FP_SAVE_MAX_WAVE || s->humans<1 || s->humans>MAX_PLAYERS ||
        s->world<0 || s->world>=WORLD_TYPE_COUNT || s->pendingCount<0 || s->pendingCount>8 ||
        s->lives<0 || s->lives>FP_SAVE_MAX_WAVE || s->score<0 || s->kills<0 ||
@@ -97,7 +98,7 @@ static bool fp_save_read(FpSavedRun *s,FfItem **items) {
         s->version=FP_SAVE_VERSION;s->size=sizeof(*s);
     }else if(ok && ((s->version==2 && s->size==offsetof(FpSavedRun,narratorPickup)) ||
                      (s->version==3 && s->size==offsetof(FpSavedRun,villageBroken)) ||
-                     (s->version==FP_SAVE_VERSION && s->size==sizeof(*s)))){
+                     (s->version==4 && s->size==offsetof(FpSavedRun,villageBrokenHigh)) || (s->version==FP_SAVE_VERSION && s->size==sizeof(*s)))){
         size_t tail=s->size-legacySize;
         unsigned char *start=(unsigned char *)s+legacySize;
         ok=fread(start,tail,1,f)==1;
@@ -138,7 +139,7 @@ static void fp_save_write(void) {
         .megalithType=megalithArchetype,.hyperStage=hyperTargetStage,.forerunnerStage=forerunnerTargetStage,
         .forerunnerType=forerunnerArchetype,.sanctumSteps=sanctumGrowthSteps,.sanctumTopology=sanctumTopologyMode};
     s.narratorPickup=storyPickupSeen;
-    s.villageBroken=village_enabled()?villageBroken:0;
+    if(village_enabled()){s.villageBroken=(uint32_t)villageBroken;s.villageBrokenHigh=(uint32_t)(villageBroken>>32); }
     memcpy(s.remaining,c->remaining,sizeof(s.remaining));memcpy(s.pending,c->pending,sizeof(s.pending));memcpy(s.ranks,c->upgrades,sizeof(s.ranks));
     for(int i=0;i<s.humans;i++) {
         Player *p=&c->humans[i];Equipment *e=&c->equipment[i];
@@ -217,7 +218,7 @@ static bool fp_save_continue(void) {
     }
     storyPickupSeen=s.narratorPickup!=0;
     village_reset();
-    villageBroken=s.villageBroken;
+    villageBroken=saved_village_mask(&s);
     fpSaveEnabled=true;fp_restore();fpSaveError=NULL;fpSaveWave=s.wave;fpSaveHumans=s.humans;
     return true;
 }
