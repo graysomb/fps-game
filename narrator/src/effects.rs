@@ -29,6 +29,11 @@ pub fn amount(cue: &str) -> f32 {
         return 0.12 + i as f32 * 0.05;
     }
     match cue {
+        "beyond" => 0.04,
+        "both" => 0.055,
+        "nothing" => 0.07,
+        "reason" => 0.095,
+        "boss_opening" => 0.92,
         "shift" | "quadrature" | "symmetry" | "horizon" | "surreal" | "lagrangian" => 0.95,
         "rise" => 1.0,
         _ => 0.0,
@@ -151,9 +156,10 @@ mod tests {
 
     #[test]
     fn intensity_follows_round_order_and_holds_across_boss_loops() {
-        let cues = "reason control fair_play specificity undecidable shape destruction symbols will being contradiction illumine redeemer free_will particles shadow captain shift rise";
+        let cues = "question beyond both nothing reason control fair_play specificity undecidable shape destruction symbols will being contradiction illumine redeemer free_will particles shadow captain boss_opening shift rise";
         let levels: Vec<_> = cues.split_whitespace().map(amount).collect();
         assert!(levels.windows(2).all(|w| w[0] < w[1]));
+        assert_eq!(amount("question"), 0.0);
         assert_eq!(amount("multi_kill"), 0.0);
         assert_eq!(amount("lagrangian"), amount("shift"));
     }

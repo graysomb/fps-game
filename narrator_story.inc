@@ -21,11 +21,7 @@ static struct {
 
 static bool narration_playing(void) {
     if(story.sound.frameCount && sfxEnabled && IsSoundPlaying(story.sound))return true;
-    for(int i=0;i<NARRATOR_COUNT;i++) {
-        Sound sound=narrator.clips[i].sound;
-        if(sound.frameCount && IsSoundPlaying(sound))return true;
-    }
-    return false;
+    return narrator_callout_playing();
 }
 
 static bool story_enabled(void) {
@@ -159,6 +155,7 @@ static void story_round_start(int wave,int round) {
         {STORY_shape,STORY_destruction,STORY_symbols},{STORY_being,STORY_contradiction,STORY_illumine},
         {STORY_free_will,STORY_particles,STORY_shadow}
     };
+    if(wave==12 && round==1){story_emit(STORY_boss_opening,0);return;}
     if(wave<1 || wave>11 || round<1 || round>3)return;
     if(wave>=7)story_emit(opening[wave-7][round-1],wave==7?round-1:0);
     else if(round==1)story_emit(wave<=4?STORY_termination:wave==5?STORY_hope:STORY_grace,0);
@@ -270,7 +267,7 @@ static void story_frame(void) {
             double duration=story.frames?story.frames/48000.0:fmax(1.4,strlen(story.current.text)/14.0);
             story.until=now+duration;
             if(story.sound.frameCount) {
-                for(int i=0;i<NARRATOR_COUNT;i++)if(narrator.clips[i].sound.frameCount && IsSoundPlaying(narrator.clips[i].sound))StopSound(narrator.clips[i].sound);
+                narrator_stop_callout();
                 story_mix();PlaySound(story.sound);
             }
         }

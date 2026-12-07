@@ -8715,8 +8715,9 @@ static void narrator_credit(int attacker,int victim) {
     if(chain->streak==5)cue=NARRATOR_RAMPAGE;
     if(chain->streak==10)cue=NARRATOR_UNSTOPPABLE;
     if(cue!=NARRATOR_COUNT) {
-        narrator_announce(cue);
-        clarity_net_event((ClarityEffect){.kind=CLARITY_NARRATOR,.type=cue,.attacker=attacker,.id=clarityNextId++});
+        int stage=narrator_stage();
+        narrator_announce_at(cue,stage);
+        clarity_net_event((ClarityEffect){.kind=CLARITY_NARRATOR,.type=stage*NARRATOR_COUNT+cue,.attacker=attacker,.id=clarityNextId++});
     }
     chain->last=clarityClock;
 }
@@ -21260,7 +21261,7 @@ static void debug_console_exec(const char *line)
             for(int i=0;i<NARRATOR_COUNT;i++)if(!strcmp(cue,narratorKeys[i])) {
                 narrator_announce(i);
                 if(narrator.started)debug_console_print("Rendering announcer voice...");
-                else if(narrator.clips[i].sound.frameCount)debug_console_printf("Preview: %s",cue);
+                else if(narrator.clips[0][i].sound.frameCount)debug_console_printf("Preview: %s",cue);
                 else debug_console_print("Announcer voice unavailable");
                 return;
             }

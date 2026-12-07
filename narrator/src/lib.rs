@@ -53,7 +53,7 @@ fn synthesize(
         "grace" | "grace_failed" | "question" | "beyond" | "both" | "nothing" | "reason"
         | "control" | "fair_play" | "specificity" | "undecidable" => 1.0,
         "shape" | "destruction" | "symbols" | "will" | "being" | "contradiction" | "illumine"
-        | "redeemer" | "free_will" | "captain" | "particles" | "shadow" => 1.4,
+        | "redeemer" | "free_will" | "captain" | "particles" | "shadow" | "boss_opening" => 1.4,
         "rise" => 1.8,
         _ => 0.0,
     };
@@ -67,7 +67,7 @@ fn synthesize(
         )
     };
     let effect = effects::amount(cue);
-    if effect > 0.0 {
+    if effect > 0.0 && !matches!(cue, "beyond" | "both" | "nothing" | "reason") {
         effects::bend_vowels(&mut plan, effect, pitch);
     }
     if cue == "rise" {
@@ -127,12 +127,39 @@ fn synthesize(
     for gain in gains {
         gain.apply(pcm);
     }
-    if effect > 0.0 {
-        let frames = (n + effects::tail_frames(effect)).min(samples.len());
-        effects::process(&mut samples[..frames], n, effect, target_peak);
-        return Some(frames);
+    Some(apply_effect(samples, n, effect, target_peak))
+}
+
+fn apply_effect(samples: &mut [f32], spoken: usize, effect: f32, peak: f32) -> usize {
+    if effect <= 0.0 {
+        return spoken;
     }
-    Some(n)
+    let frames = (spoken + effects::tail_frames(effect)).min(samples.len());
+    effects::process(&mut samples[..frames], spoken, effect, peak);
+    frames
+}
+
+/// Adds a campaign cue's distortion and room tail to a cached dry callout.
+/// # Safety
+/// cue must be terminated UTF-8 and pcm must hold capacity writable floats.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn fps_narrator_apply_story_effects(
+    cue: *const c_char,
+    pcm: *mut f32,
+    spoken: usize,
+    capacity: usize,
+) -> usize {
+    if cue.is_null() || pcm.is_null() || spoken == 0 || spoken > capacity {
+        return 0;
+    }
+    std::panic::catch_unwind(|| {
+        let Ok(key) = (unsafe { CStr::from_ptr(cue) }).to_str() else {
+            return 0;
+        };
+        let samples = unsafe { std::slice::from_raw_parts_mut(pcm, capacity) };
+        apply_effect(samples, spoken, effects::amount(key), 0.82)
+    })
+    .unwrap_or(0)
 }
 
 fn punctuation_rest(text: &str) -> f64 {

@@ -88,6 +88,10 @@ fn score(cue: &str) -> &'static [Beat] {
         "horizon" => &[("Bounding cognitive horizon.", Quiet, "horizon", 0.0)],
         "surreal" => &[("Enumerating surreal numbers.", Warm, "surreal", 0.0)],
         "lagrangian" => &[("Reducing variation of control", Settled, "control", 0.0)],
+        "boss_opening" => &[
+            ("What is dark in me,", Settled, "dark", 0.32),
+            ("illumine.", Firm, "illumine", 0.0),
+        ],
         "rise" => &[
             ("What is dark in me,", Listening, "me", 0.32),
             ("illumine.", Firm, "illumine", 0.0),
@@ -218,7 +222,7 @@ mod tests {
                 cards += 1;
             }
         }
-        assert_eq!(cards, 23);
+        assert_eq!(cards, 24);
         assert!(beats("captain", "A replacement caption.").is_none());
         assert!(beats("hope", "Beginning hope reduction.").is_none());
     }

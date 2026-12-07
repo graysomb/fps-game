@@ -7,7 +7,7 @@
     X(symbols) X(will) X(being) X(contradiction) X(illumine) \
     X(redeemer) X(free_will) X(captain) X(particles) X(shadow) \
     X(shift) X(quadrature) X(symmetry) X(horizon) X(surreal) \
-    X(lagrangian) X(rise) X(summary)
+    X(lagrangian) X(rise) X(summary) X(boss_opening)
 #define STORY_ENUM(key) STORY_##key,
 typedef enum { STORY_KEYS(STORY_ENUM) STORY_COUNT } StoryCue;
 #undef STORY_ENUM

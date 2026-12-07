@@ -44,3 +44,4 @@ horizon = Bounding cognitive horizon.
 surreal = Enumerating surreal numbers.
 lagrangian = Reducing variation of control
 rise = What is dark in me, illumine.
+boss_opening = What is dark in me, illumine.
