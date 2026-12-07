@@ -31,13 +31,25 @@ static void strength(void){
  assert(fabsf(v_length(now)/v_length(old)-2)<.001f);
  assert(fabsf(v_length(now)/TETHER_GRAPPLE_PLAYER_MASS/.01f-60)<.01f);
  old=weak_tether_impulse_tuned(error,zero,.125f,.01f,false);now=weak_tether_impulse_tuned(error,zero,.125f,.01f,true);
- assert(Vector3Distance(old,now)<.0001f);
+ assert(fabsf(v_length(now)/v_length(old)-2)<.001f);
+ assert(fabsf(v_length(now)*.125f/.01f-120)<.01f);
+ float voxelSpeed[2];
+ for(int upgraded=0;upgraded<2;upgraded++){
+  fixture();players[0].goldTetherCharged=upgraded!=0;
+  players[0].matter=0;
+  int voxel=anchor((Vector3){0,BASE_EYE_HEIGHT,-5},false);
+  assert(!players[0].goldTetherHolding);
+  prepare_tether_forces();simulate_voxel_pbd_steps(1.f/60,1);
+  assert(voxels[voxel].vel.z>0);
+  voxelSpeed[upgraded]=voxels[voxel].vel.z;
+ }
+ assert(fabsf(voxelSpeed[0]/voxelSpeed[1]-2)<.04f);
  now=weak_tether_impulse_tuned(error,(Vector3){0,0,-23},0,.1f,true);
  assert(fabsf(v_length(now)/TETHER_GRAPPLE_PLAYER_MASS-1)<.001f);
  old=weak_tether_impulse_tuned(error,(Vector3){0,0,-12},0,.01f,false);assert(v_length(old)==0);
  fixture();players[1].pos=(Vector3){0,1,-6};players[0].actorGrappleTarget=2;actor_grapple_pull(1,.01f);assert(fabsf(players[1].vel.z-24)<.001f);
  players[1].vel=zero;players[0].goldTetherCharged=true;actor_grapple_pull(1,.01f);assert(fabsf(players[1].vel.z-12)<.001f);
- puts("60 m/s2 anchored acceleration, 24 m/s closing, unchanged light cubes and upgraded actor pull PASS");
+ puts("60 m/s2 anchored acceleration, 24 m/s closing, 2x light voxel pull and unchanged upgraded actor pull PASS");
 }
 static void benchmark(void){
  fixture();for(int x=0;x<64;x++)for(int z=0;z<64;z++)assert(addVoxel(10+x*.5f,1,10+z*.5f,false,true,GRAY,0)>=0);

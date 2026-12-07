@@ -2,7 +2,7 @@ typedef struct { Color colors[4]; } EnemyRobotPalette;
 
 /* Enamel, shell, trim and optics, in the same order as the mesh paint channels. */
 static const EnemyRobotPalette enemyRobotPalette[ENEMY_TYPE_COUNT]={
-    [ENEMY_TYPE_STANDARD]     ={{{220,35,34,255},{22,71,213,255},{255,196,24,255},{19,206,247,255}}},
+    [ENEMY_TYPE_STANDARD]     ={{{239,240,233,255},{52,60,69,255},{170,186,195,255},{19,206,247,255}}},
     [ENEMY_TYPE_SWARMER]      ={{{214,70,25,255},{113,46,36,255},{244,149,38,255},{255,221,33,255}}},
     [ENEMY_TYPE_GOLIATH]      ={{{72,79,101,255},{44,53,73,255},{239,163,69,255},{255,198,86,255}}},
     [ENEMY_TYPE_SCRAPPER]     ={{{163,82,55,255},{100,62,53,255},{226,157,80,255},{255,208,126,255}}},

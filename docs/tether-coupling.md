@@ -13,11 +13,9 @@ momentum errors after the shape solver projects them. The CPU uses `glue_count`
 and the GPU's solid-particle reference count carries the same weight.
 
 The base spring uses coefficients 100 (position) and 20 (relative velocity).
-For base-tether owners pulling anchored groups or groups at least player mass,
-both coefficients double, the player acceleration cap becomes 60 m/s², and
-relative closing speed is capped at 24 m/s. Lightweight groups retain the
-30 m/s² player cap and 12 m/s closing limit. Free-group acceleration remains
-limited to 60 m/s². The player receives impulse J, and movable face particles
+For base-tether owners, both coefficients double for every target. The player
+acceleration cap is 60 m/s^2, the free-group acceleration cap is 120 m/s^2, and
+the relative closing speed cap is 24 m/s. The player receives impulse J, and movable face particles
 share -J; CPU and GPU apply the same prepared force and ownership weighting.
 Upgraded-tether owners, including their zero-Matter weak fallback, retain the
 original coefficients and limits. Bots are unchanged.
@@ -115,6 +113,6 @@ Windows machine. Gravity, global damping, contact forces and input are external
 to the tether; conservation measurements intentionally isolate them.
 
 The additional tests/weak_tether_upgrade_test.c harness verifies strength,
-lightweight and upgraded exclusions, assisted acquisition and periodic bounds.
+loose-voxel acceleration and upgraded exclusions, assisted acquisition and periodic bounds.
 TETHER_CAPTURE=1 writes deterministic comparison frames to artifacts/weak-tether;
 TETHER_BENCH=1 measures a 4096-cell acquisition search (compile with -O2).
