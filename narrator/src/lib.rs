@@ -139,7 +139,7 @@ fn apply_effect(samples: &mut [f32], spoken: usize, effect: f32, peak: f32) -> u
     frames
 }
 
-/// Adds a campaign cue's distortion and room tail to a cached dry callout.
+/// Adds a campaign cue's distortion, chorus and reverb to a cached dry callout.
 /// # Safety
 /// cue must be terminated UTF-8 and pcm must hold capacity writable floats.
 #[unsafe(no_mangle)]

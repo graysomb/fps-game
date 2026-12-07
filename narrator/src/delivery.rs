@@ -53,10 +53,10 @@ fn score(cue: &str) -> &'static [Beat] {
             "shape",
             0.0,
         )],
-        "destruction" => &[("Destruction perfects.", Firm, "perfects", 0.0)],
+        "destruction" => &[("Destruction perfects it.", Firm, "perfects", 0.0)],
         "symbols" => &[("its hard edges invent us.", Quiet, "edges", 0.0)],
         "will" => &[("all your efforts upon its surface", Settled, "surface", 0.0)],
-        "being" => &[("I am, outside of that nothing.", Quiet, "nothing", 0.0)],
+        "being" => &[("I am, outside of that, nothing.", Quiet, "nothing", 0.0)],
         "contradiction" => &[("I am your contradiction.", Firm, "your", 0.0)],
         "illumine" => &[("I am the hand that takes.", Settled, "takes", 0.0)],
         "redeemer" => &[(

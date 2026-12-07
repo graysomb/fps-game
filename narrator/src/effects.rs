@@ -78,8 +78,17 @@ fn decay_seconds(amount: f32) -> f32 {
     0.17 + 0.98 * amount
 }
 
+const CHORUS_SECOND_VOICE_DEPTH_MS: f32 = 3.0;
+
+fn chorus_delays_ms(intensity: f32) -> [f32; 2] {
+    [2.5 * (31.0 + 18.0 * intensity), 2.5 * (62.0 + 40.0 * intensity)]
+}
+
 pub fn tail_frames(amount: f32) -> usize {
-    (RATE * decay_seconds(amount) * 1.2).ceil() as usize
+    let intensity = amount.sqrt();
+    let [_, second_delay] = chorus_delays_ms(intensity);
+    let chorus_tail = (second_delay + CHORUS_SECOND_VOICE_DEPTH_MS * intensity) / 1000.0;
+    (RATE * (chorus_tail + decay_seconds(amount) * 1.2)).ceil() as usize + 1
 }
 
 // Integral of the asymmetric clip curve. Averaging the curve across each input
@@ -87,6 +96,34 @@ pub fn tail_frames(amount: f32) -> usize {
 fn clip_integral(x: f32) -> f32 {
     let clipped = x.clamp(-0.72, 1.0);
     clipped * (x - 0.5 * clipped)
+}
+
+fn add_chorus(pcm: &mut [f32], amount: f32) {
+    use std::f32::consts::TAU;
+
+    let intensity = amount.sqrt();
+    let mix = 0.58 * amount.powf(0.4);
+    // Move the doubled voices farther behind the lead as the effect builds.
+    let [first_delay, second_delay] = chorus_delays_ms(intensity);
+    let voices = [
+        (first_delay, 2.0, 0.71, 0.0),
+        (second_delay, CHORUS_SECOND_VOICE_DEPTH_MS, 1.09, TAU / 3.0),
+    ];
+    // Walk backwards so both taps read the original signal.
+    for frame in (0..pcm.len()).rev() {
+        let time = frame as f32 / RATE;
+        let mut doubled = 0.0;
+        for (delay_ms, depth_ms, hz, phase) in voices {
+            let modulation = (time * hz * TAU + phase).sin();
+            let delay = (delay_ms + depth_ms * intensity * modulation) * (RATE / 1000.0);
+            if let Some(source) = frame.checked_sub(delay as usize) {
+                let current = pcm[source];
+                let earlier = source.checked_sub(1).map_or(0.0, |i| pcm[i]);
+                doubled += current + (earlier - current) * delay.fract();
+            }
+        }
+        pcm[frame] = pcm[frame] * (1.0 - mix) + doubled * (0.5 * mix);
+    }
 }
 
 pub fn process(pcm: &mut [f32], spoken: usize, amount: f32, peak_limit: f32) {
@@ -117,6 +154,7 @@ pub fn process(pcm: &mut [f32], spoken: usize, amount: f32, peak_limit: f32) {
         *dry = *dry * (1.0 - mix) + wet * makeup * mix;
     }
     pcm[spoken..].fill(0.0);
+    add_chorus(pcm, amount);
 
     // Four differently spaced, damped reflections feed two short all-pass
     // diffusers. Keep the return mono so the game can position the Golem.
@@ -153,6 +191,34 @@ pub fn process(pcm: &mut [f32], spoken: usize, amount: f32, peak_limit: f32) {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn chorus_keeps_the_direct_voice_and_builds_delayed_signal() {
+        let render = |cue| {
+            let mut pcm = vec![0.0; 13_440];
+            pcm[0] = 1.0;
+            add_chorus(&mut pcm, amount(cue));
+            pcm
+        };
+        let dry = render("question");
+        let early = render("beyond");
+        let late = render("captain");
+        let ms = |time: usize| time * RATE as usize / 1000;
+        assert_eq!(dry[0], 1.0);
+        assert!(dry[1..].iter().all(|&x| x == 0.0));
+        assert!(0.4 < late[0] && late[0] < early[0] && early[0] < dry[0]);
+        assert!(early[1..ms(75)].iter().all(|&x| x == 0.0));
+        assert!(late[1..ms(110)].iter().all(|&x| x == 0.0));
+        let first_voice = ms(75)..ms(140);
+        let second_voice = ms(160)..ms(280);
+        for voice in [first_voice, second_voice] {
+            let early_level: f32 = early[voice.clone()].iter().sum();
+            let late_level: f32 = late[voice].iter().sum();
+            assert!(0.0 < early_level && early_level < late_level);
+        }
+        assert!(tail_frames(amount("beyond")) > ms(400));
+        assert!(tail_frames(amount("rise")) <= ms(2000));
+    }
 
     #[test]
     fn intensity_follows_round_order_and_holds_across_boss_loops() {
