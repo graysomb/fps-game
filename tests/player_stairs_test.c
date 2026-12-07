@@ -73,6 +73,52 @@ static void moving_support(void){
  net_integrate_player(&players[0],.2f,true);assert(players[0].pos.y==1);
  puts("Moving/sleeping supports and knockback exclusion PASS");
 }
+static void fracture_debris(int id){
+ Voxel *cell=&voxels[id];
+ for(int n=0;n<8;n++){
+  Particle *particle=cell->particles[n];
+  Vector3 strained=v_sub(particle->pos,cell->pos);
+  strained.x*=2+STRAIN_BREAK_THRESHOLD;
+  particle->predicted_pos=v_add(cell->pos,strained);
+ }
+ evaluate_voxel_fracture(cell);
+ assert(!cell->vgs_active);
+}
+static void fractured_debris(void){
+ fixture();
+ int debris=addVoxel(.25f,.75f,.25f,false,true,GRAY,0);
+ assert(debris>=0);
+ rebuild_voxel_hash();
+ Player *p=&players[0];
+ run(60,.45f,2);
+ assert(p->pos.x<0 && p->onGround);
+
+ p->pos=(Vector3){.25f,BASE_EYE_HEIGHT+1.05f,.25f};
+ p->vel=(Vector3){0,-4,0};p->onGround=false;
+ net_integrate_player(p,1.f/30,true);
+ assert(p->onGround && fabsf(p->pos.y-(BASE_EYE_HEIGHT+1))<.001f);
+ assert(playerSupport[0].identity==voxels[debris].identity);
+
+ int neighbor=addVoxel(.25f,.93f,.25f,false,true,GRAY,0);
+ assert(neighbor>=0);
+ fracture_debris(neighbor);
+ float supportedY=p->pos.y;
+ settle_player_supports();
+ assert(fabsf(p->pos.y-supportedY)<.001f);
+
+ fracture_debris(debris);
+ translate_voxel_particles(&voxels[debris],(Vector3){0,.12f,0});
+ settle_player_supports();
+ assert(fabsf(p->pos.y-supportedY)<.001f);
+ run(60,.3f,0);
+ assert(!p->onGround && p->pos.y<supportedY-.1f);
+
+ p->pos=(Vector3){-.6f,BASE_EYE_HEIGHT,.25f};
+ p->vel=(Vector3){0};p->onGround=true;
+ run(60,.6f,2);
+ assert(p->pos.x>.5f && p->onGround);
+ puts("Fractured debris cannot block, support, or lift players");
+}
 static void benchmark(void){
  fixture();blocks(1,8);activePlayers=4;
  for(int i=1;i<4;i++){players[i]=players[0];playerInput[i]=INPUT_TYPE_KEYBOARD;combatantLife[i]=LIFE_ALIVE;}
@@ -134,5 +180,5 @@ int main(int argc,char **argv){
  if(getenv("STAIRS_CAPTURE")){capture();clear_world_voxels();shutdown_pbd_thread_pool();gpu_physics_shutdown();CloseWindow();return 0;}
  if(getenv("STAIRS_BENCH")){benchmark();clear_world_voxels();shutdown_pbd_thread_pool();gpu_physics_shutdown();CloseWindow();return 0;}
  int rates[]={30,60,120,144};for(int i=0;i<4;i++){stairs(rates[i],false);stairs(rates[i],true);repeated(rates[i]);}
- diagonal();presentation();moving_support();clear_world_voxels();shutdown_pbd_thread_pool();gpu_physics_shutdown();CloseWindow();puts("Player stairs passed");return 0;
+ diagonal();presentation();moving_support();fractured_debris();clear_world_voxels();shutdown_pbd_thread_pool();gpu_physics_shutdown();CloseWindow();puts("Player stairs passed");return 0;
 }

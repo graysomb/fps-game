@@ -11030,6 +11030,10 @@ static bool debris_contact_is_safe(int voxel_index,int actor) {
         b.miny<body.min.y && b.maxy<=body.min.y+.1f;
 }
 
+static bool human_structural_cell(const Voxel *v) {
+    return v->simulate && v->vgs_active && !v->isBullet && v->glueEligible && !voxel_is_fluid(v);
+}
+
 static int find_voxel_by_identity(uint64_t identity);
 static void settle_player_supports(void){
     for(int actor=0;actor<activePlayers;actor++){
@@ -11038,7 +11042,10 @@ static void settle_player_supports(void){
            v_length(world_delta(c->position,p->pos))>.001f)continue;
         int id=c->index;
         if(id<0 || id>=voxel_count || voxels[id].identity!=c->identity)id=find_voxel_by_identity(c->identity);
-        if(id<0){*c=(PlayerSupportContact){0};continue;}
+        if(id<0 || (voxels[id].simulate && !voxels[id].vgs_active)){
+            *c=(PlayerSupportContact){0};
+            continue;
+        }
         VoxelWorldBounds surface;voxel_particle_world_bounds(&voxels[id],&surface);
         Vector3 image=world_image(p->pos,voxels[id].pos);
         if(image.x+CHARACTER_HALF_WIDTH<=surface.minx || image.x-CHARACTER_HALF_WIDTH>=surface.maxx ||
@@ -11047,7 +11054,7 @@ static void settle_player_supports(void){
         ensure_dynamic_voxels();
         for(int n=0;n<dynamic_voxel_count;n++){
             int other=dynamic_voxels[n];Voxel *v=&voxels[other];
-            if(v->isBullet || !v->glueEligible || voxel_is_fluid(v))continue;
+            if(!human_structural_cell(v))continue;
             Vector3 at=world_image(p->pos,v->pos);VoxelWorldBounds b;voxel_particle_world_bounds(v,&b);
             if(b.minx>=at.x+CHARACTER_HALF_WIDTH || b.maxx<=at.x-CHARACTER_HALF_WIDTH ||
                b.minz>=at.z+CHARACTER_HALF_WIDTH || b.maxz<=at.z-CHARACTER_HALF_WIDTH)continue;
@@ -19351,7 +19358,6 @@ static BoundingBox human_dynamic_bounds(const Voxel *v,Vector3 origin){
     Vector3 shift=v_sub(world_image(v->pos,origin),v->pos);
     return (BoundingBox){v_add((Vector3){b.minx,b.miny,b.minz},shift),v_add((Vector3){b.maxx,b.maxy,b.maxz},shift)};
 }
-static bool human_structural_cell(const Voxel *v){return v->simulate && !v->isBullet && v->glueEligible && !voxel_is_fluid(v);}
 /* Reuse nearby physical bounds across trial paths. The broad region includes
  * ascent, descent, and headroom; there is no candidate truncation. Main-thread only. */
 static struct {int id;BoundingBox bounds;} humanCandidates[MAX_VOXELS];
