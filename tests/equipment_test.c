@@ -97,6 +97,34 @@ static void attacks(void){fixture();eq_pickup(0,PICKUP_RAILGUN,false);equipment[
  fixture();add_static_box_at_grid(-2,2,0,6,-4,-4,GRAY);init_static_hash();rebuild_voxel_hash();eq_pickup(0,PICKUP_CUTTER,false);equipment[0].switchTime=0;eq_command(0,&hold,.01f);assert(players[1].matter==100);eq_rocket_blast((EquipmentRocket){.owner=0,.pos={0,2,-1}});assert(players[1].matter==100);
  fixture();players[1].invuln_timer=1;eq_damage(0,1,100,true,DEATH_ROCKET,players[0].pos);assert(players[1].matter==100);gameMode=GAME_MODE_FIREFIGHT;combatantTeam[1]=0;players[1].invuln_timer=0;eq_damage(0,1,100,true,DEATH_RAIL,players[0].pos);assert(players[1].matter==100);
 }
+static void rail_damage_and_penetration(void){
+ fixture();
+ gameMode=GAME_MODE_FIREFIGHT;activePlayers=MAX_PLAYERS+2;
+ firefightWaveEnemiesRemaining=2;firefightWaveEnemiesTotal=firefightEnemiesSpawned=2;
+ for(int i=1;i<MAX_PLAYERS;i++)players[i].respawn_timer=9999;
+ for(int i=MAX_PLAYERS;i<activePlayers;i++){
+  playerInput[i]=INPUT_TYPE_BOT_MEDIUM;combatantTeam[i]=1;
+  players[i].pos=(Vector3){0,2,-3.f*(i-MAX_PLAYERS+1)};
+ }
+ players[MAX_PLAYERS].matter=players[MAX_PLAYERS].matterMax=200;
+ eq_rail_fire(0,(Ray){players[0].pos,{0,0,-1}});
+ assert(players[MAX_PLAYERS].matter==50 && players[MAX_PLAYERS].respawn_timer==0);
+ assert(players[MAX_PLAYERS+1].respawn_timer>0 && players[0].kills==1);
+
+ fixture();
+ activePlayers=MAX_PLAYERS+1;
+ assert(golem_physics_start_at((Vector3){0,.04f,-8},0));
+ go_combat_start();
+ // Clear the physical body to measure a shot with a clean line to the reactor.
+ for(int v=voxel_count-1;v>=0;v--)if(voxels[v].golemOwned)remove_voxel_index(v);
+ Vector3 reactor=go_core_position();
+ Ray shot={v_add(reactor,(Vector3){0,0,3}),{0,0,-1}};
+ eq_rail_fire(0,shot);
+ assert(goFight.shield==0 && goFight.health==200);
+ eq_rail_fire(0,shot);
+ assert(goFight.health==50 && !goCombatDead);
+ puts("Railgun deals 150 to aligned enemies and to the Golem reactor");
+}
 static void rail_spin_trials(void){
  const NetInputCommand hold={.held=NET_INPUT_FIRE},release={0};
  for(int mode=0;mode<2;mode++)for(int strafe=-1;strafe<=1;strafe++){
@@ -349,4 +377,4 @@ static void polish_presentation(void){
  equipment[0].cooldown[EQ_ROCKET]=0;players[0].matter=0;eq_tick(.2f);assert(weaponVisuals[0].depleted==1 && weaponVisuals[0].cooldown==0);
  eq_reset(0);assert(weaponVisuals[0].deployment==0 && weaponVisuals[0].build_pulse==0);
 }
-int main(int argc,char**argv){bool railOnly=argc==2&&!strcmp(argv[1],"--rail-only");if(railOnly)argc=1;assert(parse_physics_arguments(argc,argv));SetLoggingEnabled(false);SetTraceLogLevel(LOG_WARNING);SetConfigFlags(FLAG_WINDOW_HIDDEN);InitWindow(960,540,"Equipment tests");init_pbd_thread_pool();assert(initialize_physics_backend());if(railOnly){rail_spin_trials();rail_reservation();CloseWindow();return 0;}inventory();rocket_glass_cover();combat_grapple();combat_balance();rail_reservation();polish_presentation();matter_build_changes();persistent_tether();revised_weapons();attacks();panels();sticky();lifecycle();sword();shotgun_structures();protection();supplies_regenerate();maps();stress();captures();beam_captures();sword_reach_and_visuals();matter_captures();clear_world_voxels();shutdown_pbd_thread_pool();gpu_physics_shutdown();CloseWindow();puts("Equipment tests passed");return 0;}
+int main(int argc,char**argv){bool railOnly=argc==2&&!strcmp(argv[1],"--rail-only");if(railOnly)argc=1;assert(parse_physics_arguments(argc,argv));SetLoggingEnabled(false);SetTraceLogLevel(LOG_WARNING);SetConfigFlags(FLAG_WINDOW_HIDDEN);InitWindow(960,540,"Equipment tests");init_pbd_thread_pool();assert(initialize_physics_backend());if(railOnly){rail_damage_and_penetration();rail_spin_trials();rail_reservation();CloseWindow();return 0;}inventory();rocket_glass_cover();combat_grapple();combat_balance();rail_damage_and_penetration();rail_reservation();polish_presentation();matter_build_changes();persistent_tether();revised_weapons();attacks();panels();sticky();lifecycle();sword();shotgun_structures();protection();supplies_regenerate();maps();stress();captures();beam_captures();sword_reach_and_visuals();matter_captures();clear_world_voxels();shutdown_pbd_thread_pool();gpu_physics_shutdown();CloseWindow();puts("Equipment tests passed");return 0;}

@@ -10603,7 +10603,7 @@ static void apply_matter_damage(int player_index, int attacker_index, float dama
     if (player->respawn_timer > 0.0f) {
         return;
     }
-    if(go_combat_actor(player_index)){if(player->invuln_timer<=0)go_combat_damage_from(damage,tetherDrainDamage,attacker_index);return;}
+    if(go_combat_actor(player_index)){if(player->invuln_timer<=0)go_combat_damage_from(damage,tetherDrainDamage||aiProjectileDamage,attacker_index);return;}
     if(damage>0 && player->invuln_timer<=0 && attacker_index>=0 && attacker_index<activePlayers)
         ai_alert(player_index,attacker_index,aiProjectileDamage?aiProjectileOrigin:players[attacker_index].pos,AI_ALERT_HIT);
     if(player->enemyType==ENEMY_TYPE_FOUNDRY) {

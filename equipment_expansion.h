@@ -2,7 +2,7 @@
 enum { GRENADE_REGULAR, GRENADE_GRAVITY, GRENADE_IGLOO, GRENADE_KIND_COUNT };
 /* Sticky is a selection using regular ammo and projectile kind, not a fourth ammo pool. */
 enum { GRENADE_STICKY=GRENADE_KIND_COUNT, GRENADE_SELECTION_COUNT };
-enum { EX_GLOBS=128, EX_FIELDS=4, EX_SPLATS=64 };
+enum { EX_GLOBS=128, EX_GOLEM_FIELD=MAX_PLAYERS, EX_FIELDS=EX_GOLEM_FIELD+1, EX_SPLATS=64 };
 typedef struct {uint32_t id;int owner;Vector3 pos,velocity;float age;} GlobProjectile;
 typedef struct {uint32_t id;int owner,activated,cursor;Vector3 pos;float age;} GravityField;
 typedef struct {uint32_t id;int actor;uint64_t support;Vector3 pos,local;float age;bool impact;} ExpansionSplat;
@@ -24,6 +24,7 @@ static bool ex_refill_grenades(int i);
 static bool ex_throw_available(int i,int kind);
 static void ex_grenade_landed(GrenadeState *g);
 static void ex_grenade_deploy(GrenadeState g);
+static void ex_start_gravity_field(int slot,int owner,Vector3 position);
 static void ex_tick(float dt);
 static void ex_draw(WeaponRenderPass pass);
 static void ex_hud(int i,int w,int h);

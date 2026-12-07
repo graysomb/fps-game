@@ -77,8 +77,7 @@ static Matrix go_smooth_matrix(Matrix a,Matrix b,float amount){
     return result;
 }
 static Vector3 go_corner(GoCell *c,int corner){return v_add(c->center,(Vector3){corner_signs[corner][0]*c->size.x*.5f,corner_signs[corner][1]*c->size.y*.5f,corner_signs[corner][2]*c->size.z*.5f});}
-static void golem_physics_reset(void){
-    go_combat_reset();
+static void golem_clear_body(void){
     goActive=false;skeletonConstraintCount=0;
     free(goCells);free(goLinks);free(goWelds);free(skeletonConstraints);
     free(goRollback.cells);memset(&goRollback,0,sizeof(goRollback));
@@ -88,6 +87,10 @@ static void golem_physics_reset(void){
     goLastHandLaunch=-1;
     memset(goRepair,0,sizeof(goRepair));
     memset(goOverload,0,sizeof(goOverload));memset(goLost,0,sizeof(goLost));
+}
+static void golem_physics_reset(void){
+    go_combat_reset();
+    golem_clear_body();
 }
 static bool go_spawn_cell(int i,bool initial){
     GoCell *c=&goCells[i];Matrix transform=go_matrix(c->part);Vector3 position=Vector3Transform(c->center,transform);
@@ -262,11 +265,11 @@ static void golem_physics_tick(float dt){
         }
     }
 }
-static bool golem_physics_start_at(Vector3 position,float yaw){
-    golem_physics_reset();goRegen=true;goInput=golem_input();goInput.scale=goScale;goInput.position=position;goInput.yaw=yaw;goInput.side=1;goPose=golem_sample(&goInput);
+static bool golem_build_body_at(Vector3 position,float yaw){
+    golem_clear_body();goRegen=true;goInput=golem_input();goInput.scale=goScale;goInput.position=position;goInput.yaw=yaw;goInput.side=1;goPose=golem_sample(&goInput);
     golem_body_generate(go_collect,go_finish);
     for(int side=0;side<2;side++){go_body_grid(go_collect,2,1,2,(Vector3){0,.55f,0},GRAY);go_finish(GM_TURRET_L+side);}
-    if(goAllocationFailed){golem_physics_reset();return false;}
+    if(goAllocationFailed){golem_clear_body();return false;}
     for(int p=0;p<GM_COUNT;p++)goMount[p]=-1;
     for(int i=0;i<goCount;i++){int p=goCells[i].part;int old=goMount[p];if(old<0||v_length(goCells[i].center)<v_length(goCells[old].center))goMount[p]=i;}
     /* Four widely separated material points mount each connected segment.
@@ -295,16 +298,20 @@ static bool golem_physics_start_at(Vector3 position,float yaw){
             bool overlap=true;for(int j=0;j<3;j++)if(j!=axis&&fabsf(delta[j])>=(sa[j]+sb[j])*.5f-.01f)overlap=false;
             if(overlap&&gap>=-.12f&&gap<.04f&&fabsf(gap)<score){best=b;score=fabsf(gap);}
         }
-        if(best>a&&!go_link_definition(a,best,face)){golem_physics_reset();return false;}
+        if(best>a&&!go_link_definition(a,best,face)){golem_clear_body();return false;}
     }
     go_floor_pose();goPreviousPose=goPose;
     goActive=true;
     for(int i=0;i<goCount;i++)if(!go_spawn_cell(i,true)){goAllocationFailed=true;break;}
     if(goAllocationFailed){
         for(int i=voxel_count-1;i>=0;i--)if(voxels[i].golemOwned)remove_voxel_index(i);
-        golem_physics_reset();return false;
+        golem_clear_body();return false;
     }
     go_connect();rebuild_voxel_hash();goClock=0;return true;
+}
+static bool golem_physics_start_at(Vector3 position,float yaw){
+    go_combat_reset();
+    return golem_build_body_at(position,yaw);
 }
 static bool golem_physics_start(void){return golem_physics_start_at((Vector3){0,.04f,10},0);}
 static void golem_lab_draw(void){

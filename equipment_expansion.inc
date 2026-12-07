@@ -26,9 +26,9 @@ static bool ex_refill_grenades(int i){
 }
 static bool ex_throw_available(int i,int kind){
     if(!ex_grenade_count(i,kind))return false;if(kind!=GRENADE_GRAVITY)return true;
-    int count=0;for(int n=0;n<EX_FIELDS;n++)if(exFields[n].id){if(exFields[n].owner==i)return false;count++;}
+    int count=0;for(int n=0;n<EX_GOLEM_FIELD;n++)if(exFields[n].id){if(exFields[n].owner==i)return false;count++;}
     for(int n=0;n<CLARITY_GRENADES;n++)if(grenades[n].id && grenades[n].kind==GRENADE_GRAVITY){if(grenades[n].owner==i)return false;count++;}
-    return count<EX_FIELDS;
+    return count<EX_GOLEM_FIELD;
 }
 static void ex_input(int seat,NetInputCommand *c){
     if(seat<0||seat>=MAX_PLAYERS||creativeModeActive||(enemyLab&&!equipmentLab))return;
@@ -85,12 +85,16 @@ static bool ex_fire(int i,int gun,Ray ray){
 #include "igloo_gameplay.inc"
 #include "gravity_gameplay.inc"
 static void ex_grenade_landed(GrenadeState *g){g->landed=true;if(g->kind==GRENADE_IGLOO)g->fuse=0;}
+static void ex_start_gravity_field(int slot,int owner,Vector3 position){
+    exFields[slot]=(GravityField){.id=exNextId++,.owner=owner,.pos=position};
+    play_sfx_at(SFX_SHIELD,position,owner,2,.6f);
+}
 static void ex_grenade_deploy(GrenadeState g){
     if(g.kind==GRENADE_REGULAR){clarity_explode_damage(g.pos,g.owner,g.adhesive?100:75);return;}
     if(g.kind==GRENADE_IGLOO){
         if(!ex_igloo(g)){int i=g.owner;if(i>=0&&i<MAX_COMBATANTS&&exIncarnation[i]==g.incarnation&&players[i].respawn_timer<=0){exGrenades[i][1]=(int)fminf(2,exGrenades[i][1]+1);exSelectedGrenade[i]=GRENADE_IGLOO;exFailedBuild[i]=2;}}return;
     }
-    for(int n=0;n<EX_FIELDS;n++)if(!exFields[n].id){exFields[n]=(GravityField){.id=exNextId++,.owner=g.owner,.pos=g.pos};play_sfx_at(SFX_SHIELD,g.pos,g.owner,2,.6f);return;}
+    for(int n=0;n<EX_GOLEM_FIELD;n++)if(!exFields[n].id){ex_start_gravity_field(n,g.owner,g.pos);return;}
 }
 static void ex_tick(float dt){
     exClock+=dt;bool client=netTransport.role==NET_ROLE_CLIENT;

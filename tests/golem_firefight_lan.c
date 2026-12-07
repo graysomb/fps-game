@@ -2,7 +2,7 @@
 #include "../fps_ray.c"
 #undef main
 #include <assert.h>
-static bool joined,preview,solid,pulse,removed;
+static bool joined,preview,solid,pulse,collapsed,well,reformed,removed;
 static void receive(NetTransport *transport,int peer,uint8_t channel,const uint8_t *data,size_t length,void *user){
     NetReader r;NetPacketHeader h;net_reader_init(&r,data,length);if(!net_read_header(&r,&h))return;
     net_on_receive(transport,peer,channel,data,length,user);
@@ -13,7 +13,11 @@ static void receive(NetTransport *transport,int peer,uint8_t channel,const uint8
         assert(golem_physics_start_at((Vector3){0,.04f,10},0));go_combat_start();joined=true;
     }
     if(transport->role==NET_ROLE_CLIENT){
-        preview|=goRemoteActive&&!goRemoteDead;solid|=goRemoteActive&&netVoxelProxyCount>100;pulse|=goRemoteActive&&goRemoteShield<150;removed|=preview&&!goRemoteActive;
+        preview|=goRemoteActive&&!goRemoteDead;solid|=goRemoteActive&&netVoxelProxyCount>100;pulse|=goRemoteActive&&goRemoteShield<150;
+        collapsed|=goRemoteActive&&goRemoteDead;
+        well|=exFields[EX_GOLEM_FIELD].id && exFields[EX_GOLEM_FIELD].owner==MAX_PLAYERS;
+        reformed|=collapsed&&well&&goRemoteActive&&!goRemoteDead;
+        removed|=reformed&&!goRemoteActive;
     }
 }
 int main(int argc,char **argv){
@@ -21,20 +25,24 @@ int main(int argc,char **argv){
     gameMode=GAME_MODE_FIREFIGHT;firefightFoundry=false;firefightPractice=false;currentWorldType=WORLD_TYPE_TEST;multiplayerActivePlayers=1;ResetGame();assert(net_transport_global_init());
     if(host){assert(net_transport_host(&netTransport,27948));net_set_host_local_players(1);netLobbyStarted=false;gameState=GAME_STATE_LOBBY;}
     else {netRequestedLocalPlayers=1;net_prepare_client_local_players(1);assert(net_transport_connect(&netTransport,"127.0.0.1",27948));}
-    double start=GetTime(),at=-1;bool built=false,repaired=false,cleaned=false;
+    double start=GetTime(),at=-1,reformTime=-1;bool built=false,submittedCollapse=false,cleaned=false;
     while(GetTime()-start<20){
         net_transport_pump(&netTransport,receive,net_on_connect,NULL);
         if(host&&joined){
             if(at<0)at=GetTime();double age=GetTime()-at;
             if(age>1&&!built){go_combat_damage_from(25,true,0);built=true;}
-            if(age>2.5&&!repaired){go_combat_damage_from(1000,false,0);repaired=true;}
-            if(age>4&&!cleaned){enemy_cleanup(true);cleaned=true;}
-            net_host_tick();if(age>6)break;
+            if(age>2.5&&!submittedCollapse){go_combat_damage_from(1000,false,0);submittedCollapse=true;}
+            if(goCombatDead && goCombatEnabled){ex_tick(1.f/60);go_combat_prepare(1.f/60);}
+            if(goFight.phase==1 && reformTime<0)reformTime=age;
+            if(reformTime>=0 && age>reformTime+1 && !cleaned){enemy_cleanup(true);cleaned=true;}
+            net_host_tick();if(cleaned && age>reformTime+2)break;
         }
         if(!host&&removed)break;
         WaitTime(1.f/60);
     }
-    if(host){assert(joined&&built&&repaired&&cleaned);puts("Golem LAN host passed");}
-    else {fprintf(stderr,"Golem LAN preview=%d solid=%d repair=%d cleanup=%d\n",preview,solid,pulse,removed);assert(preview&&solid&&pulse&&removed);puts("Golem LAN client passed");}
+    if(host){assert(joined&&built&&submittedCollapse&&reformTime>=0&&cleaned);puts("Golem LAN host passed");}
+    else {fprintf(stderr,"Golem LAN preview=%d solid=%d damage=%d collapse=%d well=%d reformed=%d cleanup=%d\n",
+                  preview,solid,pulse,collapsed,well,reformed,removed);
+        assert(preview&&solid&&pulse&&collapsed&&well&&reformed&&removed);puts("Golem LAN client passed");}
     net_transport_shutdown(&netTransport);net_transport_global_shutdown();enemy_cleanup(true);clear_world_voxels();CloseWindow();return 0;
 }

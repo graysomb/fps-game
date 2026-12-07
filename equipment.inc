@@ -336,9 +336,7 @@ static void eq_rail_fire(int i,Ray ray){
     bool hitBossShield=eq_rail_terrain(i,ray,coreDistance);
     for(int j=0;j<activePlayers;j++){
         if(victims[j] && !(go_combat_actor(j)&&hitBossShield)){
-            bool boss=go_combat_actor(j)||players[j].enemyType==ENEMY_TYPE_FOUNDRY;
-            float damage=boss?eqGuns[gun].damage:fmaxf(players[j].matter,eqGuns[gun].damage);
-            eq_damage(i,j,damage,true,DEATH_RAIL,p->pos);
+            eq_damage(i,j,eqGuns[gun].damage,true,DEATH_RAIL,p->pos);
         }
     }
     eq_trace(player_weapon_pose(i,false).muzzle,v_add(p->pos,v_mul(ray.direction,reach)),EQ_RAIL,i);e->charge=0;e->cooldown[gun]=eqGuns[gun].cooldown;weapon_visual_shot(&weaponVisuals[i],(float)GetTime());eq_fire_audio(gun,p->pos,i);ai_gunfire(i,p->pos);

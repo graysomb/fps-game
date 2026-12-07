@@ -4,9 +4,12 @@ typedef enum { GC_IDLE,GC_APPROACH,GC_WINDUP,GC_STRIKE,GC_RECOVER,GC_KNEEL,GC_DE
 static const struct {float range,windup,strike,recovery,cooldown,damage;} goAttacks[3]={
     {4,1,.4f,1.2f,4,40},{5,.8f,.5f,1,3,25},{GOLD_TETHER_RANGE,1.5f,.35f,1.5f,10,50}};
 static const float goShieldMax=150,goCoreMax=200,goShieldDelay=8,goShieldRate=5;
+static const float goPhaseSpeed[]={1.0f,1.35f,1.7f};
 static struct {
     GoCombatState state;
-    int target,attack,sequence,actions[3];
+    int target,attack,sequence,actions[3],phase,finisher;
+    bool collapsePending;
+    Vector3 reformAt;
     float time,elapsed,shield,health,lastHit,suppressed,flash,broken,cooldown[3],routeTimer,travel;
     Vector3 position,waypoint,aim,lastLimb[2];
     float yaw,progress;
@@ -16,6 +19,7 @@ static struct {
 #include "golem_arsenal.inc"
 static void go_combat_reset(void){
     goRemoteActive=false;goRemoteTick=0;
+    exFields[EX_GOLEM_FIELD].id=0;
     go_arsenal_reset();
     if(goCombatEnabled){players[MAX_PLAYERS].respawn_timer=9999;combatantLife[MAX_PLAYERS]=LIFE_UNUSED;}
     goInput.combatReach=false;goCombatEnabled=goCombatDead=false;memset(&goFight,0,sizeof(goFight));goFight.target=-1;
@@ -37,13 +41,35 @@ static void go_combat_sync(void){
     p->matter=goFight.shield;p->matterMax=goShieldMax;p->isExposed=false;
     p->respawn_timer=goCombatDead?9999:0;combatantLife[MAX_PLAYERS]=goCombatDead?LIFE_UNUSED:LIFE_ALIVE;
 }
-static void go_combat_start(void){
-    go_combat_reset();goCombatEnabled=true;
+static void go_combat_start_phase(int phase){
+    go_combat_reset();goCombatEnabled=true;goFight.phase=phase;
     goFight.position=goInput.position;goFight.yaw=goInput.yaw;goFight.target=-1;
     goFight.shield=goShieldMax;goFight.health=goCoreMax;goFight.lastHit=-goShieldDelay;
     players[MAX_PLAYERS].invuln_timer=0;players[MAX_PLAYERS].enemyType=ENEMY_TYPE_STANDARD;playerInput[MAX_PLAYERS]=INPUT_TYPE_BOT_MEDIUM;
     combatantTeam[MAX_PLAYERS]=1;goFight.lastLimb[0]=goPose.hand[0];goFight.lastLimb[1]=goPose.hand[1];
     go_arsenal_start();go_combat_sync();
+}
+static void go_combat_start(void){go_combat_start_phase(0);}
+static void go_combat_finish_collapse(void){
+    if(!goFight.collapsePending || exFields[EX_GOLEM_FIELD].id)return;
+    int nextPhase=goFight.phase+1;
+    if(nextPhase<(int)(sizeof(goPhaseSpeed)/sizeof(goPhaseSpeed[0]))){
+        for(int n=voxel_count-1;n>=0;n--)if(voxels[n].golemOwned)remove_voxel_index(n);
+        if(!golem_build_body_at(goFight.reformAt,goFight.yaw))return;
+        init_firefight_bot_entity(MAX_PLAYERS,ENEMY_TYPE_STANDARD,INPUT_TYPE_BOT_MEDIUM);
+        ex_reset_player(MAX_PLAYERS);
+        go_combat_start_phase(nextPhase);
+        clarity_spawn(MAX_PLAYERS);
+        return;
+    }
+
+    // The encounter occupies one slot and earns kill credit after the final well.
+    goFight.collapsePending=false;
+    goCombatEnabled=false;
+    players[MAX_PLAYERS].respawn_timer=0;
+    kill_player(MAX_PLAYERS,goFight.finisher,true,false);
+    goCombatEnabled=true;
+    go_combat_sync();
 }
 static void go_combat_damage_from(float amount,bool shieldOnly,int attacker){
     if(!goCombatEnabled||goCombatDead||amount<=0||!isfinite(amount))return;
@@ -60,10 +86,12 @@ static void go_combat_damage_from(float amount,bool shieldOnly,int attacker){
         skeletonConstraintCount=0;play_sfx_at(SFX_EXPLOSION,go_core_position(),MAX_PLAYERS,2,.65f);
         for(int n=0;n<voxel_count;n++)if(voxels[n].golemOwned)voxels[n].golemReclaimStart=0;
         if(gameMode==GAME_MODE_FIREFIGHT && !enemyLab){
-            /* Use the ordinary authoritative death path exactly once. */
-            goCombatEnabled=false;
-            kill_player(MAX_PLAYERS,attacker,true,false);
-            goCombatEnabled=true;
+            Vector3 core=go_core_position();
+            goFight.reformAt=(Vector3){core.x,goFight.position.y,core.z};
+            goFight.finisher=attacker>=0 && attacker<activePlayers &&
+                combatantTeam[attacker]!=combatantTeam[MAX_PLAYERS]?attacker:-1;
+            goFight.collapsePending=true;
+            ex_start_gravity_field(EX_GOLEM_FIELD,MAX_PLAYERS,core);
         }
     }
     go_combat_sync();
@@ -221,7 +249,8 @@ static void go_combat_prepare(float dt){
         if(go_held(n))v->golemDebrisAge=0;else v->golemDebrisAge+=dt;
         if(v->golemDebrisAge>=45)remove_voxel_index(n);
     }
-    if(goCombatDead){goFight.broken=fmaxf(0,goFight.broken-dt);return;}
+    if(goCombatDead){goFight.broken=fmaxf(0,goFight.broken-dt);go_combat_finish_collapse();return;}
+    float actionDt=dt*goPhaseSpeed[goFight.phase];
     go_crush_body_contacts();
     bool seenHuman=false;
     for(int h=0;h<firefightHumans && !seenHuman;h++) {
@@ -233,9 +262,9 @@ static void go_combat_prepare(float dt){
     }
     ai_sighting_audio(MAX_PLAYERS,seenHuman,dt);
     go_shields_tick(dt);
-    goFight.time+=dt;goFight.elapsed+=dt;goFight.flash=fmaxf(0,goFight.flash-dt);goFight.broken=fmaxf(0,goFight.broken-dt);
-    goFight.suppressed=fmaxf(0,goFight.suppressed-dt);goFight.routeTimer-=dt;
-    for(int n=0;n<3;n++)goFight.cooldown[n]=fmaxf(0,goFight.cooldown[n]-dt);
+    goFight.time+=dt;goFight.elapsed+=actionDt;goFight.flash=fmaxf(0,goFight.flash-dt);goFight.broken=fmaxf(0,goFight.broken-dt);
+    goFight.suppressed=fmaxf(0,goFight.suppressed-dt);goFight.routeTimer-=actionDt;
+    for(int n=0;n<3;n++)goFight.cooldown[n]=fmaxf(0,goFight.cooldown[n]-actionDt);
     if(goFight.time-goFight.lastHit>=goShieldDelay&&goFight.suppressed<=0&&!ex_suppressed(MAX_PLAYERS))goFight.shield=fminf(goShieldMax,goFight.shield+goShieldRate*dt);
     bool kneel=!go_part_alive(GOLEM_SHIN_L)||!go_part_alive(GOLEM_SHIN_R)||goPose.kneel>.01f;
     story_boss_tick(dt,!kneel && goFight.state==GC_KNEEL);
@@ -251,15 +280,15 @@ static void go_combat_prepare(float dt){
     bool attackState=goFight.state==GC_WINDUP||goFight.state==GC_STRIKE;
     bool locked=goFight.state==GC_STRIKE||(goFight.state==GC_WINDUP&&goFight.elapsed>=goAttacks[goFight.attack].windup-.25f);
     if(!locked){goFight.aim=target;float yaw=atan2f(-delta.x,-delta.z)*RAD2DEG;
-        float change=fmodf(yaw-goFight.yaw+540,360)-180;goFight.yaw+=Clamp(change,-90*dt,90*dt);}
-    bool ranged=go_arsenal_tick(dt,distance,attackState);
+        float change=fmodf(yaw-goFight.yaw+540,360)-180;goFight.yaw+=Clamp(change,-90*actionDt,90*actionDt);}
+    bool ranged=go_arsenal_tick(actionDt,distance,attackState);
     if(ranged){go_combat_sync();return;}
     if(attackState){
         int arm=goFight.attack==1?GOLEM_ARM_L:GOLEM_ARM_R;
         if(!go_part_alive(arm)||(!goFight.launched&&!go_part_alive(arm+2))||(goFight.attack==2&&!goFight.launched&&!players[MAX_PLAYERS].tetherHolding)){goFight.state=GC_RECOVER;goFight.elapsed=0;}
         else if(goFight.state==GC_WINDUP){
             if(goFight.attack<2&&!locked&&distance>2.2f){
-                float step=fminf(2*dt,distance-2.2f);Vector3 next=v_add(goFight.position,v_mul(v_norm(delta),step));
+                float step=fminf(2*actionDt,distance-2.2f);Vector3 next=v_add(goFight.position,v_mul(v_norm(delta),step));
                 if(go_move_clear(next)){goFight.position=next;goFight.travel+=step;}
             }
             goFight.progress=.4f*Clamp(goFight.elapsed/goAttacks[goFight.attack].windup,0,1);
@@ -283,7 +312,7 @@ static void go_combat_prepare(float dt){
         else if(distance>3.2f||!clear){
             goFight.state=GC_APPROACH;
             if(goFight.routeTimer<=0||Vector3Distance(goFight.position,goFight.waypoint)<.15f)go_route(target);
-            Vector3 move=v_sub(goFight.waypoint,goFight.position);move.y=0;float step=fminf(2*dt,v_length(move));Vector3 next=v_add(goFight.position,v_mul(v_norm(move),step));
+            Vector3 move=v_sub(goFight.waypoint,goFight.position);move.y=0;float step=fminf(2*actionDt,v_length(move));Vector3 next=v_add(goFight.position,v_mul(v_norm(move),step));
             if(go_move_clear(next)){goFight.position=next;goFight.travel+=step;}else goFight.routeTimer=0;
         }else goFight.state=GC_IDLE;
     }
